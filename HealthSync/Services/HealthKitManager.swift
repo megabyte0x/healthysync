@@ -451,7 +451,7 @@ final class HealthKitManager: HealthKitSyncReading {
             let currentRouteAnchor = try routeAnchor.flatMap(decodeAnchor)
             do {
                 let (routeSamples, routeDeletions, newRouteAnchor) = try await anchoredSamples(
-                    type: HKSeriesType.workoutRouteType(), anchor: currentRouteAnchor
+                    type: HKSeriesType.workoutRoute(), anchor: currentRouteAnchor
                 )
                 guard let newRouteAnchor else { throw HealthKitManagerError.missingAnchor }
                 let changedRouteIDs = Set(routeSamples.map(\.uuid))
@@ -507,7 +507,7 @@ final class HealthKitManager: HealthKitSyncReading {
             HealthKitTypeRegistry.sampleType(for: type).map { (type, $0) }
         }
         if includeWorkoutRoutes, types.contains(.workouts) {
-            observedTypes.append((.workouts, HKSeriesType.workoutRouteType()))
+            observedTypes.append((.workouts, HKSeriesType.workoutRoute()))
         }
         for (type, sampleType) in observedTypes {
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completionHandler, error in
@@ -694,7 +694,7 @@ final class HealthKitManager: HealthKitSyncReading {
         for workout in workouts {
             try Task.checkCancellation()
             let predicate = HKQuery.predicateForObjects(from: workout)
-            let routeSamples = try await samples(sampleType: HKSeriesType.workoutRouteType(), predicate: predicate)
+            let routeSamples = try await samples(sampleType: HKSeriesType.workoutRoute(), predicate: predicate)
             try Task.checkCancellation()
             for route in routeSamples.compactMap({ $0 as? HKWorkoutRoute }) {
                 guard routeIDs == nil || routeIDs?.contains(route.uuid) == true else { continue }

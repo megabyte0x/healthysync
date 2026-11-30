@@ -15,7 +15,7 @@ enum HealthKitTypeRegistry {
         }
         var readTypes = Set(types.compactMap { objectType(for: $0) })
         if includeWorkoutRoutes, selectedTypes.contains(.workouts) {
-            readTypes.insert(HKSeriesType.workoutRouteType())
+            readTypes.insert(HKSeriesType.workoutRoute())
         }
         return readTypes
     }
