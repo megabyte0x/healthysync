@@ -70,7 +70,7 @@ Each request carries at most 2,000 points. Larger routes use 1-based `part` and 
 }
 ```
 
-Parts are staged per workspace, device, route, and export. The backend exposes only the last complete route; it atomically replaces that route after every part arrives. Retrying an identical part is safe. Reusing a part number with different points or metadata returns `409 Conflict`.
+Parts contain at most 2,000 points and are staged per workspace, device, route, and export. An export may contain at most 100,000 points total; larger exports are rejected with `413 Payload Too Large`. The backend exposes only the last complete route; it atomically replaces that route after every part arrives. Retrying an identical part is safe. Reusing a part number with different points or metadata returns `409 Conflict`.
 
 Route deletions use the same endpoint and are scoped to the authenticated workspace and the request's device:
 

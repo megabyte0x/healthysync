@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 JsonMetadata = dict[str, object]
+MAX_WORKOUT_ROUTE_POINTS_PER_EXPORT = 100_000
 
 
 def _route_utc_datetime(value: datetime) -> datetime:

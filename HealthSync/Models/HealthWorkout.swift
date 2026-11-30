@@ -59,6 +59,10 @@ struct HealthWorkoutRoute: Codable, Equatable {
     let points: [HealthWorkoutRoutePoint]
 }
 
+enum WorkoutRouteLimits {
+    static let maximumPointsPerExport = 100_000
+}
+
 struct WorkoutRouteUploadPayload: Codable, Equatable {
     let deviceID: String
     let exportID: UUID

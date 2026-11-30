@@ -27,6 +27,7 @@ from .repository import (
     summarize_metric_items,
     summarize_workout_items,
     WorkoutRouteConflictError,
+    WorkoutRoutePayloadTooLargeError,
 )
 from .schemas import (
     AgentHealthDataResponse,
@@ -142,6 +143,8 @@ def create_app(
                 x_app_version,
                 self_hosted=auth.self_hosted,
             )
+        except WorkoutRoutePayloadTooLargeError as error:
+            raise HTTPException(status_code=413, detail=str(error)) from error
         except WorkoutRouteConflictError as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 

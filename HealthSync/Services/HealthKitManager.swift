@@ -57,6 +57,7 @@ enum HealthKitManagerError: LocalizedError {
     case statisticsUnavailable(HealthDataType)
     case missingAnchor
     case noDataTypesSelected
+    case workoutRoutePointLimitExceeded
 
     var errorDescription: String? {
         switch self {
@@ -72,6 +73,8 @@ enum HealthKitManagerError: LocalizedError {
             "HealthKit did not return an incremental sync anchor."
         case .noDataTypesSelected:
             "Select at least one Health data type first."
+        case .workoutRoutePointLimitExceeded:
+            "A workout route exceeds the \(WorkoutRouteLimits.maximumPointsPerExport)-point export limit."
         }
     }
 
@@ -685,6 +688,9 @@ final class HealthKitManager: HealthKitSyncReading {
                 guard routeIDs == nil || routeIDs?.contains(route.uuid) == true else { continue }
                 let locations = try await workoutRouteLocations(route)
                 try Task.checkCancellation()
+                guard locations.count <= WorkoutRouteLimits.maximumPointsPerExport else {
+                    throw HealthKitManagerError.workoutRoutePointLimitExceeded
+                }
                 let points = locations.sorted { $0.timestamp < $1.timestamp }.map { location in
                     HealthWorkoutRoutePoint(
                         t: location.timestamp,

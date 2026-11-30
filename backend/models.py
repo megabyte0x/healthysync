@@ -274,6 +274,7 @@ class HealthWorkoutRoutePartRecord(Base):
     end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     source_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     points: Mapped[list[dict[str, object]]] = mapped_column(json_metadata_type, nullable=False)
+    point_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (

@@ -32,6 +32,7 @@ from .schemas import (
     HealthWorkoutRouteOut,
     HostedAgentTokenResponse,
     HostedWorkspaceResponse,
+    MAX_WORKOUT_ROUTE_POINTS_PER_EXPORT,
     MetricDailySummary,
     MetricListResponse,
     PageInfo,
@@ -329,6 +330,10 @@ class WorkoutRouteConflictError(ValueError):
     pass
 
 
+class WorkoutRoutePayloadTooLargeError(ValueError):
+    pass
+
+
 def _workout_route_part_hash(
     *,
     workout_id: str,
@@ -427,17 +432,32 @@ def persist_workout_route_part(
                     raise WorkoutRouteConflictError("A route part cannot be replaced within the same export")
                 duplicates += 1
             else:
-                current = db.get(HealthWorkoutRouteRecord, route_key)
-                if current is not None and current.export_id == export_id:
+                current_summary = db.execute(
+                    select(HealthWorkoutRouteRecord.export_id, HealthWorkoutRouteRecord.export_started_at).where(
+                        HealthWorkoutRouteRecord.workspace_id == workspace_id,
+                        HealthWorkoutRouteRecord.device_id == payload.device_id,
+                        HealthWorkoutRouteRecord.route_id == payload.route_id,
+                    )
+                ).one_or_none()
+                if current_summary is not None and current_summary.export_id == export_id:
                     duplicates += 1
                 else:
-                    parts_query = select(HealthWorkoutRoutePartRecord).where(
+                    parts_query = select(
+                        HealthWorkoutRoutePartRecord.part,
+                        HealthWorkoutRoutePartRecord.parts,
+                        HealthWorkoutRoutePartRecord.workout_id,
+                        HealthWorkoutRoutePartRecord.start_at,
+                        HealthWorkoutRoutePartRecord.end_at,
+                        HealthWorkoutRoutePartRecord.source_name,
+                        HealthWorkoutRoutePartRecord.point_count,
+                        HealthWorkoutRoutePartRecord.received_at,
+                    ).where(
                         HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
                         HealthWorkoutRoutePartRecord.device_id == payload.device_id,
                         HealthWorkoutRoutePartRecord.route_id == payload.route_id,
                         HealthWorkoutRoutePartRecord.export_id == export_id,
                     )
-                    staged_parts = db.scalars(parts_query.order_by(HealthWorkoutRoutePartRecord.part)).all()
+                    staged_parts = db.execute(parts_query.order_by(HealthWorkoutRoutePartRecord.part)).all()
                     if staged_parts and any(
                         staged.parts != payload.parts
                         or staged.workout_id != payload.workout_id
@@ -448,8 +468,23 @@ def persist_workout_route_part(
                     ):
                         raise WorkoutRouteConflictError("All route parts must have matching metadata")
 
-                    staged_part = db.get(HealthWorkoutRoutePartRecord, part_key)
+                    staged_part = next(
+                        (staged for staged in staged_parts if staged.part == payload.part),
+                        None,
+                    )
                     if staged_part is None:
+                        staged_point_count = _staged_route_point_count(
+                            db,
+                            staged_parts,
+                            workspace_id=workspace_id,
+                            device_id=payload.device_id,
+                            route_id=payload.route_id,
+                            export_id=export_id,
+                        )
+                        if staged_point_count + len(points) > MAX_WORKOUT_ROUTE_POINTS_PER_EXPORT:
+                            raise WorkoutRoutePayloadTooLargeError(
+                                f"A route export cannot exceed {MAX_WORKOUT_ROUTE_POINTS_PER_EXPORT} points"
+                            )
                         staged_part = HealthWorkoutRoutePartRecord(
                             workspace_id=workspace_id,
                             device_id=payload.device_id,
@@ -462,27 +497,57 @@ def persist_workout_route_part(
                             end_at=_optional_utc_datetime(payload.end_at),
                             source_name=payload.source_name,
                             points=points,
+                            point_count=len(points),
                             received_at=received_at,
                         )
                         db.add(staged_part)
-                    elif staged_part.points == points:
-                        duplicates += 1
                     else:
-                        raise WorkoutRouteConflictError("A route part cannot be replaced within the same export")
+                        stored_part = db.get(HealthWorkoutRoutePartRecord, part_key)
+                        if stored_part is not None and stored_part.points == points:
+                            duplicates += 1
+                        else:
+                            raise WorkoutRouteConflictError("A route part cannot be replaced within the same export")
                     db.flush()
 
-                    staged_parts = db.scalars(parts_query.order_by(HealthWorkoutRoutePartRecord.part)).all()
+                    staged_parts = db.execute(parts_query.order_by(HealthWorkoutRoutePartRecord.part)).all()
+                    staged_point_count = _staged_route_point_count(
+                        db,
+                        staged_parts,
+                        workspace_id=workspace_id,
+                        device_id=payload.device_id,
+                        route_id=payload.route_id,
+                        export_id=export_id,
+                    )
+                    if staged_point_count > MAX_WORKOUT_ROUTE_POINTS_PER_EXPORT:
+                        raise WorkoutRoutePayloadTooLargeError(
+                            f"A route export cannot exceed {MAX_WORKOUT_ROUTE_POINTS_PER_EXPORT} points"
+                        )
                     expected_parts = payload.parts
                     if len(staged_parts) == expected_parts and [part.part for part in staged_parts] == list(range(1, expected_parts + 1)):
                         export_started_at = min(_utc_datetime(part.received_at) for part in staged_parts)
-                        if current is None or export_started_at > _utc_datetime(current.export_started_at):
-                            route_points = [point for part in staged_parts for point in part.points]
+                        completed_parts = db.scalars(
+                            select(HealthWorkoutRoutePartRecord)
+                            .where(
+                                HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
+                                HealthWorkoutRoutePartRecord.device_id == payload.device_id,
+                                HealthWorkoutRoutePartRecord.route_id == payload.route_id,
+                                HealthWorkoutRoutePartRecord.export_id == export_id,
+                            )
+                            .order_by(HealthWorkoutRoutePartRecord.part)
+                        ).all()
+                        first_part = completed_parts[0]
+                        should_publish = (
+                            current_summary is None
+                            or export_started_at > _utc_datetime(current_summary.export_started_at)
+                        )
+                        if should_publish:
+                            route_points = [point for part in completed_parts for point in part.points]
                             point_start_at, point_end_at = _workout_route_bounds(route_points)
-                            first_part = staged_parts[0]
                             route_start_at = _optional_utc_datetime(first_part.start_at) or point_start_at
                             route_end_at = _optional_utc_datetime(first_part.end_at) or point_end_at
                             if route_end_at < route_start_at:
                                 raise WorkoutRouteConflictError("Route bounds must be in chronological order")
+                            current = db.get(HealthWorkoutRouteRecord, route_key)
                             if current is None:
                                 current = HealthWorkoutRouteRecord(
                                     workspace_id=workspace_id,
@@ -508,7 +573,7 @@ def persist_workout_route_part(
                                 current.export_started_at = export_started_at
                                 current.updated_at = received_at
                             completed += 1
-                        for staged in staged_parts:
+                        for staged in completed_parts:
                             db.add(
                                 HealthWorkoutRouteExportRecord(
                                     workspace_id=workspace_id,
@@ -553,6 +618,33 @@ def persist_workout_route_part(
         raise
 
     return WorkoutRouteUploadResult(ok=True, completed=completed, duplicates=duplicates, deleted=deleted)
+
+
+def _staged_route_point_count(
+    db: Session,
+    staged_parts: list[object],
+    *,
+    workspace_id: str,
+    device_id: str,
+    route_id: str,
+    export_id: str,
+) -> int:
+    total = 0
+    for staged in staged_parts:
+        if staged.point_count is not None:
+            total += staged.point_count
+            continue
+        points = db.scalar(
+            select(HealthWorkoutRoutePartRecord.points).where(
+                HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
+                HealthWorkoutRoutePartRecord.device_id == device_id,
+                HealthWorkoutRoutePartRecord.route_id == route_id,
+                HealthWorkoutRoutePartRecord.export_id == export_id,
+                HealthWorkoutRoutePartRecord.part == staged.part,
+            )
+        )
+        total += len(points or [])
+    return total
 
 
 def list_workout_routes(
