@@ -82,7 +82,7 @@ Route deletions use the same endpoint and are scoped to the authenticated worksp
 }
 ```
 
-`deleted_route_ids` may also accompany a route part. Retrying a deletion is safe. The read endpoint uses the self-hosted read token and returns all complete routes for the workout, optionally filtered by device:
+`deleted_route_ids` may also accompany a route part. Deletion retries are recorded by workspace, device, and export ID, so replaying an acknowledged deletion cannot remove a later route with the same ID. Reusing an export ID with a different deletion list returns `409 Conflict`. The read endpoint uses the self-hosted read token and returns all complete routes for the workout, optionally filtered by device:
 
 ```http
 GET /api/apple-health/workouts/{workout_id}/route?device_id=<stable-local-device-id>

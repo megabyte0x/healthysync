@@ -16,6 +16,7 @@ from .models import (
     DeviceRecord,
     HealthMetricRecord,
     HealthWorkoutRecord,
+    HealthWorkoutRouteDeletionExportRecord,
     HealthWorkoutRouteExportRecord,
     HealthWorkoutRoutePartRecord,
     HealthWorkoutRouteRecord,
@@ -357,6 +358,12 @@ def _workout_route_part_hash(
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _workout_route_deletion_hash(route_ids: list[str]) -> str:
+    content = {"deleted_route_ids": sorted(route_ids)}
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def persist_workout_route_part(
     db: Session,
     payload: HealthWorkoutRouteIn,
@@ -618,17 +625,35 @@ def persist_workout_route_part(
                             HealthWorkoutRoutePartRecord.export_id == export_id,
                         ).delete(synchronize_session=False)
 
-        for route_id in payload.deleted_route_ids:
-            deleted += db.query(HealthWorkoutRouteRecord).filter(
-                HealthWorkoutRouteRecord.workspace_id == workspace_id,
-                HealthWorkoutRouteRecord.device_id == payload.device_id,
-                HealthWorkoutRouteRecord.route_id == route_id,
-            ).delete(synchronize_session=False)
-            db.query(HealthWorkoutRoutePartRecord).filter(
-                HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
-                HealthWorkoutRoutePartRecord.device_id == payload.device_id,
-                HealthWorkoutRoutePartRecord.route_id == route_id,
-            ).delete(synchronize_session=False)
+        if payload.deleted_route_ids:
+            deletion_key = (workspace_id, payload.device_id, export_id)
+            deletion_hash = _workout_route_deletion_hash(payload.deleted_route_ids)
+            deletion_receipt = db.get(HealthWorkoutRouteDeletionExportRecord, deletion_key)
+            if deletion_receipt is not None:
+                if deletion_receipt.content_hash != deletion_hash:
+                    raise WorkoutRouteConflictError("A deletion export cannot be changed within the same export")
+                duplicates += 1
+            else:
+                db.add(
+                    HealthWorkoutRouteDeletionExportRecord(
+                        workspace_id=workspace_id,
+                        device_id=payload.device_id,
+                        export_id=export_id,
+                        content_hash=deletion_hash,
+                        created_at=received_at,
+                    )
+                )
+                for route_id in payload.deleted_route_ids:
+                    deleted += db.query(HealthWorkoutRouteRecord).filter(
+                        HealthWorkoutRouteRecord.workspace_id == workspace_id,
+                        HealthWorkoutRouteRecord.device_id == payload.device_id,
+                        HealthWorkoutRouteRecord.route_id == route_id,
+                    ).delete(synchronize_session=False)
+                    db.query(HealthWorkoutRoutePartRecord).filter(
+                        HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
+                        HealthWorkoutRoutePartRecord.device_id == payload.device_id,
+                        HealthWorkoutRoutePartRecord.route_id == route_id,
+                    ).delete(synchronize_session=False)
 
         db.commit()
     except Exception:

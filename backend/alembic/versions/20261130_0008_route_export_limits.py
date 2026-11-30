@@ -37,8 +37,20 @@ def upgrade() -> None:
         op.execute("UPDATE health_workout_route_parts SET point_count = json_array_length(points)")
     else:
         op.execute("UPDATE health_workout_route_parts SET point_count = jsonb_array_length(points)")
+    op.create_table(
+        "health_workout_route_deletion_exports",
+        sa.Column("workspace_id", sa.String(length=64), nullable=False),
+        sa.Column("device_id", sa.String(length=128), nullable=False),
+        sa.Column("export_id", sa.String(length=36), nullable=False),
+        sa.Column("content_hash", sa.String(length=64), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["device_id"], ["devices.device_id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["workspace_id"], ["workspaces.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("workspace_id", "device_id", "export_id"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("health_workout_route_deletion_exports")
     op.drop_column("health_workout_route_parts", "point_count")
     op.drop_column("health_workout_route_exports", "parts")
