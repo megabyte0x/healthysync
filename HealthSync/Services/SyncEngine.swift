@@ -294,10 +294,12 @@ actor IncrementalSyncRunner {
             anchors[type] = try await store.loadAnchor(for: type)
         }
         var routesEnabled = includeWorkoutRoutes && types.contains(.workouts)
-            && (try await store.shouldSyncWorkoutRoutes(
+        if routesEnabled {
+            routesEnabled = try await store.shouldSyncWorkoutRoutes(
                 destination: configuration.destination,
                 appVersion: configuration.workoutRouteCapabilityVersion
-            ))
+            )
+        }
         if routesEnabled {
             try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
             routesEnabled = try await store.shouldSyncWorkoutRoutes(
@@ -327,10 +329,15 @@ actor IncrementalSyncRunner {
         }
         let batches = try await queue(result.fetchResult, deletions: result.deletions, configuration: configuration,
             range: SyncDateRange(start: now, end: now), timezone: calendar.timeZone.identifier)
-        let canPersistRoutes = routesEnabled && (try await store.shouldSyncWorkoutRoutes(
-            destination: configuration.destination,
-            appVersion: configuration.workoutRouteCapabilityVersion
-        ))
+        let canPersistRoutes: Bool
+        if routesEnabled {
+            canPersistRoutes = try await store.shouldSyncWorkoutRoutes(
+                destination: configuration.destination,
+                appVersion: configuration.workoutRouteCapabilityVersion
+            )
+        } else {
+            canPersistRoutes = false
+        }
         if canPersistRoutes {
             try await engine.queueWorkoutRoutes(result.fetchResult.workoutRoutes, deletedRouteIDs: result.deletedRouteIDs, configuration: configuration)
             if let routeAnchor = result.routeAnchor {
