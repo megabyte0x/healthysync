@@ -591,13 +591,23 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if selectedTypes.contains(.workouts) {
+                Toggle("Include workout GPS routes", isOn: $appState.settings.includeWorkoutRoutes)
+                    .font(.subheadline.weight(.semibold))
+                Text("Routes can reveal home and frequently visited places. They are off by default and are read and uploaded only when enabled.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Button {
                 Task { await appState.connectAppleHealth() }
             } label: {
                 Label("Save selection", systemImage: "square.and.arrow.down")
             }
             .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
-            .disabled(appState.isBusy || (selectedTypes.isEmpty && !appState.settings.hasRequestedHealthPermissions))
+            .disabled((appState.isBusy && !appState.canStopSync)
+                || (selectedTypes.isEmpty && !appState.settings.hasRequestedHealthPermissions))
             .accessibilityIdentifier("health-data-save-selection-button")
 
             SettingsDivider()

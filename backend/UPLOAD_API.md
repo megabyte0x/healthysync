@@ -40,3 +40,53 @@ Metadata values are strings, including numeric summaries. Source metadata is ret
 - Selecting Workouts requests read access to supporting types. To request permissions again, open **Settings → Apple Health Access**. Missing optional effort access does not prevent workout export. Raw heart-rate samples remain separate from workout summaries.
 - Summaries are snapshots from incremental reads, recent rereads, and backfill. Daily maintenance rereads today and the previous three local calendar days. Manually backfill the affected dates to pick up older edits.
 - See Apple's [workout statistics API](https://developer.apple.com/documentation/healthkit/hkworkout/statistics(for:)) and [related effort predicate](https://developer.apple.com/documentation/healthkit/hkquery/predicateforworkouteffortsamplesrelated(workout:activity:)).
+
+## Workout routes
+
+Route uploads are opt-in because GPS points can reveal home and usual locations. They use a separate endpoint so existing sync payloads and older backends are unaffected.
+
+```http
+POST /api/apple-health/routes
+Authorization: Bearer <upload-token>
+Content-Type: application/json
+```
+
+Each request carries at most 2,000 points. Larger routes use 1-based `part` and `parts` values and reuse the same `export_id` for all parts of that route upload.
+
+`start_at`, `end_at`, and `source_name` are optional. If either bound is omitted, the backend derives that bound from the timestamps of all points in the completed export. When provided, explicit bounds must be chronologically ordered, and all parts in an export must use matching metadata. `source_name` may be omitted.
+
+```json
+{
+  "device_id": "device-id",
+  "export_id": "00000000-0000-0000-0000-000000000000",
+  "route_id": "healthkit:route-uuid",
+  "workout_id": "healthkit:workout-uuid",
+  "part": 1,
+  "parts": 2,
+  "points": [
+    {"t": "2026-11-21T07:38:29.000Z", "lat": 0.0, "lon": 0.0, "alt": 0.0,
+     "h_acc": 0.0, "v_acc": 0.0, "speed": 0.0, "course": 0.0}
+  ]
+}
+```
+
+Parts are staged per workspace, device, route, and export. The backend exposes only the last complete route; it atomically replaces that route after every part arrives. Retrying an identical part is safe. Reusing a part number with different points or metadata returns `409 Conflict`.
+
+Route deletions use the same endpoint and are scoped to the authenticated workspace and the request's device:
+
+```json
+{
+  "device_id": "device-id",
+  "export_id": "00000000-0000-0000-0000-000000000000",
+  "deleted_route_ids": ["healthkit:route-uuid"]
+}
+```
+
+`deleted_route_ids` may also accompany a route part. Retrying a deletion is safe. The read endpoint uses the self-hosted read token and returns all complete routes for the workout, optionally filtered by device:
+
+```http
+GET /api/apple-health/workouts/{workout_id}/route?device_id=<stable-local-device-id>
+Authorization: Bearer <read-token>
+```
+
+An unsupported backend can return `404`; clients should stop sending route data to that destination while continuing ordinary sync.

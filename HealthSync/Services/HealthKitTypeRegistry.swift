@@ -2,7 +2,7 @@ import Foundation
 import HealthKit
 
 enum HealthKitTypeRegistry {
-    static func readTypes(for selectedTypes: Set<HealthDataType>) -> Set<HKObjectType> {
+    static func readTypes(for selectedTypes: Set<HealthDataType>, includeWorkoutRoutes: Bool = false) -> Set<HKObjectType> {
         var types = selectedTypes
         if types.contains(.workouts) {
             types.formUnion([
@@ -13,7 +13,11 @@ enum HealthKitTypeRegistry {
                 .distanceRowing, .distanceSkatingSports
             ])
         }
-        return Set(types.compactMap { objectType(for: $0) })
+        var readTypes = Set(types.compactMap { objectType(for: $0) })
+        if includeWorkoutRoutes, selectedTypes.contains(.workouts) {
+            readTypes.insert(HKSeriesType.workoutRouteType())
+        }
+        return readTypes
     }
 
     static func sampleType(for type: HealthDataType) -> HKSampleType? {

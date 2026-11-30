@@ -1,16 +1,21 @@
 import Foundation
 import HealthKit
+import CoreLocation
 
 struct HealthKitFetchResult: Equatable {
     var quantitySamples: [HealthQuantitySampleDTO]
     var categorySamples: [HealthCategorySampleDTO]
     var sleepSamples: [HealthSleepSampleDTO]
     var workoutSamples: [HealthWorkoutSampleDTO]
+    var workoutRoutes: [HealthWorkoutRoute] = []
+    var workoutRouteWarnings: [String] = []
 
-    static let empty = HealthKitFetchResult(quantitySamples: [], categorySamples: [], sleepSamples: [], workoutSamples: [])
+    static let empty = HealthKitFetchResult(
+        quantitySamples: [], categorySamples: [], sleepSamples: [], workoutSamples: [], workoutRoutes: [], workoutRouteWarnings: []
+    )
 
     var isEmpty: Bool {
-        quantitySamples.isEmpty && categorySamples.isEmpty && sleepSamples.isEmpty && workoutSamples.isEmpty
+        quantitySamples.isEmpty && categorySamples.isEmpty && sleepSamples.isEmpty && workoutSamples.isEmpty && workoutRoutes.isEmpty
     }
 }
 
@@ -18,6 +23,8 @@ struct HealthKitIncrementalResult: Equatable {
     let fetchResult: HealthKitFetchResult
     let anchors: [HealthDataType: String]
     let deletions: [HealthRecordDeletion]
+    var routeAnchor: String? = nil
+    var deletedRouteIDs: [String] = []
 }
 
 enum BackfillQuantityAggregationStrategy: String {
@@ -94,6 +101,22 @@ enum HealthKitReadErrorPolicy {
 protocol HealthKitSyncReading {
     func fetchSamples(types: Set<HealthDataType>, start: Date, end: Date) async throws -> HealthKitFetchResult
     func fetchIncremental(types: Set<HealthDataType>, anchors: [HealthDataType: String]) async throws -> HealthKitIncrementalResult
+    func fetchSamples(types: Set<HealthDataType>, start: Date, end: Date, includeWorkoutRoutes: Bool) async throws -> HealthKitFetchResult
+    func fetchIncremental(
+        types: Set<HealthDataType>, anchors: [HealthDataType: String], routeAnchor: String?, includeWorkoutRoutes: Bool
+    ) async throws -> HealthKitIncrementalResult
+}
+
+extension HealthKitSyncReading {
+    func fetchSamples(types: Set<HealthDataType>, start: Date, end: Date, includeWorkoutRoutes: Bool) async throws -> HealthKitFetchResult {
+        try await fetchSamples(types: types, start: start, end: end)
+    }
+
+    func fetchIncremental(
+        types: Set<HealthDataType>, anchors: [HealthDataType: String], routeAnchor: String?, includeWorkoutRoutes: Bool
+    ) async throws -> HealthKitIncrementalResult {
+        try await fetchIncremental(types: types, anchors: anchors)
+    }
 }
 
 final class HealthKitManager: HealthKitSyncReading {
@@ -113,6 +136,86 @@ final class HealthKitManager: HealthKitSyncReading {
     private var observerQueries: [HKObserverQuery] = []
     private var observerSampleTypes: [HKSampleType] = []
 
+    private final class RouteLocationBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [CLLocation] = []
+        private var finished = false
+        private var cancelled = false
+        private var continuation: CheckedContinuation<[CLLocation], Error>?
+        private var query: HKWorkoutRouteQuery?
+        private var store: HKHealthStore?
+
+        func append(_ locations: [CLLocation]) {
+            lock.lock()
+            if !finished { values.append(contentsOf: locations) }
+            lock.unlock()
+        }
+
+        func locations() -> [CLLocation] {
+            lock.lock()
+            defer { lock.unlock() }
+            return values
+        }
+
+        func start(
+            query: HKWorkoutRouteQuery,
+            store: HKHealthStore,
+            continuation: CheckedContinuation<[CLLocation], Error>
+        ) -> Bool {
+            lock.lock()
+            guard !finished else {
+                lock.unlock()
+                continuation.resume(throwing: CancellationError())
+                return false
+            }
+            self.query = query
+            self.store = store
+            self.continuation = continuation
+            lock.unlock()
+            return true
+        }
+
+        func finish(_ result: Result<[CLLocation], Error>) {
+            lock.lock()
+            guard !finished else {
+                lock.unlock()
+                return
+            }
+            finished = true
+            let continuation = self.continuation
+            self.continuation = nil
+            query = nil
+            store = nil
+            lock.unlock()
+            continuation?.resume(with: result)
+        }
+
+        func cancel() {
+            lock.lock()
+            guard !finished else {
+                lock.unlock()
+                return
+            }
+            finished = true
+            cancelled = true
+            let query = self.query
+            let store = self.store
+            let continuation = self.continuation
+            self.query = nil
+            self.store = nil
+            self.continuation = nil
+            lock.unlock()
+            if let query, let store { store.stop(query) }
+            continuation?.resume(throwing: CancellationError())
+        }
+
+        var wasCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+    }
+
     init(
         healthStore: HKHealthStore = HKHealthStore(), sampleReader: SampleReader? = nil,
         workoutStatisticsReader: WorkoutStatisticsReader? = nil,
@@ -128,8 +231,8 @@ final class HealthKitManager: HealthKitSyncReading {
         HKHealthStore.isHealthDataAvailable()
     }
 
-    func requestReadPermissions(for selectedTypes: Set<HealthDataType>) async throws {
-        let readTypes = HealthKitTypeRegistry.readTypes(for: selectedTypes)
+    func requestReadPermissions(for selectedTypes: Set<HealthDataType>, includeWorkoutRoutes: Bool = false) async throws {
+        let readTypes = HealthKitTypeRegistry.readTypes(for: selectedTypes, includeWorkoutRoutes: includeWorkoutRoutes)
         // HealthKit raises an uncatchable NSInvalidArgumentException for an empty request.
         guard !readTypes.isEmpty else {
             throw HealthKitManagerError.noDataTypesSelected
@@ -151,6 +254,12 @@ final class HealthKitManager: HealthKitSyncReading {
     }
 
     func fetchSamples(types: Set<HealthDataType>, start: Date, end: Date) async throws -> HealthKitFetchResult {
+        try await fetchSamples(types: types, start: start, end: end, includeWorkoutRoutes: false)
+    }
+
+    func fetchSamples(
+        types: Set<HealthDataType>, start: Date, end: Date, includeWorkoutRoutes: Bool
+    ) async throws -> HealthKitFetchResult {
         guard isHealthDataAvailable else {
             throw HealthKitManagerError.healthDataUnavailable
         }
@@ -163,7 +272,18 @@ final class HealthKitManager: HealthKitSyncReading {
                 case .sleepAnalysis:
                     result.sleepSamples += try await sleepSamples(start: start, end: end)
                 case .workouts:
-                    result.workoutSamples += try await workoutSamples(start: start, end: end)
+                    let workouts = try await workoutObjects(start: start, end: end)
+                    result.workoutSamples += try await convert(samples: workouts, as: .workouts).workoutSamples
+                    if includeWorkoutRoutes {
+                        do {
+                            result.workoutRoutes += try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            try Task.checkCancellation()
+                            result.workoutRouteWarnings.append(workoutRouteWarning(error))
+                        }
+                    }
                 default:
                     if type.kind == .category {
                         result.categorySamples += try await categorySamples(for: type, start: start, end: end)
@@ -171,7 +291,10 @@ final class HealthKitManager: HealthKitSyncReading {
                         result.quantitySamples += try await quantitySamples(for: type, start: start, end: end)
                     }
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 guard HealthKitReadErrorPolicy.shouldSkipType(error) else { throw error }
             }
         }
@@ -181,7 +304,7 @@ final class HealthKitManager: HealthKitSyncReading {
     // The consumer must finish persisting/uploading a page before the next read.
     // Anchors are local to this range, not the ordinary incremental-sync cursor.
     func forEachBackfillBatch(
-        types: Set<HealthDataType>, start: Date, end: Date, mode: BackfillDataMode,
+        types: Set<HealthDataType>, start: Date, end: Date, mode: BackfillDataMode, includeWorkoutRoutes: Bool = false,
         onTypesCompleted: (@MainActor @Sendable (Int) -> Void)? = nil,
         consume: (HealthKitFetchResult) async throws -> Void
     ) async throws {
@@ -199,7 +322,10 @@ final class HealthKitManager: HealthKitSyncReading {
                     let page: BackfillPage
                     do {
                         page = try await backfillPage(type: sampleType, predicate: predicate, anchor: anchor, limit: limit)
+                    } catch is CancellationError {
+                        throw CancellationError()
                     } catch {
+                        try Task.checkCancellation()
                         guard HealthKitReadErrorPolicy.shouldSkipType(error) else { throw error }
                         break
                     }
@@ -227,7 +353,18 @@ final class HealthKitManager: HealthKitSyncReading {
                 case .sleepAnalysis:
                     batch.sleepSamples = try await sleepSamples(start: start, end: end)
                 case .workouts:
-                    batch.workoutSamples = try await workoutSamples(start: start, end: end, options: options)
+                    let workouts = try await workoutObjects(start: start, end: end, options: options)
+                    batch.workoutSamples = try await convert(samples: workouts, as: .workouts).workoutSamples
+                    if includeWorkoutRoutes {
+                        do {
+                            batch.workoutRoutes = try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            try Task.checkCancellation()
+                            batch.workoutRouteWarnings.append(workoutRouteWarning(error))
+                        }
+                    }
                 default:
                     if type.kind == .category {
                         batch.categorySamples = try await categorySamples(for: type, start: start, end: end, options: options)
@@ -236,11 +373,14 @@ final class HealthKitManager: HealthKitSyncReading {
                     }
                 }
                 result = batch
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 guard HealthKitReadErrorPolicy.shouldSkipType(error) else { throw error }
                 continue
             }
-            if !result.isEmpty { try await consume(result) }
+            if !result.isEmpty || !result.workoutRouteWarnings.isEmpty { try await consume(result) }
         }
         await onTypesCompleted?(types.count)
     }
@@ -257,6 +397,12 @@ final class HealthKitManager: HealthKitSyncReading {
     }
 
     func fetchIncremental(types: Set<HealthDataType>, anchors: [HealthDataType: String]) async throws -> HealthKitIncrementalResult {
+        try await fetchIncremental(types: types, anchors: anchors, routeAnchor: nil, includeWorkoutRoutes: false)
+    }
+
+    func fetchIncremental(
+        types: Set<HealthDataType>, anchors: [HealthDataType: String], routeAnchor: String?, includeWorkoutRoutes: Bool
+    ) async throws -> HealthKitIncrementalResult {
         guard isHealthDataAvailable else {
             throw HealthKitManagerError.healthDataUnavailable
         }
@@ -275,7 +421,10 @@ final class HealthKitManager: HealthKitSyncReading {
             let newAnchor: HKQueryAnchor?
             do {
                 (samples, deletedObjects, newAnchor) = try await anchoredSamples(type: sampleType, anchor: anchor)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 guard HealthKitReadErrorPolicy.shouldSkipType(error) else { throw error }
                 continue
             }
@@ -291,16 +440,49 @@ final class HealthKitManager: HealthKitSyncReading {
             deletions.formUnion(deletedObjects.map { HealthRecordDeletion.healthKit(uuid: $0.uuid, type: type) })
         }
 
+        var updatedRouteAnchor: String?
+        var deletedRouteIDs: [String] = []
+        if includeWorkoutRoutes, types.contains(.workouts) {
+            let currentRouteAnchor = try routeAnchor.flatMap(decodeAnchor)
+            do {
+                let (routeSamples, routeDeletions, newRouteAnchor) = try await anchoredSamples(
+                    type: HKSeriesType.workoutRouteType(), anchor: currentRouteAnchor
+                )
+                guard let newRouteAnchor else { throw HealthKitManagerError.missingAnchor }
+                let changedRouteIDs = Set(routeSamples.map(\.uuid))
+                var updatedRoutes: [HealthWorkoutRoute] = []
+                if currentRouteAnchor == nil || !changedRouteIDs.isEmpty {
+                    let allWorkouts = try await samples(sampleType: HKObjectType.workoutType(), predicate: nil)
+                        .compactMap { $0 as? HKWorkout }
+                    updatedRoutes = try await workoutRoutes(
+                        for: allWorkouts,
+                        routeIDs: currentRouteAnchor == nil ? nil : changedRouteIDs
+                    )
+                }
+                fetchResult.workoutRoutes += updatedRoutes
+                deletedRouteIDs = routeDeletions.map { "healthkit:\($0.uuid.uuidString)" }.sorted()
+                updatedRouteAnchor = try encodeAnchor(newRouteAnchor)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                fetchResult.workoutRouteWarnings.append(workoutRouteWarning(error))
+            }
+        }
+
         return HealthKitIncrementalResult(
             fetchResult: fetchResult,
             anchors: updatedAnchors,
-            deletions: deletions.sorted { ($0.kind.rawValue, $0.id) < ($1.kind.rawValue, $1.id) }
+            deletions: deletions.sorted { ($0.kind.rawValue, $0.id) < ($1.kind.rawValue, $1.id) },
+            routeAnchor: updatedRouteAnchor,
+            deletedRouteIDs: deletedRouteIDs
         )
     }
 
     func startObserverQueries(
         types: Set<HealthDataType>,
         frequency: SyncFrequency,
+        includeWorkoutRoutes: Bool = false,
         onUpdate: @escaping @Sendable (HealthDataType) async -> Void
     ) async throws {
         guard isHealthDataAvailable else {
@@ -309,8 +491,13 @@ final class HealthKitManager: HealthKitSyncReading {
         await stopObserverQueries(disabling: Set(HealthDataType.allCases))
         guard let updateFrequency = healthKitUpdateFrequency(for: frequency) else { return }
 
-        for type in types {
-            guard let sampleType = HealthKitTypeRegistry.sampleType(for: type) else { continue }
+        var observedTypes = types.compactMap { type in
+            HealthKitTypeRegistry.sampleType(for: type).map { (type, $0) }
+        }
+        if includeWorkoutRoutes, types.contains(.workouts) {
+            observedTypes.append((.workouts, HKSeriesType.workoutRouteType()))
+        }
+        for (type, sampleType) in observedTypes {
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completionHandler, error in
                 guard error == nil else {
                     completionHandler()
@@ -482,11 +669,73 @@ final class HealthKitManager: HealthKitSyncReading {
         }
     }
 
-    private func workoutSamples(start: Date, end: Date, options: HKQueryOptions = [.strictStartDate, .strictEndDate]) async throws -> [HealthWorkoutSampleDTO] {
-        let workoutType = HKObjectType.workoutType()
+    private func workoutObjects(start: Date, end: Date, options: HKQueryOptions = [.strictStartDate, .strictEndDate]) async throws -> [HKSample] {
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: options)
-        let samples = try await samples(sampleType: workoutType, predicate: predicate)
-        return try await convert(samples: samples, as: .workouts).workoutSamples
+        return try await samples(sampleType: HKObjectType.workoutType(), predicate: predicate)
+    }
+
+    private func workoutRoutes(for workouts: [HKWorkout], routeIDs: Set<UUID>? = nil) async throws -> [HealthWorkoutRoute] {
+        var routes: [HealthWorkoutRoute] = []
+        for workout in workouts {
+            try Task.checkCancellation()
+            let predicate = HKQuery.predicateForObjects(from: workout)
+            let routeSamples = try await samples(sampleType: HKSeriesType.workoutRouteType(), predicate: predicate)
+            try Task.checkCancellation()
+            for route in routeSamples.compactMap({ $0 as? HKWorkoutRoute }) {
+                guard routeIDs == nil || routeIDs?.contains(route.uuid) == true else { continue }
+                let locations = try await workoutRouteLocations(route)
+                try Task.checkCancellation()
+                let points = locations.sorted { $0.timestamp < $1.timestamp }.map { location in
+                    HealthWorkoutRoutePoint(
+                        t: location.timestamp,
+                        lat: location.coordinate.latitude,
+                        lon: location.coordinate.longitude,
+                        alt: location.altitude,
+                        hAcc: location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil,
+                        vAcc: location.verticalAccuracy >= 0 ? location.verticalAccuracy : nil,
+                        speed: location.speed >= 0 ? location.speed : nil,
+                        course: location.course >= 0 ? location.course : nil
+                    )
+                }
+                guard !points.isEmpty else { continue }
+                routes.append(HealthWorkoutRoute(
+                    routeID: "healthkit:\(route.uuid.uuidString)",
+                    workoutID: "healthkit:\(workout.uuid.uuidString)",
+                    startAt: route.startDate,
+                    endAt: route.endDate,
+                    sourceName: route.sourceRevision.source.name,
+                    points: points
+                ))
+            }
+        }
+        return routes
+    }
+
+    private func workoutRouteWarning(_ error: Error) -> String {
+        "Workout route read failed: \(error.localizedDescription)"
+    }
+
+    private func workoutRouteLocations(_ route: HKWorkoutRoute) async throws -> [CLLocation] {
+        let buffer = RouteLocationBuffer()
+        let store = healthStore
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[CLLocation], Error>) in
+                let query = HKWorkoutRouteQuery(route: route) { query, locations, done, error in
+                    if let locations { buffer.append(locations) }
+                    if let error {
+                        store.stop(query)
+                        buffer.finish(.failure(HealthKitManagerError.map(error)))
+                    } else if done {
+                        buffer.finish(.success(buffer.locations()))
+                    }
+                }
+                guard buffer.start(query: query, store: store, continuation: continuation) else { return }
+                store.execute(query)
+                if buffer.wasCancelled { store.stop(query) }
+            }
+        } onCancel: {
+            buffer.cancel()
+        }
     }
 
     private func samples(sampleType: HKSampleType, predicate: NSPredicate?) async throws -> [HKSample] {

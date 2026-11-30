@@ -13,6 +13,7 @@ enum APIClientError: LocalizedError, Equatable {
     case missingBackendURL
     case missingToken
     case authRejected
+    case routeEndpointUnsupported
     case transientFailure(String)
     case serverRejected(Int)
     case invalidResponse
@@ -29,6 +30,8 @@ enum APIClientError: LocalizedError, Equatable {
             "Auth token is required before syncing."
         case .authRejected:
             "The saved backend token was rejected. For hosted storage, create hosted storage again; for your own backend, update the auth token."
+        case .routeEndpointUnsupported:
+            "This backend does not support workout routes. Route sync is disabled for this destination until the app is updated."
         case let .transientFailure(message):
             message.isEmpty ? "Network unavailable or server temporarily unavailable." : message
         case let .serverRejected(statusCode):
@@ -51,6 +54,10 @@ struct UploadConfiguration: Equatable {
 
     /// Identifies the upload destination; queued batches only upload to the destination they were queued for.
     var destination: String { Self.destinationKey(for: baseURL) }
+    var workoutRouteCapabilityVersion: String {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        return "\(appVersion)+\(build)"
+    }
 
     static func destinationKey(for baseURL: String) -> String {
         guard let url = try? APIClient.validatedRootURL(from: baseURL) else { return "" }
@@ -99,7 +106,11 @@ protocol SyncUploading {
     func upload(batch: SyncBatch, configuration: UploadConfiguration) async throws -> UploadResult
 }
 
-final class APIClient: SyncUploading {
+protocol WorkoutRouteUploading {
+    func upload(routeBatch: WorkoutRouteBatch, configuration: UploadConfiguration) async throws
+}
+
+final class APIClient: SyncUploading, WorkoutRouteUploading {
     private let session: URLSession
     private let maxAttempts: Int
 
@@ -159,6 +170,29 @@ final class APIClient: SyncUploading {
         request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(deviceID, forHTTPHeaderField: "X-Device-Id")
+        request.setValue(appVersion, forHTTPHeaderField: "X-App-Version")
+        request.httpBody = try PayloadJSON.encoder.encode(payload)
+        return request
+    }
+
+    static func makeWorkoutRouteRequest(
+        baseURL: String,
+        token: String,
+        appVersion: String,
+        payload: WorkoutRouteUploadPayload
+    ) throws -> URLRequest {
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else { throw APIClientError.missingToken }
+        let endpoint = try validatedRootURL(from: baseURL)
+            .appendingPathComponent("api")
+            .appendingPathComponent("apple-health")
+            .appendingPathComponent("routes")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(payload.deviceID, forHTTPHeaderField: "X-Device-Id")
         request.setValue(appVersion, forHTTPHeaderField: "X-App-Version")
         request.httpBody = try PayloadJSON.encoder.encode(payload)
         return request
@@ -255,7 +289,7 @@ final class APIClient: SyncUploading {
                 throw CancellationError()
             } catch let error as APIClientError {
                 switch error {
-                case .authRejected, .serverRejected, .noStorageDestination, .invalidBackendURL, .missingBackendURL, .missingToken, .invalidResponse:
+                case .authRejected, .routeEndpointUnsupported, .serverRejected, .noStorageDestination, .invalidBackendURL, .missingBackendURL, .missingToken, .invalidResponse:
                     throw error
                 case .transientFailure:
                     lastTransientError = error
@@ -274,6 +308,53 @@ final class APIClient: SyncUploading {
                 if attempt < maxAttempts - 1 {
                     try await sleepBeforeRetry(attempt: attempt)
                 }
+            }
+        }
+        throw lastTransientError
+    }
+
+    func upload(routeBatch: WorkoutRouteBatch, configuration: UploadConfiguration) async throws {
+        let request = try Self.makeWorkoutRouteRequest(
+            baseURL: configuration.baseURL,
+            token: configuration.token,
+            appVersion: configuration.appVersion,
+            payload: routeBatch.payload
+        )
+        var lastTransientError: APIClientError = .transientFailure("Network unavailable or server temporarily unavailable.")
+        for attempt in 0..<maxAttempts {
+            try Task.checkCancellation()
+            do {
+                let (_, response) = try await session.data(for: request)
+                guard let httpResponse = response as? HTTPURLResponse else { throw APIClientError.invalidResponse }
+                if httpResponse.statusCode == 404 { throw APIClientError.routeEndpointUnsupported }
+                switch Self.classify(statusCode: httpResponse.statusCode) {
+                case .accepted:
+                    return
+                case .authError:
+                    throw APIClientError.authRejected
+                case .permanent:
+                    throw APIClientError.serverRejected(httpResponse.statusCode)
+                case .transient:
+                    lastTransientError = .transientFailure("Server temporarily unavailable (\(httpResponse.statusCode)).")
+                    if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as APIClientError {
+                switch error {
+                case .authRejected, .routeEndpointUnsupported, .serverRejected, .noStorageDestination, .invalidBackendURL, .missingBackendURL, .missingToken, .invalidResponse:
+                    throw error
+                case .transientFailure:
+                    lastTransientError = error
+                    if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
+                }
+            } catch let error as URLError {
+                if error.code == .cancelled { throw CancellationError() }
+                lastTransientError = .transientFailure(Self.networkFailureMessage(for: error))
+                if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
+            } catch {
+                lastTransientError = .transientFailure("Network unavailable or server temporarily unavailable.")
+                if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
             }
         }
         throw lastTransientError

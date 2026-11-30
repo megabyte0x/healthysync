@@ -66,6 +66,18 @@ struct OnboardingHealthDataView: View {
                         }
                         .healthCardStyle(padding: 12)
                     }
+
+                    if selectedTypes.contains(.workouts) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle("Include workout GPS routes", isOn: $appState.settings.includeWorkoutRoutes)
+                                .font(.subheadline.weight(.semibold))
+                            Text("Routes can reveal home and frequently visited places. They are off by default and are read and uploaded only when enabled.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .healthCardStyle(padding: 12)
+                    }
                 }
                 .padding(20)
             }

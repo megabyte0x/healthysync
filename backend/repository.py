@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
+import json
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import Select, desc, select
+from sqlalchemy import Select, desc, select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings
@@ -14,6 +16,9 @@ from .models import (
     DeviceRecord,
     HealthMetricRecord,
     HealthWorkoutRecord,
+    HealthWorkoutRouteExportRecord,
+    HealthWorkoutRoutePartRecord,
+    HealthWorkoutRouteRecord,
     SyncBatchRecord,
     WorkspaceDeviceRecord,
     WorkspaceRecord,
@@ -23,6 +28,8 @@ from .schemas import (
     AgentDevice,
     HealthMetricOut,
     HealthWorkoutOut,
+    HealthWorkoutRouteIn,
+    HealthWorkoutRouteOut,
     HostedAgentTokenResponse,
     HostedWorkspaceResponse,
     MetricDailySummary,
@@ -34,6 +41,8 @@ from .schemas import (
     UploadResult,
     WorkoutDailySummary,
     WorkoutListResponse,
+    WorkoutRouteListResponse,
+    WorkoutRouteUploadResult,
 )
 from .tokens import generate_token, token_hash
 
@@ -139,6 +148,9 @@ def delete_hosted_workspace_rows(db: Session, workspace_id: str) -> None:
     for model in (
         HealthMetricRecord,
         HealthWorkoutRecord,
+        HealthWorkoutRouteExportRecord,
+        HealthWorkoutRoutePartRecord,
+        HealthWorkoutRouteRecord,
         SyncBatchRecord,
         WorkspaceDeviceRecord,
         AccessTokenRecord,
@@ -311,6 +323,287 @@ def persist_sync_payload(
         duplicates=duplicates,
         deleted=deleted,
     )
+
+
+class WorkoutRouteConflictError(ValueError):
+    pass
+
+
+def _workout_route_part_hash(
+    *,
+    workout_id: str,
+    start_at: datetime | None,
+    end_at: datetime | None,
+    source_name: str | None,
+    part: int,
+    parts: int,
+    points: list[dict[str, object]],
+) -> str:
+    content = {
+        "workout_id": workout_id,
+        "start_at": _optional_utc_datetime(start_at).isoformat() if start_at is not None else None,
+        "end_at": _optional_utc_datetime(end_at).isoformat() if end_at is not None else None,
+        "source_name": source_name,
+        "part": part,
+        "parts": parts,
+        "points": points,
+    }
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def persist_workout_route_part(
+    db: Session,
+    payload: HealthWorkoutRouteIn,
+    workspace_id: str,
+    app_version: str | None,
+    *,
+    self_hosted: bool,
+) -> WorkoutRouteUploadResult:
+    received_at = datetime.now(timezone.utc)
+    export_id = str(payload.export_id)
+    completed = 0
+    duplicates = 0
+    deleted = 0
+
+    try:
+        if self_hosted and db.get(WorkspaceRecord, workspace_id) is None:
+            db.add(WorkspaceRecord(id=workspace_id, created_at=received_at, label=None))
+        db.flush()
+        db.execute(
+            update(WorkspaceRecord)
+            .where(WorkspaceRecord.id == workspace_id)
+            .values(label=WorkspaceRecord.label)
+        )
+
+        device = db.get(DeviceRecord, payload.device_id)
+        if device is None:
+            db.add(
+                DeviceRecord(
+                    device_id=payload.device_id,
+                    first_seen_at=received_at,
+                    last_seen_at=received_at,
+                    app_version=app_version,
+                )
+            )
+        else:
+            device.last_seen_at = received_at
+            device.app_version = app_version or device.app_version
+        db.flush()
+
+        workspace_device = db.get(WorkspaceDeviceRecord, (workspace_id, payload.device_id))
+        if workspace_device is None:
+            db.add(
+                WorkspaceDeviceRecord(
+                    workspace_id=workspace_id,
+                    device_id=payload.device_id,
+                    created_at=received_at,
+                    last_seen_at=received_at,
+                )
+            )
+        else:
+            workspace_device.last_seen_at = received_at
+        db.flush()
+
+        if payload.route_id is not None:
+            route_key = (workspace_id, payload.device_id, payload.route_id)
+            part_key = (*route_key, export_id, payload.part)
+            points = [
+                {**point.model_dump(mode="json"), "t": _utc_datetime(point.t).isoformat()}
+                for point in payload.points
+            ]
+            part_hash = _workout_route_part_hash(
+                workout_id=payload.workout_id,
+                start_at=payload.start_at,
+                end_at=payload.end_at,
+                source_name=payload.source_name,
+                part=payload.part,
+                parts=payload.parts,
+                points=points,
+            )
+            completed_part = db.get(HealthWorkoutRouteExportRecord, part_key)
+            if completed_part is not None:
+                if completed_part.content_hash != part_hash:
+                    raise WorkoutRouteConflictError("A route part cannot be replaced within the same export")
+                duplicates += 1
+            else:
+                current = db.get(HealthWorkoutRouteRecord, route_key)
+                if current is not None and current.export_id == export_id:
+                    duplicates += 1
+                else:
+                    parts_query = select(HealthWorkoutRoutePartRecord).where(
+                        HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
+                        HealthWorkoutRoutePartRecord.device_id == payload.device_id,
+                        HealthWorkoutRoutePartRecord.route_id == payload.route_id,
+                        HealthWorkoutRoutePartRecord.export_id == export_id,
+                    )
+                    staged_parts = db.scalars(parts_query.order_by(HealthWorkoutRoutePartRecord.part)).all()
+                    if staged_parts and any(
+                        staged.parts != payload.parts
+                        or staged.workout_id != payload.workout_id
+                        or _optional_utc_datetime(staged.start_at) != _optional_utc_datetime(payload.start_at)
+                        or _optional_utc_datetime(staged.end_at) != _optional_utc_datetime(payload.end_at)
+                        or staged.source_name != payload.source_name
+                        for staged in staged_parts
+                    ):
+                        raise WorkoutRouteConflictError("All route parts must have matching metadata")
+
+                    staged_part = db.get(HealthWorkoutRoutePartRecord, part_key)
+                    if staged_part is None:
+                        staged_part = HealthWorkoutRoutePartRecord(
+                            workspace_id=workspace_id,
+                            device_id=payload.device_id,
+                            route_id=payload.route_id,
+                            export_id=export_id,
+                            part=payload.part,
+                            parts=payload.parts,
+                            workout_id=payload.workout_id,
+                            start_at=_optional_utc_datetime(payload.start_at),
+                            end_at=_optional_utc_datetime(payload.end_at),
+                            source_name=payload.source_name,
+                            points=points,
+                            received_at=received_at,
+                        )
+                        db.add(staged_part)
+                    elif staged_part.points == points:
+                        duplicates += 1
+                    else:
+                        raise WorkoutRouteConflictError("A route part cannot be replaced within the same export")
+                    db.flush()
+
+                    staged_parts = db.scalars(parts_query.order_by(HealthWorkoutRoutePartRecord.part)).all()
+                    expected_parts = payload.parts
+                    if len(staged_parts) == expected_parts and [part.part for part in staged_parts] == list(range(1, expected_parts + 1)):
+                        export_started_at = min(_utc_datetime(part.received_at) for part in staged_parts)
+                        if current is None or export_started_at > _utc_datetime(current.export_started_at):
+                            route_points = [point for part in staged_parts for point in part.points]
+                            point_start_at, point_end_at = _workout_route_bounds(route_points)
+                            first_part = staged_parts[0]
+                            route_start_at = _optional_utc_datetime(first_part.start_at) or point_start_at
+                            route_end_at = _optional_utc_datetime(first_part.end_at) or point_end_at
+                            if route_end_at < route_start_at:
+                                raise WorkoutRouteConflictError("Route bounds must be in chronological order")
+                            if current is None:
+                                current = HealthWorkoutRouteRecord(
+                                    workspace_id=workspace_id,
+                                    device_id=payload.device_id,
+                                    route_id=payload.route_id,
+                                    workout_id=payload.workout_id,
+                                    start_at=route_start_at,
+                                    end_at=route_end_at,
+                                    source_name=first_part.source_name,
+                                    points=route_points,
+                                    export_id=export_id,
+                                    export_started_at=export_started_at,
+                                    updated_at=received_at,
+                                )
+                                db.add(current)
+                            else:
+                                current.workout_id = payload.workout_id
+                                current.start_at = route_start_at
+                                current.end_at = route_end_at
+                                current.source_name = first_part.source_name
+                                current.points = route_points
+                                current.export_id = export_id
+                                current.export_started_at = export_started_at
+                                current.updated_at = received_at
+                            completed += 1
+                        for staged in staged_parts:
+                            db.add(
+                                HealthWorkoutRouteExportRecord(
+                                    workspace_id=workspace_id,
+                                    device_id=payload.device_id,
+                                    route_id=payload.route_id,
+                                    export_id=export_id,
+                                    part=staged.part,
+                                    content_hash=_workout_route_part_hash(
+                                        workout_id=staged.workout_id,
+                                        start_at=staged.start_at,
+                                        end_at=staged.end_at,
+                                        source_name=staged.source_name,
+                                        part=staged.part,
+                                        parts=staged.parts,
+                                        points=staged.points,
+                                    ),
+                                )
+                            )
+                        db.flush()
+                        db.query(HealthWorkoutRoutePartRecord).filter(
+                            HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
+                            HealthWorkoutRoutePartRecord.device_id == payload.device_id,
+                            HealthWorkoutRoutePartRecord.route_id == payload.route_id,
+                            HealthWorkoutRoutePartRecord.export_id == export_id,
+                        ).delete(synchronize_session=False)
+
+        for route_id in payload.deleted_route_ids:
+            deleted += db.query(HealthWorkoutRouteRecord).filter(
+                HealthWorkoutRouteRecord.workspace_id == workspace_id,
+                HealthWorkoutRouteRecord.device_id == payload.device_id,
+                HealthWorkoutRouteRecord.route_id == route_id,
+            ).delete(synchronize_session=False)
+            db.query(HealthWorkoutRoutePartRecord).filter(
+                HealthWorkoutRoutePartRecord.workspace_id == workspace_id,
+                HealthWorkoutRoutePartRecord.device_id == payload.device_id,
+                HealthWorkoutRoutePartRecord.route_id == route_id,
+            ).delete(synchronize_session=False)
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return WorkoutRouteUploadResult(ok=True, completed=completed, duplicates=duplicates, deleted=deleted)
+
+
+def list_workout_routes(
+    db: Session,
+    *,
+    workspace_id: str,
+    workout_id: str,
+    device_id: str | None = None,
+) -> WorkoutRouteListResponse:
+    stmt = select(HealthWorkoutRouteRecord).where(
+        HealthWorkoutRouteRecord.workspace_id == workspace_id,
+        HealthWorkoutRouteRecord.workout_id == workout_id,
+    )
+    if device_id:
+        stmt = stmt.where(HealthWorkoutRouteRecord.device_id == device_id)
+    records = db.scalars(
+        stmt.order_by(HealthWorkoutRouteRecord.device_id, HealthWorkoutRouteRecord.route_id)
+    ).all()
+    return WorkoutRouteListResponse(
+        workspace_id=workspace_id,
+        workout_id=workout_id,
+        items=[
+            HealthWorkoutRouteOut(
+                device_id=record.device_id,
+                route_id=record.route_id,
+                workout_id=record.workout_id,
+                start_at=record.start_at,
+                end_at=record.end_at,
+                source_name=record.source_name,
+                points=record.points,
+                export_id=record.export_id,
+            )
+            for record in records
+        ],
+    )
+
+
+def _utc_datetime(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _optional_utc_datetime(value: datetime | None) -> datetime | None:
+    return _utc_datetime(value) if value is not None else None
+
+
+def _workout_route_bounds(points: list[dict[str, object]]) -> tuple[datetime, datetime]:
+    timestamps = [
+        _utc_datetime(datetime.fromisoformat(str(point["t"]).replace("Z", "+00:00")))
+        for point in points
+    ]
+    return min(timestamps), max(timestamps)
 
 
 def list_metrics(

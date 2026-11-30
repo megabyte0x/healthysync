@@ -241,9 +241,18 @@ final class AppState: ObservableObject {
         do {
             let localStore = try SQLiteLocalStore(url: storeURL)
             store = localStore
-            syncEngine = SyncEngine(store: localStore, uploader: APIClient(session: apiSession))
+            let apiClient = APIClient(session: apiSession)
+            syncEngine = SyncEngine(
+                store: localStore,
+                uploader: apiClient,
+                routeStore: localStore,
+                routeUploader: apiClient
+            )
             incrementalSyncRunner = IncrementalSyncRunner(
-                store: localStore, reader: healthKit, uploader: APIClient(session: apiSession, maxAttempts: 1)
+                store: localStore,
+                reader: healthKit,
+                uploader: APIClient(session: apiSession, maxAttempts: 1),
+                routeUploader: APIClient(session: apiSession, maxAttempts: 1)
             )
             settings = try await localStore.loadSettings()
             approvedTypes = settings.selectedTypes
@@ -284,14 +293,20 @@ final class AppState: ObservableObject {
 
     func connectAppleHealth() async {
         guard !isSavingSettings else { return }
+        if canStopSync { await stopSync() }
         await runBusy { [self] in
             guard settings.storageMode != nil else { throw APIClientError.noStorageDestination }
             let types = settings.selectedTypes
             if types.isEmpty {
                 guard settings.hasRequestedHealthPermissions else { throw HealthKitManagerError.noDataTypesSelected }
             } else {
-                try await healthKit.requestReadPermissions(for: types)
+                let includeRoutes = await shouldRequestWorkoutRoutePermission(
+                    destination: settings.uploadDestination,
+                    appVersion: Self.routeCapabilityVersion
+                )
+                try await healthKit.requestReadPermissions(for: types, includeWorkoutRoutes: includeRoutes)
             }
+            try Task.checkCancellation()
             try await saveHealthSelection(types)
             shouldShowOnboarding = false
             permissionSummary = "Requested"
@@ -419,9 +434,9 @@ final class AppState: ObservableObject {
             }
         }
         candidate.selectedTypes = approvedTypes
-        let discarded: Int
+        let discarded: (batches: Int, workoutRouteParts: Int)
         do {
-            discarded = try await store.saveDestination(candidate, replacingAuthorization: replacingAuthorization)
+            discarded = try await store.saveDestinationWithDiscardCounts(candidate, replacingAuthorization: replacingAuthorization)
         } catch {
             if let newID { try? keychain.deleteUploadToken(id: newID) }
             throw error
@@ -431,11 +446,11 @@ final class AppState: ObservableObject {
         settings = candidate
         hasStoredToken = try hasTokenForCurrentStorageMode()
 
-        if discarded > 0 {
+        if discarded.batches > 0 || discarded.workoutRouteParts > 0 {
             let host = UploadConfiguration.host(of: candidate.uploadDestination ?? "")
             try? await store.appendLog(SyncLogEntry(
                 level: .info,
-                message: "Discarded \(discarded) queued uploads while configuring \(host). Those records won't be re-sent from the queue."
+                message: "Discarded \(discarded.batches) queued uploads and \(discarded.workoutRouteParts) workout route parts while configuring \(host). They won't be re-sent from the local queue."
             ))
         }
         return stoppedSync
@@ -581,6 +596,10 @@ final class AppState: ObservableObject {
                     let deviceID = try await store.deviceID()
                     try await healthKit.forEachBackfillBatch(
                         types: types, start: chunk.start, end: chunk.end, mode: mode,
+                        includeWorkoutRoutes: await shouldReadWorkoutRoutes(
+                            destination: configuration.destination,
+                            appVersion: configuration.workoutRouteCapabilityVersion
+                        ),
                         onTypesCompleted: { [weak self] count in
                             self?.backfillProgress = (Double(index) + Double(count) / typesPerChunk) / total
                         }
@@ -664,7 +683,8 @@ final class AppState: ObservableObject {
         await runBusy { [self] in
             guard let store else { throw APIClientError.invalidResponse }
             let cleared = try await store.clearPendingBatches()
-            let message = "Cleared pending queue: discarded \(PendingQueueLabel.records(cleared.records)) in \(PendingQueueLabel.batches(cleared.batches))."
+            let routeBatches = try await store.clearWorkoutRouteBatches(destination: nil)
+            let message = "Cleared pending queue: discarded \(PendingQueueLabel.records(cleared.records)) in \(PendingQueueLabel.batches(cleared.batches)) and \(routeBatches) workout route parts."
             try await store.appendLog(SyncLogEntry(level: .info, message: message))
             actionFeedback = HealthActionFeedback(kind: .info, message: message)
         }
@@ -746,7 +766,14 @@ final class AppState: ObservableObject {
         let configuration = try await uploadConfiguration()
         try await ensureHealthPermissionsRequested()
         try await incrementalSyncRunner.run(
-            types: approvedTypes, configuration: configuration, isInitialImport: isInitialImport, onProgress: onProgress
+            types: approvedTypes,
+            configuration: configuration,
+            includeWorkoutRoutes: await shouldReadWorkoutRoutes(
+                destination: configuration.destination,
+                appVersion: configuration.workoutRouteCapabilityVersion
+            ),
+            isInitialImport: isInitialImport,
+            onProgress: onProgress
         )
         await refresh()
     }
@@ -758,7 +785,16 @@ final class AppState: ObservableObject {
         guard let store else { throw APIClientError.invalidResponse }
         let configuration = try await uploadConfiguration()
         try await ensureHealthPermissionsRequested()
-        let fetchResult = try await healthKit.fetchSamples(types: approvedTypes, start: start, end: end)
+        let includeRoutes = await shouldReadWorkoutRoutes(
+            destination: configuration.destination,
+            appVersion: configuration.workoutRouteCapabilityVersion
+        )
+        let fetchResult = try await healthKit.fetchSamples(
+            types: approvedTypes,
+            start: start,
+            end: end,
+            includeWorkoutRoutes: includeRoutes
+        )
         let uploaded = try await uploadFetchResult(
             fetchResult, deviceID: try await store.deviceID(), start: start, end: end,
             configuration: configuration
@@ -776,7 +812,25 @@ final class AppState: ObservableObject {
         _ fetchResult: HealthKitFetchResult, deviceID: String, start: Date, end: Date,
         configuration: UploadConfiguration
     ) async throws -> Bool {
-        guard let syncEngine else { throw APIClientError.invalidResponse }
+        guard let syncEngine, let store else { throw APIClientError.invalidResponse }
+        for warning in fetchResult.workoutRouteWarnings {
+            try? await store.appendLog(SyncLogEntry(level: .warning, message: warning))
+        }
+        try Task.checkCancellation()
+        let includeRoutes = await shouldReadWorkoutRoutes(
+            destination: configuration.destination,
+            appVersion: configuration.workoutRouteCapabilityVersion
+        )
+        if includeRoutes, !fetchResult.workoutRoutes.isEmpty {
+            try await syncEngine.queueWorkoutRoutes(fetchResult.workoutRoutes, configuration: configuration)
+            try Task.checkCancellation()
+            if await shouldReadWorkoutRoutes(
+                destination: configuration.destination,
+                appVersion: configuration.workoutRouteCapabilityVersion
+            ) {
+                try await syncEngine.uploadPendingWorkoutRoutes(configuration: configuration)
+            }
+        }
         let payload = try normalizer.payload(
             deviceID: deviceID,
             dateRange: SyncDateRange(start: start, end: end),
@@ -786,7 +840,7 @@ final class AppState: ObservableObject {
             categorySamples: fetchResult.categorySamples,
             workoutSamples: fetchResult.workoutSamples
         )
-        guard BackfillSync.shouldUpload(payload) else { return false }
+        guard BackfillSync.shouldUpload(payload) else { return includeRoutes && !fetchResult.workoutRoutes.isEmpty }
         for uploadPayload in BackfillSync.uploadPayloads(for: payload) {
             try Task.checkCancellation()
             let batch = try await syncEngine.queue(payload: uploadPayload, destination: configuration.destination)
@@ -798,20 +852,64 @@ final class AppState: ObservableObject {
 
     private func saveHealthSelection(_ types: Set<HealthDataType>) async throws {
         guard let store else { throw APIClientError.invalidResponse }
-        try await store.saveHealthSelection(types)
+        try await store.saveHealthSelection(
+            types,
+            includeWorkoutRoutes: settings.includeWorkoutRoutes,
+            destination: settings.uploadDestination,
+            appVersion: Self.routeCapabilityVersion
+        )
         approvedTypes = types
         settings.hasRequestedHealthPermissions = true
     }
 
     private func ensureHealthPermissionsRequested() async throws {
         guard !settings.hasRequestedHealthPermissions else { return }
-        try await healthKit.requestReadPermissions(for: approvedTypes)
+        let includeRoutes = await shouldRequestWorkoutRoutePermission(
+            destination: settings.uploadDestination,
+            appVersion: Self.routeCapabilityVersion
+        )
+        try await healthKit.requestReadPermissions(for: approvedTypes, includeWorkoutRoutes: includeRoutes)
         try Task.checkCancellation()
         try await saveHealthSelection(approvedTypes)
         shouldShowOnboarding = false
         permissionSummary = "Requested"
         await startObserversIfPossible()
         restartPeriodicSync()
+    }
+
+    private func shouldReadWorkoutRoutes(destination: String?, appVersion: String) async -> Bool {
+        guard settings.shouldSyncWorkoutRoutes(destination: destination, appVersion: appVersion),
+              let destination, let store else { return false }
+        do {
+            return try await store.shouldSyncWorkoutRoutes(
+                destination: destination,
+                appVersion: appVersion
+            )
+        } catch {
+            try? await store.appendLog(SyncLogEntry(
+                level: .warning,
+                message: "Workout route sync was skipped because saved route settings could not be read: \(error.localizedDescription)"
+            ))
+            return false
+        }
+    }
+
+    private func shouldRequestWorkoutRoutePermission(destination: String?, appVersion: String) async -> Bool {
+        guard settings.shouldSyncWorkoutRoutes(destination: destination, appVersion: appVersion),
+              let destination, let store else { return false }
+        do {
+            let suppressed = try await store.areWorkoutRoutesSuppressed(
+                destination: destination,
+                appVersion: appVersion
+            )
+            return !suppressed
+        } catch {
+            try? await store.appendLog(SyncLogEntry(
+                level: .warning,
+                message: "Workout route permission was skipped because saved route settings could not be read: \(error.localizedDescription)"
+            ))
+            return false
+        }
     }
 
     private func uploadConfiguration() async throws -> UploadConfiguration {
@@ -832,6 +930,11 @@ final class AppState: ObservableObject {
 
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+    }
+
+    private static var routeCapabilityVersion: String {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        return "\(appVersion)+\(build)"
     }
 
     private func readUploadToken(for mode: StorageMode) throws -> String? {
@@ -859,7 +962,11 @@ final class AppState: ObservableObject {
         do {
             try await healthKit.startObserverQueries(
                 types: approvedTypes,
-                frequency: settings.syncFrequency
+                frequency: settings.syncFrequency,
+                includeWorkoutRoutes: await shouldReadWorkoutRoutes(
+                    destination: settings.uploadDestination,
+                    appVersion: Self.routeCapabilityVersion
+                )
             ) { [weak self] _ in
                 await self?.syncAutomatically()
             }

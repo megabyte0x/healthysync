@@ -37,11 +37,21 @@ struct SyncRunResult: Equatable {
 actor SyncEngine {
     private let store: BatchPersisting
     private let uploader: SyncUploading
+    private let routeStore: WorkoutRouteBatchPersisting?
+    private let routeUploader: WorkoutRouteUploading?
     private var isUploading = false
+    private var isUploadingRoutes = false
 
-    init(store: BatchPersisting, uploader: SyncUploading = APIClient()) {
+    init(
+        store: BatchPersisting,
+        uploader: SyncUploading = APIClient(),
+        routeStore: WorkoutRouteBatchPersisting? = nil,
+        routeUploader: WorkoutRouteUploading? = nil
+    ) {
         self.store = store
         self.uploader = uploader
+        self.routeStore = routeStore
+        self.routeUploader = routeUploader
     }
 
     @discardableResult
@@ -50,6 +60,108 @@ actor SyncEngine {
         try await store.enqueueBatch(batch)
         try await store.appendLog(SyncLogEntry(level: .info, message: SyncLogMessages.queued(payload, destination: destination)))
         return batch
+    }
+
+    func queueWorkoutRoutes(
+        _ routes: [HealthWorkoutRoute], deletedRouteIDs: [String] = [], configuration: UploadConfiguration
+    ) async throws {
+        guard let routeStore, !configuration.destination.isEmpty else { return }
+        try Task.checkCancellation()
+        let payloads = WorkoutRouteUploadPayload.make(
+            routes: routes,
+            deletedRouteIDs: deletedRouteIDs,
+            deviceID: configuration.deviceID
+        )
+        try await routeStore.enqueueWorkoutRouteUploads(
+            payloads,
+            destination: configuration.destination,
+            appVersion: configuration.workoutRouteCapabilityVersion
+        )
+    }
+
+    @discardableResult
+    func uploadPendingWorkoutRoutes(configuration: UploadConfiguration) async throws -> Int {
+        guard !isUploadingRoutes, let routeStore, let routeUploader,
+              !configuration.destination.isEmpty else { return 0 }
+        isUploadingRoutes = true
+        defer { isUploadingRoutes = false }
+        var uploaded = 0
+        do {
+            try Task.checkCancellation()
+            guard try await routeStore.shouldSyncWorkoutRoutes(
+                destination: configuration.destination,
+                appVersion: configuration.workoutRouteCapabilityVersion
+            ) else {
+                _ = try await routeStore.clearWorkoutRouteBatches(destination: configuration.destination)
+                try await routeStore.clearWorkoutRouteAnchor(
+                    destination: configuration.destination,
+                    appVersion: configuration.workoutRouteCapabilityVersion
+                )
+                return 0
+            }
+            let batches = try await routeStore.pendingWorkoutRouteBatches(destination: configuration.destination)
+            for batch in batches {
+                guard batch.destination == configuration.destination else { continue }
+                try Task.checkCancellation()
+                guard try await routeStore.shouldSyncWorkoutRoutes(
+                    destination: configuration.destination,
+                    appVersion: configuration.workoutRouteCapabilityVersion
+                ) else {
+                    _ = try await routeStore.clearWorkoutRouteBatches(destination: configuration.destination)
+                    try await routeStore.clearWorkoutRouteAnchor(
+                        destination: configuration.destination,
+                        appVersion: configuration.workoutRouteCapabilityVersion
+                    )
+                    break
+                }
+                do {
+                    try await routeUploader.upload(routeBatch: batch, configuration: configuration)
+                    try Task.checkCancellation()
+                    guard try await routeStore.shouldSyncWorkoutRoutes(
+                        destination: configuration.destination,
+                        appVersion: configuration.workoutRouteCapabilityVersion
+                    ) else {
+                        _ = try await routeStore.clearWorkoutRouteBatches(destination: configuration.destination)
+                        try await routeStore.clearWorkoutRouteAnchor(
+                            destination: configuration.destination,
+                            appVersion: configuration.workoutRouteCapabilityVersion
+                        )
+                        break
+                    }
+                    try await store.recordSyncSuccess(at: Date())
+                    try await routeStore.markWorkoutRouteBatchUploaded(id: batch.id)
+                    uploaded += 1
+                } catch APIClientError.routeEndpointUnsupported {
+                    try await routeStore.suppressWorkoutRoutes(
+                        destination: configuration.destination,
+                        appVersion: configuration.workoutRouteCapabilityVersion
+                    )
+                    try? await store.appendLog(SyncLogEntry(
+                        level: .warning,
+                        message: "Workout route sync is unavailable at this destination. Existing health sync continues; route sync will retry after an app update."
+                    ))
+                    break
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    let message = safeMessage(from: error, token: configuration.token)
+                    try? await routeStore.markWorkoutRouteBatchFailed(id: batch.id, errorMessage: message)
+                    try? await store.appendLog(SyncLogEntry(
+                        level: .error,
+                        message: "Workout route upload is queued for retry: \(message)"
+                    ))
+                    break
+                }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            let message = safeMessage(from: error, token: configuration.token)
+            try? await store.appendLog(SyncLogEntry(level: .error, message: "Workout route upload is queued for retry: \(message)"))
+        }
+        return uploaded
     }
 
     func uploadPending(configuration: UploadConfiguration) async -> SyncRunResult {
@@ -159,15 +271,21 @@ actor IncrementalSyncRunner {
     private let reader: HealthKitSyncReading
     private let engine: SyncEngine
 
-    init(store: SQLiteLocalStore, reader: HealthKitSyncReading, uploader: SyncUploading = APIClient(maxAttempts: 1)) {
+    init(
+        store: SQLiteLocalStore,
+        reader: HealthKitSyncReading,
+        uploader: SyncUploading = APIClient(maxAttempts: 1),
+        routeUploader: WorkoutRouteUploading? = APIClient(maxAttempts: 1)
+    ) {
         self.store = store
         self.reader = reader
-        self.engine = SyncEngine(store: store, uploader: uploader)
+        self.engine = SyncEngine(store: store, uploader: uploader, routeStore: store, routeUploader: routeUploader)
     }
 
     func run(
         types: Set<HealthDataType>, configuration: UploadConfiguration, now: Date = Date(), calendar: Calendar = .current,
-        isInitialImport: Bool = false, onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
+        includeWorkoutRoutes: Bool = false, isInitialImport: Bool = false,
+        onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
     ) async throws {
         try Task.checkCancellation()
         try await store.splitOversizedPendingBatches(maxRecords: 100)
@@ -175,18 +293,52 @@ actor IncrementalSyncRunner {
         for type in types {
             anchors[type] = try await store.loadAnchor(for: type)
         }
+        var routesEnabled = includeWorkoutRoutes && types.contains(.workouts)
+            && (try await store.shouldSyncWorkoutRoutes(
+                destination: configuration.destination,
+                appVersion: configuration.workoutRouteCapabilityVersion
+            ))
+        if routesEnabled {
+            try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            routesEnabled = try await store.shouldSyncWorkoutRoutes(
+                destination: configuration.destination,
+                appVersion: configuration.workoutRouteCapabilityVersion
+            )
+        }
+        let routeAnchor = routesEnabled
+            ? try await store.loadWorkoutRouteAnchor(destination: configuration.destination, appVersion: configuration.workoutRouteCapabilityVersion)
+            : nil
         let result: HealthKitIncrementalResult
         do {
-            result = try await reader.fetchIncremental(types: types, anchors: anchors)
+            result = try await reader.fetchIncremental(
+                types: types,
+                anchors: anchors,
+                routeAnchor: routeAnchor,
+                includeWorkoutRoutes: routesEnabled
+            )
         } catch {
             try Task.checkCancellation()
             try? await retryPending(configuration: configuration, now: now)
             throw error
         }
         try Task.checkCancellation()
+        for warning in result.fetchResult.workoutRouteWarnings {
+            try? await store.appendLog(SyncLogEntry(level: .warning, message: warning))
+        }
         let batches = try await queue(result.fetchResult, deletions: result.deletions, configuration: configuration,
             range: SyncDateRange(start: now, end: now), timezone: calendar.timeZone.identifier)
-        if batches.isEmpty {
+        let canPersistRoutes = routesEnabled && (try await store.shouldSyncWorkoutRoutes(
+            destination: configuration.destination,
+            appVersion: configuration.workoutRouteCapabilityVersion
+        ))
+        if canPersistRoutes {
+            try await engine.queueWorkoutRoutes(result.fetchResult.workoutRoutes, deletedRouteIDs: result.deletedRouteIDs, configuration: configuration)
+            if let routeAnchor = result.routeAnchor {
+                try Task.checkCancellation()
+                try await store.saveWorkoutRouteAnchor(routeAnchor, destination: configuration.destination, appVersion: configuration.workoutRouteCapabilityVersion)
+            }
+        }
+        if batches.isEmpty && (!routesEnabled || (result.fetchResult.workoutRoutes.isEmpty && result.deletedRouteIDs.isEmpty)) {
             try await store.appendLog(SyncLogEntry(level: .info, message: HealthSyncUserMessages.noNewSamplesFound))
         }
         for (type, anchor) in result.anchors {
@@ -200,6 +352,9 @@ actor IncrementalSyncRunner {
         await onProgress?(1 / totalSteps)
         try await uploadNewBatches(uploads, configuration: configuration, now: now) { completed in
             await onProgress?(Double(completed + 1) / totalSteps)
+        }
+        if routesEnabled {
+            try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
         }
 
         let recentTypes = types.intersection([.stepCount, .sleepAnalysis, .workouts])
@@ -229,12 +384,45 @@ actor IncrementalSyncRunner {
         try Task.checkCancellation()
         try await store.splitOversizedPendingBatches(maxRecords: 100)
         try await retryPending(configuration: configuration, now: now)
+        if try await routeSyncEnabled(configuration: configuration) {
+            try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+        }
     }
 
     func retryAllPending(configuration: UploadConfiguration) async throws -> SyncRunResult {
         try Task.checkCancellation()
         try await store.splitOversizedPendingBatches(maxRecords: 100)
-        return await engine.uploadPending(configuration: configuration)
+        let result = await engine.uploadPending(configuration: configuration)
+        var routeMessages: [String] = []
+        var uploadedCount = result.uploadedCount
+        var failedCount = result.failedCount
+        var lastFailure = result.lastFailure
+        if try await routeSyncEnabled(configuration: configuration) {
+            let routeUploads = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            uploadedCount += routeUploads
+            if routeUploads > 0 {
+                routeMessages.append("Uploaded \(routeUploads) workout route parts.")
+            }
+            if !(try await store.pendingWorkoutRouteBatches(destination: configuration.destination)).isEmpty {
+                failedCount += 1
+                let message = "Workout route uploads are queued for retry."
+                lastFailure = message
+                routeMessages.append(message)
+            }
+        }
+        return SyncRunResult(
+            uploadedCount: uploadedCount,
+            failedCount: failedCount,
+            messages: result.messages + routeMessages,
+            lastFailure: lastFailure
+        )
+    }
+
+    private func routeSyncEnabled(configuration: UploadConfiguration) async throws -> Bool {
+        try await store.shouldSyncWorkoutRoutes(
+            destination: configuration.destination,
+            appVersion: configuration.workoutRouteCapabilityVersion
+        )
     }
 
     private func queue(_ samples: HealthKitFetchResult, deletions: [HealthRecordDeletion], configuration: UploadConfiguration,

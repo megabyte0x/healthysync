@@ -95,6 +95,8 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8080
 
 When upgrading an existing optional workspace deployment to `20261118_0006`, stop old API instances before running the migration, then start the new code. The migration keeps only the newest active agent token per workspace if older rotations left duplicates. The new unique index is incompatible with the old insert-before-revoke rotation code.
 
+Before upgrading an existing backend to revision `20261124_0007`, run `alembic upgrade head` before starting the new API code. This migration is required even when route sync is never enabled: workspace reset/deletion handlers reference the new route tables and will fail if those tables are absent.
+
 Provision a workspace:
 
 ```bash
@@ -123,6 +125,9 @@ The migration creates:
 - `sync_batches`
 - `health_metrics`
 - `health_workouts`
+- `health_workout_routes`
+- `health_workout_route_parts`
+- `health_workout_route_exports`
 
 Metric and workout rows are unique by `workspace_id`, `device_id`, and HealthKit record `id`, so app retries are safe without mixing hosted workspaces. Incremental deletion requests use the same workspace/device scope and are idempotent.
 

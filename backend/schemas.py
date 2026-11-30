@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 JsonMetadata = dict[str, object]
+
+
+def _route_utc_datetime(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 class SyncDateRange(BaseModel):
@@ -41,6 +45,48 @@ class HealthWorkoutIn(BaseModel):
     metadata: JsonMetadata = Field(default_factory=dict)
 
 
+class HealthWorkoutRoutePoint(BaseModel):
+    t: datetime
+    lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    alt: float | None = Field(default=None, allow_inf_nan=False)
+    h_acc: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    v_acc: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    speed: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    course: float | None = Field(default=None, ge=0, le=360, allow_inf_nan=False)
+
+
+class HealthWorkoutRouteIn(BaseModel):
+    device_id: str = Field(min_length=1, max_length=128)
+    export_id: UUID
+    route_id: str | None = Field(default=None, min_length=1, max_length=256)
+    workout_id: str | None = Field(default=None, min_length=1, max_length=256)
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    source_name: str | None = Field(default=None, min_length=1, max_length=256)
+    part: int | None = Field(default=None, ge=1, le=10_000)
+    parts: int | None = Field(default=None, ge=1, le=10_000)
+    points: list[HealthWorkoutRoutePoint] = Field(default_factory=list, max_length=2_000)
+    deleted_route_ids: list[str] = Field(default_factory=list, max_length=2_000)
+
+    @model_validator(mode="after")
+    def validate_route_part(self) -> HealthWorkoutRouteIn:
+        route_fields = (self.route_id, self.workout_id, self.start_at, self.end_at, self.source_name, self.part, self.parts)
+        has_route_part = any(value is not None for value in route_fields) or bool(self.points)
+        if has_route_part:
+            if self.route_id is None or self.workout_id is None or self.part is None or self.parts is None or not self.points:
+                raise ValueError("Route uploads require route_id, workout_id, part, parts, and points")
+            if self.part is None or self.parts is None or self.part > self.parts:
+                raise ValueError("part must be between 1 and parts")
+            if self.start_at is not None and self.end_at is not None and _route_utc_datetime(self.end_at) < _route_utc_datetime(self.start_at):
+                raise ValueError("end_at must be greater than or equal to start_at")
+        elif not self.deleted_route_ids:
+            raise ValueError("A route part or at least one deleted route ID is required")
+        if len(set(self.deleted_route_ids)) != len(self.deleted_route_ids):
+            raise ValueError("deleted_route_ids must not contain duplicates")
+        return self
+
+
 class HealthRecordDeletionIn(BaseModel):
     id: str
     kind: Literal["metric", "workout"]
@@ -64,6 +110,13 @@ class UploadResult(BaseModel):
     received: int
     duplicates: int
     deleted: int = 0
+
+
+class WorkoutRouteUploadResult(BaseModel):
+    ok: bool
+    completed: int
+    duplicates: int
+    deleted: int
 
 
 class HostedWorkspaceCreate(BaseModel):
@@ -145,6 +198,23 @@ class HealthWorkoutOut(BaseModel):
     source_bundle_id: str | None
     metadata: JsonMetadata
     export_id: str
+
+
+class HealthWorkoutRouteOut(BaseModel):
+    device_id: str
+    route_id: str
+    workout_id: str
+    start_at: datetime
+    end_at: datetime
+    source_name: str | None
+    points: list[HealthWorkoutRoutePoint]
+    export_id: str
+
+
+class WorkoutRouteListResponse(BaseModel):
+    workspace_id: str
+    workout_id: str
+    items: list[HealthWorkoutRouteOut]
 
 
 class SyncBatchOut(BaseModel):

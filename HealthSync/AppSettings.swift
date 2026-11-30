@@ -122,6 +122,8 @@ struct AppSettings: Codable, Equatable {
     var selectedTypes: Set<HealthDataType>
     var syncFrequency: SyncFrequency
     var hasRequestedHealthPermissions: Bool
+    var includeWorkoutRoutes: Bool
+    var workoutRouteUnsupportedDestinations: [String: String]
     /// Where health data uploads go. `nil` until the user explicitly picks a destination.
     var storageMode: StorageMode?
     var hostedWorkspaceID: String?
@@ -134,6 +136,8 @@ struct AppSettings: Codable, Equatable {
         case selectedTypes
         case syncFrequency
         case hasRequestedHealthPermissions
+        case includeWorkoutRoutes
+        case workoutRouteUnsupportedDestinations
         case storageMode
         case hostedWorkspaceID
         case hostedAgentEndpoint
@@ -148,7 +152,8 @@ struct AppSettings: Codable, Equatable {
         hasRequestedHealthPermissions: false,
         storageMode: nil,
         hostedWorkspaceID: nil,
-        hostedAgentEndpoint: nil
+        hostedAgentEndpoint: nil,
+        includeWorkoutRoutes: false
     )
 
     var effectiveBackendURL: String {
@@ -166,6 +171,16 @@ struct AppSettings: Codable, Equatable {
     var uploadDestination: String? {
         guard storageMode != nil else { return nil }
         return UploadConfiguration.destinationKey(for: effectiveBackendURL)
+    }
+
+    func shouldSyncWorkoutRoutes(destination: String?, appVersion: String) -> Bool {
+        guard includeWorkoutRoutes, selectedTypes.contains(.workouts), let destination else { return false }
+        guard uploadDestination == destination else { return false }
+        return workoutRouteUnsupportedDestinations[destination] != appVersion
+    }
+
+    mutating func markWorkoutRoutesUnsupported(destination: String, appVersion: String) {
+        workoutRouteUnsupportedDestinations[destination] = appVersion
     }
 
     @discardableResult
@@ -216,12 +231,16 @@ struct AppSettings: Codable, Equatable {
         hasRequestedHealthPermissions: Bool,
         storageMode: StorageMode?,
         hostedWorkspaceID: String?,
-        hostedAgentEndpoint: String?
+        hostedAgentEndpoint: String?,
+        includeWorkoutRoutes: Bool = false,
+        workoutRouteUnsupportedDestinations: [String: String] = [:]
     ) {
         self.backendURL = backendURL
         self.selectedTypes = selectedTypes
         self.syncFrequency = syncFrequency
         self.hasRequestedHealthPermissions = hasRequestedHealthPermissions
+        self.includeWorkoutRoutes = includeWorkoutRoutes
+        self.workoutRouteUnsupportedDestinations = workoutRouteUnsupportedDestinations
         self.storageMode = storageMode
         self.hostedWorkspaceID = hostedWorkspaceID
         self.hostedAgentEndpoint = hostedAgentEndpoint
@@ -233,6 +252,8 @@ struct AppSettings: Codable, Equatable {
         selectedTypes = try container.decode(Set<HealthDataType>.self, forKey: .selectedTypes)
         syncFrequency = try container.decode(SyncFrequency.self, forKey: .syncFrequency)
         hasRequestedHealthPermissions = try container.decode(Bool.self, forKey: .hasRequestedHealthPermissions)
+        includeWorkoutRoutes = try container.decodeIfPresent(Bool.self, forKey: .includeWorkoutRoutes) ?? false
+        workoutRouteUnsupportedDestinations = try container.decodeIfPresent([String: String].self, forKey: .workoutRouteUnsupportedDestinations) ?? [:]
         // Settings saved before hosted storage existed have no storageMode key and always used a custom backend.
         // Newer settings always write the key, as null until the user chooses a destination.
         storageMode = container.contains(.storageMode)
@@ -250,6 +271,8 @@ struct AppSettings: Codable, Equatable {
         try container.encode(selectedTypes, forKey: .selectedTypes)
         try container.encode(syncFrequency, forKey: .syncFrequency)
         try container.encode(hasRequestedHealthPermissions, forKey: .hasRequestedHealthPermissions)
+        try container.encode(includeWorkoutRoutes, forKey: .includeWorkoutRoutes)
+        try container.encode(workoutRouteUnsupportedDestinations, forKey: .workoutRouteUnsupportedDestinations)
         try container.encode(storageMode, forKey: .storageMode)
         try container.encodeIfPresent(hostedWorkspaceID, forKey: .hostedWorkspaceID)
         try container.encodeIfPresent(hostedAgentEndpoint, forKey: .hostedAgentEndpoint)

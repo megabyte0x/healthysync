@@ -16,14 +16,17 @@ from .repository import (
     list_metric_summary_items,
     list_metrics,
     list_sync_batches,
+    list_workout_routes,
     list_workout_summary_items,
     list_workouts,
+    persist_workout_route_part,
     persist_sync_payload,
     provision_hosted_workspace,
     reset_hosted_workspace,
     rotate_hosted_agent_token,
     summarize_metric_items,
     summarize_workout_items,
+    WorkoutRouteConflictError,
 )
 from .schemas import (
     AgentHealthDataResponse,
@@ -36,6 +39,9 @@ from .schemas import (
     SyncPayloadIn,
     UploadResult,
     WorkoutListResponse,
+    HealthWorkoutRouteIn,
+    WorkoutRouteListResponse,
+    WorkoutRouteUploadResult,
 )
 
 
@@ -121,6 +127,24 @@ def create_app(
     ) -> UploadResult:
         return persist_sync_payload(db, payload, x_app_version, auth.workspace_id, self_hosted=auth.self_hosted)
 
+    @app.post("/api/apple-health/routes", response_model=WorkoutRouteUploadResult)
+    def apple_health_routes(
+        payload: HealthWorkoutRouteIn,
+        auth: AuthContext = Depends(require_sync_auth),
+        db: Session = Depends(get_db),
+        x_app_version: Annotated[str | None, Header(alias="X-App-Version")] = None,
+    ) -> WorkoutRouteUploadResult:
+        try:
+            return persist_workout_route_part(
+                db,
+                payload,
+                auth.workspace_id,
+                x_app_version,
+                self_hosted=auth.self_hosted,
+            )
+        except WorkoutRouteConflictError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
     @app.get("/api/apple-health/metrics", response_model=MetricListResponse)
     def apple_health_metrics(
         auth: AuthContext = Depends(require_self_hosted_auth),
@@ -163,6 +187,23 @@ def create_app(
             end_at=end_at,
             limit=limit,
             offset=offset,
+        )
+
+    @app.get(
+        "/api/apple-health/workouts/{workout_id}/route",
+        response_model=WorkoutRouteListResponse,
+    )
+    def apple_health_workout_routes(
+        workout_id: str,
+        auth: AuthContext = Depends(require_self_hosted_auth),
+        db: Session = Depends(get_db),
+        device_id: str | None = None,
+    ) -> WorkoutRouteListResponse:
+        return list_workout_routes(
+            db,
+            workspace_id=auth.workspace_id,
+            workout_id=workout_id,
+            device_id=device_id,
         )
 
     @app.get("/api/apple-health/syncs", response_model=SyncBatchListResponse)

@@ -18,7 +18,23 @@ enum SQLiteStoreError: LocalizedError {
     }
 }
 
-actor SQLiteLocalStore: BatchPersisting {
+protocol WorkoutRouteBatchPersisting {
+    func enqueueWorkoutRouteUploads(
+        _ payloads: [WorkoutRouteUploadPayload], destination: String, appVersion: String
+    ) async throws
+    func pendingWorkoutRouteBatches(destination: String) async throws -> [WorkoutRouteBatch]
+    func markWorkoutRouteBatchUploaded(id: UUID) async throws
+    func markWorkoutRouteBatchFailed(id: UUID, errorMessage: String) async throws
+    func clearWorkoutRouteBatches(destination: String?) async throws -> Int
+    func shouldSyncWorkoutRoutes(destination: String, appVersion: String) async throws -> Bool
+    func areWorkoutRoutesSuppressed(destination: String, appVersion: String) async throws -> Bool
+    func suppressWorkoutRoutes(destination: String, appVersion: String) async throws
+    func loadWorkoutRouteAnchor(destination: String, appVersion: String) async throws -> String?
+    func saveWorkoutRouteAnchor(_ anchor: String, destination: String, appVersion: String) async throws
+    func clearWorkoutRouteAnchor(destination: String, appVersion: String) async throws
+}
+
+actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
     private var db: OpaquePointer?
 
     init(url: URL? = nil) throws {
@@ -61,14 +77,33 @@ actor SQLiteLocalStore: BatchPersisting {
 
     /// The new credentials become active in the same commit that retires the old queue.
     func saveDestination(_ settings: AppSettings, replacingAuthorization: Bool) throws -> Int {
+        try saveDestinationWithDiscardCounts(settings, replacingAuthorization: replacingAuthorization).batches
+    }
+
+    func saveDestinationWithDiscardCounts(
+        _ settings: AppSettings,
+        replacingAuthorization: Bool
+    ) throws -> (batches: Int, workoutRouteParts: Int) {
         try settingsTransaction {
-            let discarded = replacingAuthorization ? try clearPendingBatches().batches : 0
+            let discardedBatches = replacingAuthorization ? try clearPendingBatches().batches : 0
+            let discardedRouteParts: Int
+            if replacingAuthorization {
+                discardedRouteParts = try clearWorkoutRouteBatchesSync(destination: nil)
+                try Self.execute("DELETE FROM workout_route_anchors", db: db)
+            } else {
+                discardedRouteParts = 0
+            }
             try saveSettings(settings)
-            return discarded
+            return (discardedBatches, discardedRouteParts)
         }
     }
 
-    func saveHealthSelection(_ types: Set<HealthDataType>) throws {
+    func saveHealthSelection(
+        _ types: Set<HealthDataType>,
+        includeWorkoutRoutes: Bool? = nil,
+        destination: String? = nil,
+        appVersion: String? = nil
+    ) throws {
         try settingsTransaction {
             for batch in try readPendingBatches() {
                 let retained = batch.payload.retainingSelectedTypes(types)
@@ -86,6 +121,14 @@ actor SQLiteLocalStore: BatchPersisting {
             try updateSettings {
                 $0.hasRequestedHealthPermissions = true
                 $0.selectedTypes = types
+                if let includeWorkoutRoutes {
+                    $0.includeWorkoutRoutes = includeWorkoutRoutes
+                }
+            }
+            if let destination, let appVersion,
+               includeWorkoutRoutes != true || !types.contains(.workouts) {
+                _ = try clearWorkoutRouteBatchesSync(destination: destination)
+                try deleteWorkoutRouteAnchor(destination: destination, appVersion: appVersion)
             }
         }
     }
@@ -133,6 +176,114 @@ actor SQLiteLocalStore: BatchPersisting {
 
     func saveAnchor(_ anchor: String, for type: HealthDataType) async throws {
         try upsertAnchor(key: type.rawValue, value: anchor)
+    }
+
+    func enqueueWorkoutRouteUploads(
+        _ payloads: [WorkoutRouteUploadPayload], destination: String, appVersion: String
+    ) async throws {
+        guard !destination.isEmpty,
+              try loadSettings().shouldSyncWorkoutRoutes(destination: destination, appVersion: appVersion) else { return }
+        for payload in payloads {
+            let batch = WorkoutRouteBatch(payload: payload, destination: destination)
+            let statement = try prepare("INSERT OR IGNORE INTO workout_route_batches (id, batch_json, destination, created_at, attempt_count, last_error) VALUES (?, ?, ?, ?, ?, ?)")
+            defer { sqlite3_finalize(statement) }
+            try bindText(batch.id.uuidString, to: statement, at: 1)
+            try bindText(try routeBatchJSON(batch), to: statement, at: 2)
+            try bindText(destination, to: statement, at: 3)
+            sqlite3_bind_double(statement, 4, batch.createdAt.timeIntervalSince1970)
+            sqlite3_bind_int(statement, 5, Int32(batch.attemptCount))
+            sqlite3_bind_null(statement, 6)
+            try stepDone(statement)
+        }
+    }
+
+    func pendingWorkoutRouteBatches(destination: String) async throws -> [WorkoutRouteBatch] {
+        let statement = try prepare("SELECT batch_json FROM workout_route_batches WHERE destination = ? ORDER BY created_at, id")
+        defer { sqlite3_finalize(statement) }
+        try bindText(destination, to: statement, at: 1)
+        var batches: [WorkoutRouteBatch] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let json = columnText(statement, 0), let data = json.data(using: .utf8) else {
+                throw SQLiteStoreError.encodingFailed
+            }
+            batches.append(try PayloadJSON.decoder.decode(WorkoutRouteBatch.self, from: data))
+        }
+        return batches
+    }
+
+    func markWorkoutRouteBatchUploaded(id: UUID) async throws {
+        let statement = try prepare("DELETE FROM workout_route_batches WHERE id = ?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(id.uuidString, to: statement, at: 1)
+        try stepDone(statement)
+    }
+
+    func markWorkoutRouteBatchFailed(id: UUID, errorMessage: String) async throws {
+        guard var batch = try readWorkoutRouteBatch(id: id) else { return }
+        batch.attemptCount += 1
+        batch.lastError = errorMessage
+        let statement = try prepare("UPDATE workout_route_batches SET batch_json = ?, attempt_count = ?, last_error = ? WHERE id = ?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(try routeBatchJSON(batch), to: statement, at: 1)
+        sqlite3_bind_int(statement, 2, Int32(batch.attemptCount))
+        try bindText(errorMessage, to: statement, at: 3)
+        try bindText(id.uuidString, to: statement, at: 4)
+        try stepDone(statement)
+    }
+
+    func clearWorkoutRouteBatches(destination: String?) async throws -> Int {
+        try clearWorkoutRouteBatchesSync(destination: destination)
+    }
+
+    private func clearWorkoutRouteBatchesSync(destination: String?) throws -> Int {
+        let statement = try prepare(destination == nil
+            ? "DELETE FROM workout_route_batches"
+            : "DELETE FROM workout_route_batches WHERE destination = ?")
+        defer { sqlite3_finalize(statement) }
+        if let destination { try bindText(destination, to: statement, at: 1) }
+        try stepDone(statement)
+        return Int(sqlite3_changes(db))
+    }
+
+    func areWorkoutRoutesSuppressed(destination: String, appVersion: String) async throws -> Bool {
+        try loadSettings().workoutRouteUnsupportedDestinations[destination] == appVersion
+    }
+
+    func shouldSyncWorkoutRoutes(destination: String, appVersion: String) async throws -> Bool {
+        try loadSettings().shouldSyncWorkoutRoutes(destination: destination, appVersion: appVersion)
+    }
+
+    func suppressWorkoutRoutes(destination: String, appVersion: String) async throws {
+        try settingsTransaction {
+            try updateSettings { $0.markWorkoutRoutesUnsupported(destination: destination, appVersion: appVersion) }
+            _ = try clearWorkoutRouteBatchesSync(destination: destination)
+        }
+    }
+
+    func loadWorkoutRouteAnchor(destination: String, appVersion: String) async throws -> String? {
+        let statement = try prepare("SELECT value FROM workout_route_anchors WHERE destination = ? AND app_version = ?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(destination, to: statement, at: 1)
+        try bindText(appVersion, to: statement, at: 2)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return columnText(statement, 0)
+    }
+
+    func saveWorkoutRouteAnchor(_ anchor: String, destination: String, appVersion: String) async throws {
+        guard try loadSettings().shouldSyncWorkoutRoutes(
+            destination: destination,
+            appVersion: appVersion
+        ) else { return }
+        let statement = try prepare("INSERT INTO workout_route_anchors (destination, app_version, value) VALUES (?, ?, ?) ON CONFLICT(destination, app_version) DO UPDATE SET value = excluded.value")
+        defer { sqlite3_finalize(statement) }
+        try bindText(destination, to: statement, at: 1)
+        try bindText(appVersion, to: statement, at: 2)
+        try bindText(anchor, to: statement, at: 3)
+        try stepDone(statement)
+    }
+
+    func clearWorkoutRouteAnchor(destination: String, appVersion: String) async throws {
+        try deleteWorkoutRouteAnchor(destination: destination, appVersion: appVersion)
     }
 
     func enqueueBatch(_ batch: SyncBatch) async throws {
@@ -312,6 +463,29 @@ actor SQLiteLocalStore: BatchPersisting {
         try stepDone(statement)
     }
 
+    private func readWorkoutRouteBatch(id: UUID) throws -> WorkoutRouteBatch? {
+        let statement = try prepare("SELECT batch_json FROM workout_route_batches WHERE id = ?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(id.uuidString, to: statement, at: 1)
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let json = columnText(statement, 0), let data = json.data(using: .utf8) else { return nil }
+        return try PayloadJSON.decoder.decode(WorkoutRouteBatch.self, from: data)
+    }
+
+    private func routeBatchJSON(_ batch: WorkoutRouteBatch) throws -> String {
+        let data = try PayloadJSON.encoder.encode(batch)
+        guard let value = String(data: data, encoding: .utf8) else { throw SQLiteStoreError.encodingFailed }
+        return value
+    }
+
+    private func deleteWorkoutRouteAnchor(destination: String, appVersion: String) throws {
+        let statement = try prepare("DELETE FROM workout_route_anchors WHERE destination = ? AND app_version = ?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(destination, to: statement, at: 1)
+        try bindText(appVersion, to: statement, at: 2)
+        try stepDone(statement)
+    }
+
     func markBatchUploaded(id: UUID, result: UploadResult) async throws {
         let sql = "UPDATE batches SET uploaded_at = ?, last_error = NULL WHERE id = ?"
         let statement = try prepare(sql)
@@ -376,11 +550,12 @@ actor SQLiteLocalStore: BatchPersisting {
 
     func syncStatus() async throws -> SyncStatus {
         let pending = try pendingQueueCounts()
+        let pendingRoutes = try pendingWorkoutRouteQueueCounts()
         return SyncStatus(
             lastSuccessfulSyncAt: try dateSetting("last_successful_sync_at"),
             lastAttemptedSyncAt: try dateSetting("last_attempted_sync_at"),
-            pendingUploadCount: pending.batches,
-            pendingRecordCount: pending.records,
+            pendingUploadCount: pending.batches + pendingRoutes.batches,
+            pendingRecordCount: pending.records + pendingRoutes.records,
             lastError: try latestError()
         )
     }
@@ -413,6 +588,15 @@ actor SQLiteLocalStore: BatchPersisting {
         try execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)", db: db)
         try execute("CREATE TABLE IF NOT EXISTS anchors (type TEXT PRIMARY KEY, value TEXT NOT NULL)", db: db)
         try execute("""
+        CREATE TABLE IF NOT EXISTS workout_route_anchors (
+            destination TEXT NOT NULL,
+            app_version TEXT NOT NULL,
+            value TEXT NOT NULL,
+            PRIMARY KEY (destination, app_version)
+        )
+        """, db: db)
+        try execute("DELETE FROM anchors WHERE type LIKE 'workout_routes:%'", db: db)
+        try execute("""
         CREATE TABLE IF NOT EXISTS batches (
             id TEXT PRIMARY KEY,
             payload_json TEXT NOT NULL,
@@ -421,6 +605,16 @@ actor SQLiteLocalStore: BatchPersisting {
             attempt_count INTEGER NOT NULL,
             last_error TEXT,
             destination TEXT NOT NULL DEFAULT ''
+        )
+        """, db: db)
+        try execute("""
+        CREATE TABLE IF NOT EXISTS workout_route_batches (
+            id TEXT PRIMARY KEY,
+            batch_json TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            attempt_count INTEGER NOT NULL,
+            last_error TEXT
         )
         """, db: db)
         try migrateQueue(db: db)
@@ -523,6 +717,21 @@ actor SQLiteLocalStore: BatchPersisting {
             + COALESCE(json_array_length(payload_json, '$.deletions'), 0)
         ), 0)
         FROM batches WHERE uploaded_at IS NULL
+        """)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw SQLiteStoreError.statementFailed(Self.message(from: db))
+        }
+        return (Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)))
+    }
+
+    private func pendingWorkoutRouteQueueCounts() throws -> (batches: Int, records: Int) {
+        let statement = try prepare("""
+        SELECT COUNT(*), COALESCE(SUM(
+            COALESCE(json_array_length(batch_json, '$.payload.points'), 0)
+            + COALESCE(json_array_length(batch_json, '$.payload.deleted_route_ids'), 0)
+        ), 0)
+        FROM workout_route_batches
         """)
         defer { sqlite3_finalize(statement) }
         guard sqlite3_step(statement) == SQLITE_ROW else {
