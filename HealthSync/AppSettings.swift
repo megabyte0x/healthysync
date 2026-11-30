@@ -174,7 +174,10 @@ struct AppSettings: Codable, Equatable {
     }
 
     func shouldSyncWorkoutRoutes(destination: String?, appVersion: String) -> Bool {
-        guard includeWorkoutRoutes, selectedTypes.contains(.workouts), let destination else { return false }
+        guard storageMode == .customBackend,
+              includeWorkoutRoutes,
+              selectedTypes.contains(.workouts),
+              let destination else { return false }
         guard uploadDestination == destination else { return false }
         return workoutRouteUnsupportedDestinations[destination] != appVersion
     }

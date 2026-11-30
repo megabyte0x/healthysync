@@ -69,12 +69,19 @@ struct OnboardingHealthDataView: View {
 
                     if selectedTypes.contains(.workouts) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Toggle("Include workout GPS routes", isOn: $appState.settings.includeWorkoutRoutes)
-                                .font(.subheadline.weight(.semibold))
-                            Text("Routes can reveal home and frequently visited places. They are off by default and are read and uploaded only when enabled.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            if appState.settings.storageMode == .customBackend {
+                                Toggle("Include workout GPS routes", isOn: $appState.settings.includeWorkoutRoutes)
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Routes can reveal home and frequently visited places. They are off by default and are read and uploaded only when enabled to a custom backend.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text("Workout GPS routes are not supported with hosted HealthSync storage. Switch to a custom backend to enable route access. Routes won't be requested or sent while hosted storage is selected.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .healthCardStyle(padding: 12)
                     }
