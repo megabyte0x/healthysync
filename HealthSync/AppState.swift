@@ -415,6 +415,10 @@ final class AppState: ObservableObject {
         guard let store else { throw APIClientError.invalidResponse }
         var candidate = candidate
         candidate.migrateHostedEndpoints()
+        let draftIncludeWorkoutRoutes = candidate.includeWorkoutRoutes
+        let savedSettings = try await store.loadSettings()
+        candidate.includeWorkoutRoutes = savedSettings.includeWorkoutRoutes
+        candidate.workoutRouteUnsupportedDestinations = savedSettings.workoutRouteUnsupportedDestinations
         let replacingAuthorization = uploadToken != nil || settings.storageMode != candidate.storageMode
             || settings.uploadDestination != candidate.uploadDestination
         let stoppedSync = replacingAuthorization && canStopSync
@@ -443,6 +447,7 @@ final class AppState: ObservableObject {
         }
         if let oldID { try? keychain.deleteUploadToken(id: oldID) }
         candidate.selectedTypes = settings.selectedTypes // Keep unsaved UI edits as drafts.
+        candidate.includeWorkoutRoutes = draftIncludeWorkoutRoutes
         settings = candidate
         hasStoredToken = try hasTokenForCurrentStorageMode()
 
