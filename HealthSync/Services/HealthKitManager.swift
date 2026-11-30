@@ -281,6 +281,7 @@ final class HealthKitManager: HealthKitSyncReading {
                         do {
                             let routeRead = try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
                             result.workoutRoutes += routeRead.routes
+                            result.workoutRouteWarnings += routeRead.warnings
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
@@ -363,6 +364,7 @@ final class HealthKitManager: HealthKitSyncReading {
                         do {
                             let routeRead = try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
                             batch.workoutRoutes = routeRead.routes
+                            batch.workoutRouteWarnings += routeRead.warnings
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
@@ -455,7 +457,7 @@ final class HealthKitManager: HealthKitSyncReading {
                 )
                 guard let newRouteAnchor else { throw HealthKitManagerError.missingAnchor }
                 let changedRouteIDs = Set(routeSamples.map(\.uuid))
-                var routeRead: (routes: [HealthWorkoutRoute], matchedRouteIDs: Set<UUID>) = ([], [])
+                var routeRead: (routes: [HealthWorkoutRoute], matchedRouteIDs: Set<UUID>, warnings: [String]) = ([], [], [])
                 if currentRouteAnchor == nil || !changedRouteIDs.isEmpty {
                     let allWorkouts = try await samples(sampleType: HKObjectType.workoutType(), predicate: nil)
                         .compactMap { $0 as? HKWorkout }
@@ -465,6 +467,7 @@ final class HealthKitManager: HealthKitSyncReading {
                     )
                 }
                 deletedRouteIDs = routeDeletions.map { "healthkit:\($0.uuid.uuidString)" }.sorted()
+                fetchResult.workoutRouteWarnings += routeRead.warnings
                 let unresolvedRouteIDs = changedRouteIDs.subtracting(routeRead.matchedRouteIDs)
                 if unresolvedRouteIDs.isEmpty {
                     fetchResult.workoutRoutes += routeRead.routes
@@ -688,9 +691,10 @@ final class HealthKitManager: HealthKitSyncReading {
 
     private func workoutRoutes(
         for workouts: [HKWorkout], routeIDs: Set<UUID>? = nil
-    ) async throws -> (routes: [HealthWorkoutRoute], matchedRouteIDs: Set<UUID>) {
+    ) async throws -> (routes: [HealthWorkoutRoute], matchedRouteIDs: Set<UUID>, warnings: [String]) {
         var routes: [HealthWorkoutRoute] = []
         var matchedRouteIDs = Set<UUID>()
+        var warnings: [String] = []
         for workout in workouts {
             try Task.checkCancellation()
             let predicate = HKQuery.predicateForObjects(from: workout)
@@ -701,8 +705,11 @@ final class HealthKitManager: HealthKitSyncReading {
                 matchedRouteIDs.insert(route.uuid)
                 let locations = try await workoutRouteLocations(route)
                 try Task.checkCancellation()
-                guard locations.count <= WorkoutRouteLimits.maximumPointsPerExport else {
-                    throw HealthKitManagerError.workoutRoutePointLimitExceeded
+                if locations.count > WorkoutRouteLimits.maximumPointsPerExport {
+                    warnings.append(
+                        "Workout route skipped: \(HealthKitManagerError.workoutRoutePointLimitExceeded.localizedDescription)"
+                    )
+                    continue
                 }
                 let points = locations.sorted { $0.timestamp < $1.timestamp }.map { location in
                     HealthWorkoutRoutePoint(
@@ -727,7 +734,7 @@ final class HealthKitManager: HealthKitSyncReading {
                 ))
             }
         }
-        return (routes, matchedRouteIDs)
+        return (routes, matchedRouteIDs, warnings)
     }
 
     private func workoutRouteWarning(_ error: Error) -> String {
