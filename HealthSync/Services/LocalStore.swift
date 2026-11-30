@@ -203,7 +203,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         try bindText(destination, to: statement, at: 1)
         var batches: [WorkoutRouteBatch] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            guard let json = columnText(statement, 0), let data = json.data(using: .utf8) else {
+            guard let data = columnText(statement, 0).data(using: .utf8) else {
                 throw SQLiteStoreError.encodingFailed
             }
             batches.append(try PayloadJSON.decoder.decode(WorkoutRouteBatch.self, from: data))
@@ -468,7 +468,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         defer { sqlite3_finalize(statement) }
         try bindText(id.uuidString, to: statement, at: 1)
         guard sqlite3_step(statement) == SQLITE_ROW,
-              let json = columnText(statement, 0), let data = json.data(using: .utf8) else { return nil }
+              let data = columnText(statement, 0).data(using: .utf8) else { return nil }
         return try PayloadJSON.decoder.decode(WorkoutRouteBatch.self, from: data)
     }
 
