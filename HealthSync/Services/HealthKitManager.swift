@@ -279,7 +279,8 @@ final class HealthKitManager: HealthKitSyncReading {
                     result.workoutSamples += try await convert(samples: workouts, as: .workouts).workoutSamples
                     if includeWorkoutRoutes {
                         do {
-                            result.workoutRoutes += try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
+                            let routeRead = try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
+                            result.workoutRoutes += routeRead.routes
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
@@ -360,7 +361,8 @@ final class HealthKitManager: HealthKitSyncReading {
                     batch.workoutSamples = try await convert(samples: workouts, as: .workouts).workoutSamples
                     if includeWorkoutRoutes {
                         do {
-                            batch.workoutRoutes = try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
+                            let routeRead = try await workoutRoutes(for: workouts.compactMap { $0 as? HKWorkout })
+                            batch.workoutRoutes = routeRead.routes
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
@@ -453,18 +455,25 @@ final class HealthKitManager: HealthKitSyncReading {
                 )
                 guard let newRouteAnchor else { throw HealthKitManagerError.missingAnchor }
                 let changedRouteIDs = Set(routeSamples.map(\.uuid))
-                var updatedRoutes: [HealthWorkoutRoute] = []
+                var routeRead: (routes: [HealthWorkoutRoute], matchedRouteIDs: Set<UUID>) = ([], [])
                 if currentRouteAnchor == nil || !changedRouteIDs.isEmpty {
                     let allWorkouts = try await samples(sampleType: HKObjectType.workoutType(), predicate: nil)
                         .compactMap { $0 as? HKWorkout }
-                    updatedRoutes = try await workoutRoutes(
+                    routeRead = try await workoutRoutes(
                         for: allWorkouts,
                         routeIDs: currentRouteAnchor == nil ? nil : changedRouteIDs
                     )
                 }
-                fetchResult.workoutRoutes += updatedRoutes
                 deletedRouteIDs = routeDeletions.map { "healthkit:\($0.uuid.uuidString)" }.sorted()
-                updatedRouteAnchor = try encodeAnchor(newRouteAnchor)
+                let unresolvedRouteIDs = changedRouteIDs.subtracting(routeRead.matchedRouteIDs)
+                if unresolvedRouteIDs.isEmpty {
+                    fetchResult.workoutRoutes += routeRead.routes
+                    updatedRouteAnchor = try encodeAnchor(newRouteAnchor)
+                } else {
+                    fetchResult.workoutRouteWarnings.append(
+                        "Some workout route samples did not match readable workouts; the route anchor was preserved for retry."
+                    )
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -677,8 +686,11 @@ final class HealthKitManager: HealthKitSyncReading {
         return try await samples(sampleType: HKObjectType.workoutType(), predicate: predicate)
     }
 
-    private func workoutRoutes(for workouts: [HKWorkout], routeIDs: Set<UUID>? = nil) async throws -> [HealthWorkoutRoute] {
+    private func workoutRoutes(
+        for workouts: [HKWorkout], routeIDs: Set<UUID>? = nil
+    ) async throws -> (routes: [HealthWorkoutRoute], matchedRouteIDs: Set<UUID>) {
         var routes: [HealthWorkoutRoute] = []
+        var matchedRouteIDs = Set<UUID>()
         for workout in workouts {
             try Task.checkCancellation()
             let predicate = HKQuery.predicateForObjects(from: workout)
@@ -686,6 +698,7 @@ final class HealthKitManager: HealthKitSyncReading {
             try Task.checkCancellation()
             for route in routeSamples.compactMap({ $0 as? HKWorkoutRoute }) {
                 guard routeIDs == nil || routeIDs?.contains(route.uuid) == true else { continue }
+                matchedRouteIDs.insert(route.uuid)
                 let locations = try await workoutRouteLocations(route)
                 try Task.checkCancellation()
                 guard locations.count <= WorkoutRouteLimits.maximumPointsPerExport else {
@@ -714,7 +727,7 @@ final class HealthKitManager: HealthKitSyncReading {
                 ))
             }
         }
-        return routes
+        return (routes, matchedRouteIDs)
     }
 
     private func workoutRouteWarning(_ error: Error) -> String {
