@@ -13,6 +13,23 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.add_column(
+        "health_workout_route_exports",
+        sa.Column("parts", sa.Integer(), nullable=True),
+    )
+    op.execute(
+        """
+        UPDATE health_workout_route_exports
+        SET parts = (
+            SELECT MAX(receipt.part)
+            FROM health_workout_route_exports AS receipt
+            WHERE receipt.workspace_id = health_workout_route_exports.workspace_id
+                AND receipt.device_id = health_workout_route_exports.device_id
+                AND receipt.route_id = health_workout_route_exports.route_id
+                AND receipt.export_id = health_workout_route_exports.export_id
+        )
+        """
+    )
+    op.add_column(
         "health_workout_route_parts",
         sa.Column("point_count", sa.Integer(), nullable=True),
     )
@@ -24,3 +41,4 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_column("health_workout_route_parts", "point_count")
+    op.drop_column("health_workout_route_exports", "parts")

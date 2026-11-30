@@ -301,4 +301,5 @@ class HealthWorkoutRouteExportRecord(Base):
     route_id: Mapped[str] = mapped_column(String(256), primary_key=True)
     export_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     part: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parts: Mapped[int | None] = mapped_column(Integer, nullable=True)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)

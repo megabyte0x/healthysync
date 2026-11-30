@@ -7,7 +7,7 @@ import json
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import Select, desc, select, update
+from sqlalchemy import Select, desc, func, select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings
@@ -426,8 +426,25 @@ def persist_workout_route_part(
                 parts=payload.parts,
                 points=points,
             )
-            completed_part = db.get(HealthWorkoutRouteExportRecord, part_key)
-            if completed_part is not None:
+            completed_export = db.execute(
+                select(
+                    func.count(HealthWorkoutRouteExportRecord.part).label("receipt_count"),
+                    func.max(HealthWorkoutRouteExportRecord.part).label("max_part"),
+                    func.max(HealthWorkoutRouteExportRecord.parts).label("parts"),
+                ).where(
+                    HealthWorkoutRouteExportRecord.workspace_id == workspace_id,
+                    HealthWorkoutRouteExportRecord.device_id == payload.device_id,
+                    HealthWorkoutRouteExportRecord.route_id == payload.route_id,
+                    HealthWorkoutRouteExportRecord.export_id == export_id,
+                )
+            ).one()
+            if completed_export.receipt_count:
+                expected_parts = completed_export.parts or completed_export.max_part
+                if expected_parts != payload.parts:
+                    raise WorkoutRouteConflictError("The number of parts cannot change within a completed export")
+                completed_part = db.get(HealthWorkoutRouteExportRecord, part_key)
+                if completed_part is None:
+                    raise WorkoutRouteConflictError("A completed route export cannot accept additional parts")
                 if completed_part.content_hash != part_hash:
                     raise WorkoutRouteConflictError("A route part cannot be replaced within the same export")
                 duplicates += 1
@@ -440,7 +457,7 @@ def persist_workout_route_part(
                     )
                 ).one_or_none()
                 if current_summary is not None and current_summary.export_id == export_id:
-                    duplicates += 1
+                    raise WorkoutRouteConflictError("A completed route export cannot accept additional parts")
                 else:
                     parts_query = select(
                         HealthWorkoutRoutePartRecord.part,
@@ -581,6 +598,7 @@ def persist_workout_route_part(
                                     route_id=payload.route_id,
                                     export_id=export_id,
                                     part=staged.part,
+                                    parts=staged.parts,
                                     content_hash=_workout_route_part_hash(
                                         workout_id=staged.workout_id,
                                         start_at=staged.start_at,
