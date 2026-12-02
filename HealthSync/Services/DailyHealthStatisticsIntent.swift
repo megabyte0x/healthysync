@@ -87,7 +87,7 @@ struct DailyHealthStatisticsExport: Encodable {
                 throw DailyHealthStatisticsError.unexpectedStatistics
             }
         }
-        return Self(capturedAt: captured, readCompletedAt: now(), timezone: zone.identifier,
+        return Self(capturedAt: captured, readCompletedAt: now(), timezone: timezone,
                     period: Period(from: start, to: end),
                     metrics: selected.sorted { $0.rawValue < $1.rawValue }.map { type in
             Metric(metric: type.rawValue, samples: samples.filter { $0.type == type }
