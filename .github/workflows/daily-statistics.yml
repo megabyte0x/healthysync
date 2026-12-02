@@ -1,6 +1,7 @@
 name: Daily Health Statistics
 
 on:
+  workflow_dispatch:
   push:
     branches: [codex/daily-statistics-intent]
   pull_request:
@@ -13,6 +14,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: daily-statistics-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   ios:
@@ -33,3 +38,10 @@ jobs:
             -only-testing:HealthSyncTests/RawHistoryBackfillTests \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
+      - name: Save test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-statistics-tests
+          path: ${{ runner.temp }}/HealthSync-statistics.xcresult
+          if-no-files-found: ignore
