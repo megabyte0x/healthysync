@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		9F58F5C38F1D48A086AA1A03 /* DailyHealthStatisticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F58F5C38F1D48A086AA1A04 /* DailyHealthStatisticsTests.swift */; };
+		9F58F5C38F1D48A086AA1A01 /* DailyHealthStatisticsIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F58F5C38F1D48A086AA1A02 /* DailyHealthStatisticsIntent.swift */; };
 		110000000000000000000001 /* HealthSyncApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000101 /* HealthSyncApp.swift */; };
 		110000000000000000000002 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000102 /* AppState.swift */; };
 		110000000000000000000003 /* HealthNormalizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000201 /* HealthNormalizerTests.swift */; };
@@ -49,6 +51,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		9F58F5C38F1D48A086AA1A04 /* DailyHealthStatisticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyHealthStatisticsTests.swift; sourceTree = "<group>"; };
+		9F58F5C38F1D48A086AA1A02 /* DailyHealthStatisticsIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyHealthStatisticsIntent.swift; sourceTree = "<group>"; };
 		110000000000000000000101 /* HealthSyncApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncApp.swift; sourceTree = "<group>"; };
 		110000000000000000000102 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		110000000000000000000103 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -153,6 +157,7 @@
 			children = (
 				110000000000000000000201 /* HealthNormalizerTests.swift */,
 				110000000000000000000202 /* APIClientTests.swift */,
+				9F58F5C38F1D48A086AA1A04 /* DailyHealthStatisticsTests.swift */,
 				110000000000000000000203 /* SyncEngineTests.swift */,
 				110000000000000000000204 /* LocalStoreTests.swift */,
 			);
@@ -180,6 +185,7 @@
 				11000000000000000000010E /* LocalStore.swift */,
 				11000000000000000000010F /* HealthKitTypeRegistry.swift */,
 				110000000000000000000110 /* HealthKitManager.swift */,
+				9F58F5C38F1D48A086AA1A02 /* DailyHealthStatisticsIntent.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -321,6 +327,7 @@
 				11000000000000000000000F /* LocalStore.swift in Sources */,
 				110000000000000000000010 /* HealthKitTypeRegistry.swift in Sources */,
 				110000000000000000000011 /* HealthKitManager.swift in Sources */,
+				9F58F5C38F1D48A086AA1A01 /* DailyHealthStatisticsIntent.swift in Sources */,
 				110000000000000000000012 /* OnboardingView.swift in Sources */,
 				11000000000000000000001B /* OnboardingDestinationView.swift in Sources */,
 				110000000000000000000013 /* DashboardView.swift in Sources */,
@@ -337,6 +344,7 @@
 			files = (
 				110000000000000000000003 /* HealthNormalizerTests.swift in Sources */,
 				110000000000000000000004 /* APIClientTests.swift in Sources */,
+				9F58F5C38F1D48A086AA1A03 /* DailyHealthStatisticsTests.swift in Sources */,
 				110000000000000000000005 /* SyncEngineTests.swift in Sources */,
 				110000000000000000000020 /* LocalStoreTests.swift in Sources */,
 			);
