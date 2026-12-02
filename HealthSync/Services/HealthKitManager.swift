@@ -792,15 +792,36 @@ final class HealthKitManager: HealthKitSyncReading {
         }
     }
 
+    func dailyStatistics(
+        types: Set<HealthDataType>, start: Date, end: Date, calendar: Calendar
+    ) async throws -> [HealthQuantitySampleDTO] {
+        guard isHealthDataAvailable else { throw HealthKitManagerError.healthDataUnavailable }
+        var result: [HealthQuantitySampleDTO] = []
+        for type in types.sorted(by: { $0.rawValue < $1.rawValue }) {
+            try Task.checkCancellation()
+            guard [.stepCount, .activeEnergy, .basalEnergy].contains(type) else {
+                throw HealthKitManagerError.unsupportedType(type)
+            }
+            result += try await aggregatedQuantitySamples(
+                for: type, start: start, end: end, strategy: .dailySum,
+                calendar: calendar,
+                queryPredicate: HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+            )
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
     private func aggregatedQuantitySamples(
         for type: HealthDataType,
         start: Date,
         end: Date,
         strategy: BackfillQuantityAggregationStrategy,
         calendar: Calendar = .current,
-        requestedRange: SyncDateRange? = nil
+        requestedRange: SyncDateRange? = nil,
+        queryPredicate: NSPredicate? = nil
     ) async throws -> [HealthQuantitySampleDTO] {
-        if let backfillAggregateReader {
+        if queryPredicate == nil, let backfillAggregateReader {
             return try await backfillAggregateReader(type, start, end, strategy, calendar)
         }
         guard
@@ -812,7 +833,7 @@ final class HealthKitManager: HealthKitSyncReading {
 
         let dayStart = calendar.startOfDay(for: start)
         let chunk = SyncDateRange(start: start, end: end)
-        let predicate = Self.backfillAggregatePredicate(chunk: chunk, requestedRange: requestedRange ?? chunk)
+        let predicate = queryPredicate ?? Self.backfillAggregatePredicate(chunk: chunk, requestedRange: requestedRange ?? chunk)
         let collection = try await statisticsCollection(
             for: type,
             quantityType: quantityType,
