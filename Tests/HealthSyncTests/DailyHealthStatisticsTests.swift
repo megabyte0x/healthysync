@@ -23,6 +23,7 @@ final class DailyHealthStatisticsTests: XCTestCase {
             return [self.sample(start: from, end: to)]
         }
         XCTAssertEqual(export.capturedAt, at)
+        XCTAssertEqual(export.timezone, "UTC", "Preserve the caller's identifier even when Foundation canonicalizes it to GMT")
         XCTAssertEqual(export.readCompletedAt, at.addingTimeInterval(1))
         XCTAssertEqual(export.metrics.count, 2)
         XCTAssertEqual(export.metrics.first { $0.metric == "step_count" }?.samples.first?.value, 123.25)
