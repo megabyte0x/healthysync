@@ -267,10 +267,13 @@ final class AppState: ObservableObject {
             permissionSummary = healthKit.isHealthDataAvailable
                 ? (settings.hasRequestedHealthPermissions ? "Requested" : "Not requested")
                 : "Unavailable"
-            try await localStore.pruneUploaded(olderThan: Date().addingTimeInterval(-7 * 24 * 60 * 60))
-            await refresh()
+            // Register observers as soon as settings and credentials are known, before unrelated
+            // cleanup: a background launch for HealthKit delivery must not depend on later work.
+            // Callbacks that arrive early wait for bootstrap to finish before syncing.
             await startObserversIfPossible()
             restartPeriodicSync()
+            try await localStore.pruneUploaded(olderThan: Date().addingTimeInterval(-7 * 24 * 60 * 60))
+            await refresh()
         } catch {
             lastError = userMessage(from: error)
         }
@@ -973,11 +976,33 @@ final class AppState: ObservableObject {
                     appVersion: Self.routeCapabilityVersion
                 )
             ) { [weak self] _ in
-                await self?.syncAutomatically()
+                await self?.handleObserverUpdate()
+            } onError: { [weak self] type, error in
+                await self?.logObserverDeliveryError(type: type, error: error)
             }
         } catch {
-            lastError = userMessage(from: error)
+            let message = userMessage(from: error)
+            lastError = message
+            try? await store?.appendLog(SyncLogEntry(
+                level: .error,
+                message: "Background Health updates could not be registered: \(message)"
+            ))
         }
+    }
+
+    /// Observer callbacks can arrive while launch bootstrap is still running; wait for it so
+    /// sync sees loaded settings, credentials and pending-upload state.
+    private func handleObserverUpdate() async {
+        await bootstrap()
+        await syncAutomatically()
+    }
+
+    private func logObserverDeliveryError(type: HealthDataType, error: Error) async {
+        await bootstrap()
+        try? await store?.appendLog(SyncLogEntry(
+            level: .warning,
+            message: "Apple Health reported a background update error for \(type.rawValue): \(error.localizedDescription)"
+        ))
     }
 
     private func restartPeriodicSync() {

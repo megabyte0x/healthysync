@@ -1,19 +1,34 @@
 import SwiftUI
 
+/// Owns the app state so launch work starts in `didFinishLaunching`, before any scene exists.
+/// HealthKit can relaunch the app in the background to deliver observer updates; Apple requires
+/// observer queries to be set up during launch, which a SwiftUI view `.task` does not guarantee.
+final class HealthSyncAppDelegate: NSObject, UIApplicationDelegate {
+    let appState = AppState()
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        Task { await appState.bootstrap() }
+        return true
+    }
+}
+
 @main
 struct HealthSyncApp: App {
-    @StateObject private var appState = AppState()
+    @UIApplicationDelegateAdaptor(HealthSyncAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
             ContentRootView()
-                .environmentObject(appState)
+                .environmentObject(appDelegate.appState)
                 .task {
-                    await appState.bootstrap()
+                    await appDelegate.appState.bootstrap()
                 }
         }
         .backgroundTask(.appRefresh(BackgroundSyncScheduler.taskIdentifier)) {
-            await appState.performBackgroundSync()
+            await appDelegate.appState.performBackgroundSync()
         }
     }
 }

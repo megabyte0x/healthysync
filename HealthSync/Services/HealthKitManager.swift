@@ -498,7 +498,8 @@ final class HealthKitManager: HealthKitSyncReading {
         types: Set<HealthDataType>,
         frequency: SyncFrequency,
         includeWorkoutRoutes: Bool = false,
-        onUpdate: @escaping @Sendable (HealthDataType) async -> Void
+        onUpdate: @escaping @Sendable (HealthDataType) async -> Void,
+        onError: @escaping @Sendable (HealthDataType, Error) async -> Void = { _, _ in }
     ) async throws {
         guard isHealthDataAvailable else {
             throw HealthKitManagerError.healthDataUnavailable
@@ -514,8 +515,11 @@ final class HealthKitManager: HealthKitSyncReading {
         }
         for (type, sampleType) in observedTypes {
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completionHandler, error in
-                guard error == nil else {
-                    completionHandler()
+                if let error {
+                    Task {
+                        await onError(type, error)
+                        completionHandler()
+                    }
                     return
                 }
                 Task {
