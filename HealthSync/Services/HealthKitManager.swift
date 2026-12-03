@@ -586,11 +586,32 @@ final class HealthKitManager: HealthKitSyncReading {
         }
     }
 
+    func dailyStatistics(
+        types: Set<HealthDataType>, start: Date, end: Date, calendar: Calendar
+    ) async throws -> [HealthQuantitySampleDTO] {
+        guard isHealthDataAvailable else { throw HealthKitManagerError.healthDataUnavailable }
+        var result: [HealthQuantitySampleDTO] = []
+        for type in types.sorted(by: { $0.rawValue < $1.rawValue }) {
+            try Task.checkCancellation()
+            guard [.stepCount, .activeEnergy, .basalEnergy].contains(type) else {
+                throw HealthKitManagerError.unsupportedType(type)
+            }
+            result += try await aggregatedQuantitySamples(
+                for: type, start: start, end: end, strategy: .dailySum,
+                calendar: calendar, queryOptions: []
+            )
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
     private func aggregatedQuantitySamples(
         for type: HealthDataType,
         start: Date,
         end: Date,
-        strategy: BackfillQuantityAggregationStrategy
+        strategy: BackfillQuantityAggregationStrategy,
+        calendar: Calendar = .current,
+        queryOptions: HKQueryOptions = [.strictStartDate, .strictEndDate]
     ) async throws -> [HealthQuantitySampleDTO] {
         guard
             let quantityType = HealthKitTypeRegistry.sampleType(for: type) as? HKQuantityType,
@@ -599,20 +620,20 @@ final class HealthKitManager: HealthKitSyncReading {
             throw HealthKitManagerError.unsupportedType(type)
         }
 
-        let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: start)
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [.strictStartDate, .strictEndDate])
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: queryOptions)
         let collection = try await statisticsCollection(
             for: type,
             quantityType: quantityType,
             predicate: predicate,
             options: strategy.statisticsOptions,
             anchorDate: dayStart,
-            intervalComponents: DateComponents(day: 1)
+            intervalComponents: DateComponents(calendar: calendar, timeZone: calendar.timeZone, day: 1)
         )
 
         var samples: [HealthQuantitySampleDTO] = []
         collection.enumerateStatistics(from: start, to: end) { statistics, _ in
+            guard statistics.startDate < end, statistics.endDate > start else { return }
             guard let value = strategy.value(from: statistics, unit: unit.hkUnit) else { return }
             let aggregateStart = max(statistics.startDate, start)
             let aggregateEnd = min(statistics.endDate, end)
