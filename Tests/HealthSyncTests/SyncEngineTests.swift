@@ -242,6 +242,19 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertFalse((pending.first?.lastError ?? "").contains("secret-token"))
     }
 
+    func testEmptyQueueDoesNotRecordAnUploadAttempt() async throws {
+        let store = SyncEngineTestsStore()
+        let uploader = SucceedingUploader()
+        let engine = SyncEngine(store: store, uploader: uploader)
+        _ = await engine.uploadPending(configuration: UploadConfiguration(
+            baseURL: "https://example.com", token: "synthetic-token", deviceID: "device", appVersion: "1.0"
+        ))
+        let attempted = await store.lastAttemptedSyncAt
+        let uploadedIDs = await uploader.uploadedIDs
+        XCTAssertNil(attempted)
+        XCTAssertTrue(uploadedIDs.isEmpty)
+    }
+
     func testSuccessfulUploadMarksBatchUploadedAndAvoidsResending() async throws {
         let store = SyncEngineTestsStore()
         let uploader = SucceedingUploader()

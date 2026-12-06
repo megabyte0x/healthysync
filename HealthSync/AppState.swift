@@ -1022,8 +1022,7 @@ final class AppState: ObservableObject {
                         succeeded = true
                         return
                     }
-                    try await incrementalSyncRunner.retryPendingUploads(configuration: configuration)
-                    hasData = true
+                    hasData = try await incrementalSyncRunner.retryPendingUploads(configuration: configuration)
                 } else {
                     hasData = try await syncIncrementalThrowing()
                 }

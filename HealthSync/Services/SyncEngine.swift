@@ -222,9 +222,9 @@ actor SyncEngine {
 
     private func upload(batches: [SyncBatch], configuration: UploadConfiguration, attemptedAt: Date) async -> SyncRunResult {
         do {
-            try await store.recordSyncAttempt(at: attemptedAt)
             guard !batches.isEmpty else { return .empty }
 
+            var didRecordAttempt = false
             var uploaded = 0
             var failed = 0
             var messages: [String] = []
@@ -247,6 +247,10 @@ actor SyncEngine {
                     messages.append(message)
                     try? await store.appendLog(SyncLogEntry(level: .error, message: message))
                     continue
+                }
+                if !didRecordAttempt {
+                    try await store.recordSyncAttempt(at: Date())
+                    didRecordAttempt = true
                 }
                 do {
                     let result = try await uploader.upload(batch: batch, configuration: configuration)
@@ -562,16 +566,19 @@ actor IncrementalSyncRunner {
         return (completedAnchors, uploadedRecords)
     }
 
-    func retryPendingUploads(configuration: UploadConfiguration, now: Date = Date()) async throws {
+    @discardableResult
+    func retryPendingUploads(configuration: UploadConfiguration, now: Date = Date()) async throws -> Bool {
         try Task.checkCancellation()
         try await store.splitOversizedPendingBatches(maxRecords: 100)
-        try await retryPending(configuration: configuration, now: now)
+        let uploaded = try await retryPending(configuration: configuration, now: now)
         if try await routeSyncEnabled(configuration: configuration) {
             let routeUpload = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
             if let failureCategory = routeUpload.failureCategory {
                 throw BackfillSyncError.categorizedUploadFailed(failureCategory)
             }
+            return uploaded || routeUpload.uploadedCount > 0
         }
+        return uploaded
     }
 
     func retryAllPending(configuration: UploadConfiguration) async throws -> SyncRunResult {
