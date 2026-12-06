@@ -478,6 +478,114 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertNil(status.lastError)
     }
 
+    func testSyncDiagnosticsPersistOutcomesAndOnlyRetainRecentHistory() async throws {
+        let boundedDetail = SyncDiagnosticEntry(
+            source: .manual, appState: .foreground,
+            detail: String(repeating: "x", count: 200)
+        )
+        XCTAssertEqual(boundedDetail.detail?.count, 160)
+
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let startedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let started = SyncDiagnosticEntry(
+            occurredAt: startedAt, kind: .sync, source: .bgAppRefresh,
+            appState: .background, outcome: .started
+        )
+        try await store.saveSyncDiagnostic(started)
+
+        var finished = started
+        finished.finishedAt = startedAt.addingTimeInterval(30)
+        finished.outcome = .noData
+        finished.detail = "No new Apple Health samples were found."
+        try await store.saveSyncDiagnostic(finished)
+
+        let failedManual = SyncDiagnosticEntry(
+            occurredAt: startedAt.addingTimeInterval(31), kind: .sync, source: .manual,
+            appState: .foreground, outcome: .failed, failureCategory: .network
+        )
+        try await store.saveSyncDiagnostic(failedManual)
+        let storedEntry = try await store.recentSyncDiagnostics().first
+        XCTAssertEqual(storedEntry?.failureCategory, .network)
+        try await store.setBackgroundRefreshSchedule(at: startedAt.addingTimeInterval(86_400), error: nil)
+
+        for index in 1...22 {
+            try await store.saveSyncDiagnostic(SyncDiagnosticEntry(
+                occurredAt: startedAt.addingTimeInterval(Double(index + 40)), kind: .sync,
+                source: .manual, appState: .foreground, outcome: .completed
+            ))
+        }
+
+        let reopened = try SQLiteLocalStore(url: url)
+        let entries = try await reopened.recentSyncDiagnostics()
+        let latestWake = try await reopened.latestBackgroundWake()
+        let schedule = try await reopened.backgroundRefreshSchedule()
+
+        XCTAssertEqual(entries.count, 20)
+        XCTAssertEqual(entries.first?.source, .manual)
+        XCTAssertFalse(entries.contains(where: { $0.id == started.id }))
+        XCTAssertEqual(latestWake?.id, started.id)
+        XCTAssertEqual(latestWake?.outcome, .noData)
+        XCTAssertEqual(latestWake?.detail, "No new Apple Health samples were found.")
+        XCTAssertNil(latestWake?.failureCategory)
+        XCTAssertEqual(schedule.requestedAt, startedAt.addingTimeInterval(86_400))
+        XCTAssertNil(schedule.error)
+    }
+
+    func testUnfinishedSyncDiagnosticIsMarkedInterruptedAfterRestart() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let started = SyncDiagnosticEntry(
+            occurredAt: Date(timeIntervalSince1970: 1_700_000_000), kind: .sync,
+            source: .healthKitObserver, appState: .background, outcome: .started
+        )
+        try await store.saveSyncDiagnostic(started)
+
+        let reopened = try SQLiteLocalStore(url: url)
+        try await reopened.markUnfinishedSyncDiagnosticsInterrupted(at: Date(timeIntervalSince1970: 1_700_000_030))
+        let entries = try await reopened.recentSyncDiagnostics()
+        let latestWake = try await reopened.latestBackgroundWake()
+        let recovered = try XCTUnwrap(entries.first)
+
+        XCTAssertEqual(recovered.outcome, .interrupted)
+        XCTAssertEqual(recovered.detail, "App stopped before this callback finished.")
+        XCTAssertTrue(recovered.isBackgroundWake)
+        XCTAssertEqual(latestWake?.outcome, .interrupted)
+        XCTAssertEqual(latestWake?.finishedAt, Date(timeIntervalSince1970: 1_700_000_030))
+    }
+
+    func testForegroundObserverIsNotReportedAsBackgroundWake() {
+        let entry = SyncDiagnosticEntry(
+            occurredAt: Date(timeIntervalSince1970: 1_700_000_000), kind: .sync,
+            source: .healthKitObserver, appState: .foreground, outcome: .noData
+        )
+
+        XCTAssertFalse(entry.isBackgroundWake)
+    }
+
+    func testOnlyBackgroundWakeSourcesCountAsBackgroundWake() {
+        let occurredAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let backgroundRefresh = SyncDiagnosticEntry(
+            occurredAt: occurredAt, kind: .sync, source: .bgAppRefresh,
+            appState: .background, outcome: .started
+        )
+        XCTAssertTrue(backgroundRefresh.isBackgroundWake)
+
+        for source in [SyncDiagnosticSource.appOpen, .manual, .periodicTimer] {
+            let entry = SyncDiagnosticEntry(
+                occurredAt: occurredAt, kind: .sync, source: source,
+                appState: .background, outcome: .completed
+            )
+            XCTAssertFalse(entry.isBackgroundWake)
+        }
+
+        let setupFailure = SyncDiagnosticEntry(
+            occurredAt: occurredAt, kind: .backgroundSchedule, source: .bgAppRefresh,
+            appState: .background, outcome: .failed
+        )
+        XCTAssertFalse(setupFailure.isBackgroundWake)
+    }
+
     func testSettingsPersistHostedStorageMode() async throws {
         let store = try SQLiteLocalStore(url: temporaryDatabaseURL())
         var settings = AppSettings.default

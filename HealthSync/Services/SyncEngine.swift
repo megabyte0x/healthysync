@@ -42,8 +42,14 @@ struct SyncRunResult: Equatable {
     let failedCount: Int
     let messages: [String]
     var lastFailure: String? = nil
+    var failureCategory: SyncDiagnosticFailureCategory? = nil
 
     static let empty = SyncRunResult(uploadedCount: 0, failedCount: 0, messages: [])
+}
+
+struct WorkoutRouteUploadResult: Equatable {
+    let uploadedCount: Int
+    let failureCategory: SyncDiagnosticFailureCategory?
 }
 
 actor SyncEngine {
@@ -92,12 +98,15 @@ actor SyncEngine {
     }
 
     @discardableResult
-    func uploadPendingWorkoutRoutes(configuration: UploadConfiguration) async throws -> Int {
+    func uploadPendingWorkoutRoutes(configuration: UploadConfiguration) async throws -> WorkoutRouteUploadResult {
         guard !isUploadingRoutes, let routeStore, let routeUploader,
-              !configuration.destination.isEmpty else { return 0 }
+              !configuration.destination.isEmpty else {
+            return WorkoutRouteUploadResult(uploadedCount: 0, failureCategory: nil)
+        }
         isUploadingRoutes = true
         defer { isUploadingRoutes = false }
         var uploaded = 0
+        var failureCategory: SyncDiagnosticFailureCategory?
         do {
             try Task.checkCancellation()
             guard try await routeStore.shouldSyncWorkoutRoutes(
@@ -109,7 +118,7 @@ actor SyncEngine {
                     destination: configuration.destination,
                     appVersion: configuration.workoutRouteCapabilityVersion
                 )
-                return 0
+                return WorkoutRouteUploadResult(uploadedCount: 0, failureCategory: nil)
             }
             let batches = try await routeStore.pendingWorkoutRouteBatches(destination: configuration.destination)
             for batch in batches {
@@ -127,6 +136,7 @@ actor SyncEngine {
                     break
                 }
                 do {
+                    try await store.recordSyncAttempt(at: Date())
                     try await routeUploader.upload(routeBatch: batch, configuration: configuration)
                     try Task.checkCancellation()
                     guard try await routeStore.shouldSyncWorkoutRoutes(
@@ -144,6 +154,7 @@ actor SyncEngine {
                     try await routeStore.markWorkoutRouteBatchUploaded(id: batch.id)
                     uploaded += 1
                 } catch APIClientError.routeEndpointUnsupported {
+                    failureCategory = .backend
                     try await routeStore.suppressWorkoutRoutes(
                         destination: configuration.destination,
                         appVersion: configuration.workoutRouteCapabilityVersion
@@ -157,6 +168,7 @@ actor SyncEngine {
                     throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
+                    failureCategory = diagnosticFailureCategory(from: error)
                     let message = safeMessage(from: error, token: configuration.token)
                     try? await routeStore.markWorkoutRouteBatchFailed(id: batch.id, errorMessage: message)
                     try? await store.appendLog(SyncLogEntry(
@@ -170,10 +182,11 @@ actor SyncEngine {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
+            failureCategory = diagnosticFailureCategory(from: error)
             let message = safeMessage(from: error, token: configuration.token)
             try? await store.appendLog(SyncLogEntry(level: .error, message: "Workout route upload is queued for retry: \(message)"))
         }
-        return uploaded
+        return WorkoutRouteUploadResult(uploadedCount: uploaded, failureCategory: failureCategory)
     }
 
     func uploadPending(configuration: UploadConfiguration) async -> SyncRunResult {
@@ -188,7 +201,10 @@ actor SyncEngine {
         } catch {
             let message = safeMessage(from: error, token: configuration.token)
             try? await store.appendLog(SyncLogEntry(level: .error, message: message))
-            return SyncRunResult(uploadedCount: 0, failedCount: 1, messages: [message], lastFailure: message)
+            return SyncRunResult(
+                uploadedCount: 0, failedCount: 1, messages: [message], lastFailure: message,
+                failureCategory: diagnosticFailureCategory(from: error)
+            )
         }
     }
 
@@ -213,6 +229,7 @@ actor SyncEngine {
             var failed = 0
             var messages: [String] = []
             var lastFailure: String?
+            var lastFailureCategory: SyncDiagnosticFailureCategory?
 
             for batch in batches {
                 if Task.isCancelled {
@@ -226,6 +243,7 @@ actor SyncEngine {
                     failed += 1
                     let message = SyncLogMessages.destinationMismatch(batch: batch, configuration: configuration)
                     lastFailure = message
+                    lastFailureCategory = .backend
                     messages.append(message)
                     try? await store.appendLog(SyncLogEntry(level: .error, message: message))
                     continue
@@ -250,17 +268,24 @@ actor SyncEngine {
                     failed += 1
                     let message = safeMessage(from: error, token: configuration.token)
                     lastFailure = message
+                    lastFailureCategory = diagnosticFailureCategory(from: error)
                     messages.append(message)
                     try? await store.markBatchFailed(id: batch.id, errorMessage: message, attemptedAt: attemptedAt)
                     try? await store.appendLog(SyncLogEntry(level: .error, message: message))
                 }
             }
 
-            return SyncRunResult(uploadedCount: uploaded, failedCount: failed, messages: messages, lastFailure: lastFailure)
+            return SyncRunResult(
+                uploadedCount: uploaded, failedCount: failed, messages: messages,
+                lastFailure: lastFailure, failureCategory: lastFailureCategory
+            )
         } catch {
             let message = safeMessage(from: error, token: configuration.token)
             try? await store.appendLog(SyncLogEntry(level: .error, message: message))
-            return SyncRunResult(uploadedCount: 0, failedCount: 1, messages: [message], lastFailure: message)
+            return SyncRunResult(
+                uploadedCount: 0, failedCount: 1, messages: [message], lastFailure: message,
+                failureCategory: diagnosticFailureCategory(from: error)
+            )
         }
     }
 
@@ -275,6 +300,22 @@ actor SyncEngine {
             message = message.replacingOccurrences(of: token, with: "[redacted]")
         }
         return message
+    }
+
+    private func diagnosticFailureCategory(from error: Error) -> SyncDiagnosticFailureCategory {
+        if let apiError = error as? APIClientError {
+            switch apiError {
+            case .authRejected, .missingToken:
+                return .authentication
+            case .transientFailure(_):
+                return .network
+            case .noStorageDestination, .invalidBackendURL, .missingBackendURL,
+                 .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
+                return .backend
+            }
+        }
+        if error is URLError { return .network }
+        return .unknown
     }
 }
 
@@ -297,17 +338,20 @@ actor IncrementalSyncRunner {
         self.afterInitialPageStaged = afterInitialPageStaged
     }
 
+    @discardableResult
     func run(
         types: Set<HealthDataType>, configuration: UploadConfiguration, now: Date = Date(), calendar: Calendar = .current,
         includeWorkoutRoutes: Bool = false, isInitialImport: Bool = false,
         onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
-    ) async throws {
+    ) async throws -> Bool {
         try Task.checkCancellation()
         try await store.splitOversizedPendingBatches(maxRecords: 100)
         var anchors: [HealthDataType: String] = [:]
         for type in types {
             anchors[type] = try await store.loadAnchor(for: type)
         }
+        var foundData = false
+        var routeFailureCategory: SyncDiagnosticFailureCategory?
         var routesEnabled = includeWorkoutRoutes && types.contains(.workouts)
         if routesEnabled {
             routesEnabled = try await store.shouldSyncWorkoutRoutes(
@@ -316,7 +360,9 @@ actor IncrementalSyncRunner {
             )
         }
         if routesEnabled {
-            try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            let routeUpload = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            foundData = routeUpload.uploadedCount > 0
+            routeFailureCategory = routeUpload.failureCategory
             routesEnabled = try await store.shouldSyncWorkoutRoutes(
                 destination: configuration.destination,
                 appVersion: configuration.workoutRouteCapabilityVersion
@@ -328,9 +374,11 @@ actor IncrementalSyncRunner {
         var reconciliationTypes = types
         var historyAnchors: [HealthDataType: String] = [:]
         if isInitialImport {
-            historyAnchors = try await stageInitialHistory(
+            let history = try await stageInitialHistory(
                 types: types, configuration: configuration, now: now, calendar: calendar, onProgress: onProgress
             )
+            historyAnchors = history.anchors
+            foundData = foundData || history.uploadedRecords
             reconciliationTypes = Set(historyAnchors.keys)
             anchors = historyAnchors
         }
@@ -344,7 +392,7 @@ actor IncrementalSyncRunner {
             )
         } catch {
             try Task.checkCancellation()
-            try? await retryPending(configuration: configuration, now: now)
+            _ = try? await retryPending(configuration: configuration, now: now)
             throw error
         }
         try Task.checkCancellation()
@@ -353,6 +401,7 @@ actor IncrementalSyncRunner {
         }
         let batches = try await queue(result.fetchResult, deletions: result.deletions, configuration: configuration,
             range: SyncDateRange(start: now, end: now), timezone: calendar.timeZone.identifier)
+        foundData = foundData || !batches.isEmpty || !result.fetchResult.workoutRoutes.isEmpty || !result.deletedRouteIDs.isEmpty
         let canPersistRoutes: Bool
         if routesEnabled {
             canPersistRoutes = try await store.shouldSyncWorkoutRoutes(
@@ -380,6 +429,7 @@ actor IncrementalSyncRunner {
         let uploads = isInitialImport
             ? try await store.pendingBatches().filter { $0.destination == configuration.destination }
             : batches
+        foundData = foundData || !uploads.isEmpty
         // Local staging and recent-data reconciliation each count as one step.
         let totalSteps = Double(uploads.count + 2)
         await onProgress?(isInitialImport ? 0.8 : 1 / totalSteps)
@@ -387,7 +437,9 @@ actor IncrementalSyncRunner {
             await onProgress?(isInitialImport ? 0.8 + Double(completed + 1) / totalSteps * 0.1 : Double(completed + 1) / totalSteps)
         }
         if routesEnabled {
-            try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            let routeUpload = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            foundData = foundData || routeUpload.uploadedCount > 0
+            routeFailureCategory = routeUpload.failureCategory
         }
 
         let recentTypes = reconciliationTypes.intersection([.stepCount, .sleepAnalysis, .workouts])
@@ -399,12 +451,13 @@ actor IncrementalSyncRunner {
                 recent = try await reader.fetchSamples(types: recentTypes, start: start, end: now)
             } catch {
                 try Task.checkCancellation()
-                try? await retryPending(configuration: configuration, now: now)
+                _ = try? await retryPending(configuration: configuration, now: now)
                 throw error
             }
             try Task.checkCancellation()
             let recentBatches = try await queue(recent, deletions: [], configuration: configuration,
                 range: SyncDateRange(start: start, end: now), timezone: calendar.timeZone.identifier)
+            foundData = foundData || !recentBatches.isEmpty
             try await uploadNewBatches(recentBatches, configuration: configuration, now: now)
         }
         if isInitialImport {
@@ -412,15 +465,20 @@ actor IncrementalSyncRunner {
                 try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
             }
         } else {
-            try await retryPending(configuration: configuration, now: now)
+            let retriedPending = try await retryPending(configuration: configuration, now: now)
+            foundData = foundData || retriedPending
         }
         await onProgress?(1)
+        if let routeFailureCategory {
+            throw BackfillSyncError.categorizedUploadFailed(routeFailureCategory)
+        }
+        return foundData
     }
 
     private func stageInitialHistory(
         types: Set<HealthDataType>, configuration: UploadConfiguration, now: Date, calendar: Calendar,
         onProgress: (@MainActor @Sendable (Double) -> Void)?
-    ) async throws -> [HealthDataType: String] {
+    ) async throws -> (anchors: [HealthDataType: String], uploadedRecords: Bool) {
         let scope = HistoryImportScope.key(destination: configuration.destination, types: types, mode: "initial")
         var checkpoints = try await store.historyImportCheckpoints(scopeKey: scope)
         let orderedTypes = types.sorted { $0.rawValue < $1.rawValue }
@@ -430,9 +488,8 @@ actor IncrementalSyncRunner {
         await onProgress?(0.75 * Double(completedCount) / total)
 
         let pending = await engine.uploadPending(configuration: configuration)
-        guard pending.failedCount == 0 else {
-            throw BackfillSyncError.uploadFailed(pending.lastFailure ?? "Queued uploads could not be resumed.")
-        }
+        try BackfillSync.validateNoUploadFailures(pending)
+        var uploadedRecords = pending.uploadedCount > 0
 
         let dateRange = SyncDateRange(start: now, end: now)
         for type in orderedTypes {
@@ -488,9 +545,8 @@ actor IncrementalSyncRunner {
                 try Task.checkCancellation()
                 let uploaded = await engine.uploadPending(configuration: configuration)
                 try Task.checkCancellation()
-                guard uploaded.failedCount == 0 else {
-                    throw BackfillSyncError.uploadFailed(uploaded.lastFailure ?? "A staged history page could not be uploaded.")
-                }
+                try BackfillSync.validateNoUploadFailures(uploaded)
+                uploadedRecords = uploadedRecords || uploaded.uploadedCount > 0
                 if page.completedTypes.contains(type) {
                     completedCount += 1
                 }
@@ -503,7 +559,7 @@ actor IncrementalSyncRunner {
             completedAnchors[type] = checkpoint.anchor
         }
         await onProgress?(0.75)
-        return completedAnchors
+        return (completedAnchors, uploadedRecords)
     }
 
     func retryPendingUploads(configuration: UploadConfiguration, now: Date = Date()) async throws {
@@ -511,7 +567,10 @@ actor IncrementalSyncRunner {
         try await store.splitOversizedPendingBatches(maxRecords: 100)
         try await retryPending(configuration: configuration, now: now)
         if try await routeSyncEnabled(configuration: configuration) {
-            try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            let routeUpload = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
+            if let failureCategory = routeUpload.failureCategory {
+                throw BackfillSyncError.categorizedUploadFailed(failureCategory)
+            }
         }
     }
 
@@ -523,16 +582,20 @@ actor IncrementalSyncRunner {
         var uploadedCount = result.uploadedCount
         var failedCount = result.failedCount
         var lastFailure = result.lastFailure
+        var failureCategory = result.failureCategory
         if try await routeSyncEnabled(configuration: configuration) {
             let routeUploads = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
-            uploadedCount += routeUploads
-            if routeUploads > 0 {
-                routeMessages.append("Uploaded \(routeUploads) workout route parts.")
+            uploadedCount += routeUploads.uploadedCount
+            if routeUploads.uploadedCount > 0 {
+                routeMessages.append("Uploaded \(routeUploads.uploadedCount) workout route parts.")
             }
-            if !(try await store.pendingWorkoutRouteBatches(destination: configuration.destination)).isEmpty {
+            let pendingRoutes = try await store.pendingWorkoutRouteBatches(destination: configuration.destination)
+            if routeUploads.failureCategory != nil || !pendingRoutes.isEmpty {
                 failedCount += 1
-                let message = "Workout route uploads are queued for retry."
+                let category = routeUploads.failureCategory ?? failureCategory ?? .backend
+                let message = category.userMessage
                 lastFailure = message
+                failureCategory = category
                 routeMessages.append(message)
             }
         }
@@ -540,7 +603,8 @@ actor IncrementalSyncRunner {
             uploadedCount: uploadedCount,
             failedCount: failedCount,
             messages: result.messages + routeMessages,
-            lastFailure: lastFailure
+            lastFailure: lastFailure,
+            failureCategory: failureCategory
         )
     }
 
@@ -576,7 +640,7 @@ actor IncrementalSyncRunner {
         } catch {
             try Task.checkCancellation()
             // Keep the remainder of the new export queued and give existing failures a retry opportunity.
-            try? await retryPending(configuration: configuration, now: now, createdBefore: batches.first?.createdAt)
+            _ = try? await retryPending(configuration: configuration, now: now, createdBefore: batches.first?.createdAt)
             throw error
         }
     }
@@ -589,9 +653,12 @@ actor IncrementalSyncRunner {
         try BackfillSync.validateUpload(result)
     }
 
-    private func retryPending(configuration: UploadConfiguration, now: Date, createdBefore: Date? = nil) async throws {
+    @discardableResult
+    private func retryPending(configuration: UploadConfiguration, now: Date, createdBefore: Date? = nil) async throws -> Bool {
         let failed = try await store.pendingRetries(destination: configuration.destination, failed: true, now: now, createdBefore: createdBefore, limit: 3)
         let unattempted = try await store.pendingRetries(destination: configuration.destination, failed: false, now: now, createdBefore: createdBefore, limit: 3)
-        try await upload(unattempted + failed, configuration: configuration, now: now)
+        let batches = unattempted + failed
+        try await upload(batches, configuration: configuration, now: now)
+        return !batches.isEmpty
     }
 }

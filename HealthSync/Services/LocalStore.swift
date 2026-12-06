@@ -784,6 +784,138 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         return logs
     }
 
+    func saveSyncDiagnostic(_ entry: SyncDiagnosticEntry) async throws {
+        let statement = try prepare("""
+        INSERT INTO sync_diagnostics (id, occurred_at, finished_at, kind, source, app_state, outcome, detail, failure_category)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            finished_at = excluded.finished_at,
+            outcome = excluded.outcome,
+            detail = excluded.detail,
+            failure_category = excluded.failure_category
+        """)
+        defer { sqlite3_finalize(statement) }
+        try bindText(entry.id.uuidString, to: statement, at: 1)
+        sqlite3_bind_double(statement, 2, entry.occurredAt.timeIntervalSince1970)
+        if let finishedAt = entry.finishedAt {
+            sqlite3_bind_double(statement, 3, finishedAt.timeIntervalSince1970)
+        } else {
+            sqlite3_bind_null(statement, 3)
+        }
+        try bindText(entry.kind.rawValue, to: statement, at: 4)
+        try bindText(entry.source.rawValue, to: statement, at: 5)
+        try bindText(entry.appState.rawValue, to: statement, at: 6)
+        try bindText(entry.outcome.rawValue, to: statement, at: 7)
+        if let detail = entry.detail {
+            try bindText(String(detail.prefix(160)), to: statement, at: 8)
+        } else {
+            sqlite3_bind_null(statement, 8)
+        }
+        if let failureCategory = entry.failureCategory {
+            try bindText(failureCategory.rawValue, to: statement, at: 9)
+        } else {
+            sqlite3_bind_null(statement, 9)
+        }
+        try stepDone(statement)
+        try Self.execute("""
+        DELETE FROM sync_diagnostics WHERE id NOT IN (
+            SELECT id FROM sync_diagnostics ORDER BY occurred_at DESC, rowid DESC LIMIT 20
+        )
+        """, db: db)
+        if entry.isBackgroundWake,
+           try latestBackgroundWakeSnapshot().map({ entry.occurredAt >= $0.occurredAt }) ?? true {
+            try saveLatestBackgroundWakeSnapshot(entry)
+        }
+    }
+
+    func latestBackgroundWake() async throws -> SyncDiagnosticEntry? {
+        try latestBackgroundWakeSnapshot()
+    }
+
+    func recentSyncDiagnostics(limit: Int = 20) async throws -> [SyncDiagnosticEntry] {
+        let statement = try prepare("""
+        SELECT id, occurred_at, finished_at, kind, source, app_state, outcome, detail, failure_category
+        FROM sync_diagnostics ORDER BY occurred_at DESC, rowid DESC LIMIT ?
+        """)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int(statement, 1, Int32(min(max(limit, 0), 20)))
+
+        var entries: [SyncDiagnosticEntry] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard
+                let id = UUID(uuidString: columnText(statement, 0)),
+                let kind = SyncDiagnosticKind(rawValue: columnText(statement, 3)),
+                let source = SyncDiagnosticSource(rawValue: columnText(statement, 4)),
+                let appState = SyncDiagnosticAppState(rawValue: columnText(statement, 5)),
+                let outcome = SyncDiagnosticOutcome(rawValue: columnText(statement, 6))
+            else { continue }
+            let finishedAt = sqlite3_column_type(statement, 2) == SQLITE_NULL
+                ? nil : Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+            let detail = sqlite3_column_type(statement, 7) == SQLITE_NULL ? nil : columnText(statement, 7)
+            let failureCategory = sqlite3_column_type(statement, 8) == SQLITE_NULL
+                ? nil : SyncDiagnosticFailureCategory(rawValue: columnText(statement, 8))
+            entries.append(SyncDiagnosticEntry(
+                id: id,
+                occurredAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                finishedAt: finishedAt,
+                kind: kind,
+                source: source,
+                appState: appState,
+                outcome: outcome,
+                detail: detail,
+                failureCategory: failureCategory
+            ))
+        }
+        return entries
+    }
+
+    func markUnfinishedSyncDiagnosticsInterrupted(at date: Date = Date()) async throws {
+        let statement = try prepare("""
+        UPDATE sync_diagnostics SET finished_at = ?, outcome = ?, detail = ? WHERE outcome = ?
+        """)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, date.timeIntervalSince1970)
+        try bindText(SyncDiagnosticOutcome.interrupted.rawValue, to: statement, at: 2)
+        try bindText("App stopped before this callback finished.", to: statement, at: 3)
+        try bindText(SyncDiagnosticOutcome.started.rawValue, to: statement, at: 4)
+        try stepDone(statement)
+        if var latestWake = try latestBackgroundWakeSnapshot(), latestWake.outcome == .started {
+            latestWake.finishedAt = date
+            latestWake.outcome = .interrupted
+            latestWake.detail = "App stopped before this callback finished."
+            try saveLatestBackgroundWakeSnapshot(latestWake)
+        }
+    }
+
+    private func latestBackgroundWakeSnapshot() throws -> SyncDiagnosticEntry? {
+        guard let value = try selectSetting("latest_background_wake"),
+              let data = value.data(using: .utf8) else { return nil }
+        return try PayloadJSON.decoder.decode(SyncDiagnosticEntry.self, from: data)
+    }
+
+    private func saveLatestBackgroundWakeSnapshot(_ entry: SyncDiagnosticEntry) throws {
+        let data = try PayloadJSON.encoder.encode(entry)
+        guard let value = String(data: data, encoding: .utf8) else { throw SQLiteStoreError.encodingFailed }
+        try upsertSetting(key: "latest_background_wake", value: value)
+    }
+
+    func setBackgroundRefreshSchedule(at date: Date?, error: String?) throws {
+        if let date {
+            try upsertSetting(key: "background_refresh_requested_at", value: String(date.timeIntervalSince1970))
+        } else {
+            try deleteSetting("background_refresh_requested_at")
+        }
+        if let error {
+            try upsertSetting(key: "background_refresh_error", value: String(error.prefix(160)))
+        } else {
+            try deleteSetting("background_refresh_error")
+        }
+    }
+
+    func backgroundRefreshSchedule() throws -> (requestedAt: Date?, error: String?) {
+        (try dateSetting("background_refresh_requested_at"), try selectSetting("background_refresh_error"))
+    }
+
     func recordSyncAttempt(at date: Date) async throws {
         try upsertSetting(key: "last_attempted_sync_at", value: String(date.timeIntervalSince1970))
     }
@@ -913,6 +1045,36 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             message TEXT NOT NULL
         )
         """, db: db)
+        try execute("""
+        CREATE TABLE IF NOT EXISTS sync_diagnostics (
+            id TEXT PRIMARY KEY,
+            occurred_at REAL NOT NULL,
+            finished_at REAL,
+            kind TEXT NOT NULL,
+            source TEXT NOT NULL,
+            app_state TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            detail TEXT,
+            failure_category TEXT
+        )
+        """, db: db)
+        let hasFailureCategory = try tableHasColumn("sync_diagnostics", name: "failure_category", db: db)
+        if !hasFailureCategory {
+            try execute("ALTER TABLE sync_diagnostics ADD COLUMN failure_category TEXT", db: db)
+        }
+    }
+
+    private static func tableHasColumn(_ table: String, name: String, db: OpaquePointer?) throws -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &statement, nil) == SQLITE_OK else {
+            throw SQLiteStoreError.statementFailed(message(from: db))
+        }
+        defer { sqlite3_finalize(statement) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let columnName = sqlite3_column_text(statement, 1) else { continue }
+            if String(cString: columnName) == name { return true }
+        }
+        return false
     }
 
     private static func migrateQueue(db: OpaquePointer?) throws {
@@ -973,6 +1135,13 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         try bindText(key, to: statement, at: 1)
         guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
         return columnText(statement, 0)
+    }
+
+    private func deleteSetting(_ key: String) throws {
+        let statement = try prepare("DELETE FROM settings WHERE key = ?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(key, to: statement, at: 1)
+        try stepDone(statement)
     }
 
     private func upsertAnchor(key: String, value: String) throws {

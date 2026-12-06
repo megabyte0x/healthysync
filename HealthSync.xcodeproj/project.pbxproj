@@ -36,10 +36,18 @@
 		110000000000000000000018 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 110000000000000000000117 /* HealthKit.framework */; };
 		110000000000000000000019 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 110000000000000000000118 /* Security.framework */; };
 		11000000000000000000001A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000119 /* Assets.xcassets */; };
+		310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 310000000000000000000002 /* SyncDiagnosticsUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
 		110000000000000000000301 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 110000000000000000000401 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 110000000000000000000501;
+			remoteInfo = HealthSync;
+		};
+		310000000000000000000005 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 110000000000000000000401 /* Project object */;
 			proxyType = 1;
@@ -82,6 +90,8 @@
 		110000000000000000000204 /* LocalStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalStoreTests.swift; sourceTree = "<group>"; };
 		110000000000000000000601 /* HealthSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HealthSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		110000000000000000000602 /* HealthSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		310000000000000000000002 /* SyncDiagnosticsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDiagnosticsUITests.swift; sourceTree = "<group>"; };
+		310000000000000000000003 /* HealthSyncUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -96,6 +106,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		110000000000000000000702 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		310000000000000000000008 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -135,6 +152,7 @@
 			isa = PBXGroup;
 			children = (
 				110000000000000000000805 /* HealthSyncTests */,
+				310000000000000000000004 /* HealthSyncUITests */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -144,6 +162,7 @@
 			children = (
 				110000000000000000000601 /* HealthSync.app */,
 				110000000000000000000602 /* HealthSyncTests.xctest */,
+				310000000000000000000003 /* HealthSyncUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -157,6 +176,14 @@
 				110000000000000000000204 /* LocalStoreTests.swift */,
 			);
 			path = HealthSyncTests;
+			sourceTree = "<group>";
+		};
+		310000000000000000000004 /* HealthSyncUITests */ = {
+			isa = PBXGroup;
+			children = (
+				310000000000000000000002 /* SyncDiagnosticsUITests.swift */,
+			);
+			path = HealthSyncUITests;
 			sourceTree = "<group>";
 		};
 		110000000000000000000806 /* Models */ = {
@@ -246,6 +273,24 @@
 			productReference = 110000000000000000000602 /* HealthSyncTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		31000000000000000000000A /* HealthSyncUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 31000000000000000000000B /* Build configuration list for PBXNativeTarget "HealthSyncUITests" */;
+			buildPhases = (
+				310000000000000000000008 /* Frameworks */,
+				310000000000000000000007 /* Sources */,
+				310000000000000000000009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				310000000000000000000006 /* PBXTargetDependency */,
+			);
+			name = HealthSyncUITests;
+			productName = HealthSyncUITests;
+			productReference = 310000000000000000000003 /* HealthSyncUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -260,6 +305,10 @@
 						CreatedOnToolsVersion = 16.4;
 					};
 					110000000000000000000502 = {
+						CreatedOnToolsVersion = 16.4;
+						TestTargetID = 110000000000000000000501;
+					};
+					31000000000000000000000A = {
 						CreatedOnToolsVersion = 16.4;
 						TestTargetID = 110000000000000000000501;
 					};
@@ -280,6 +329,7 @@
 			targets = (
 				110000000000000000000501 /* HealthSync */,
 				110000000000000000000502 /* HealthSyncTests */,
+				31000000000000000000000A /* HealthSyncUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -294,6 +344,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		110000000000000000000A04 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		310000000000000000000009 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -342,6 +399,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		310000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -349,6 +414,11 @@
 			isa = PBXTargetDependency;
 			target = 110000000000000000000501 /* HealthSync */;
 			targetProxy = 110000000000000000000301 /* PBXContainerItemProxy */;
+		};
+		310000000000000000000006 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 110000000000000000000501 /* HealthSync */;
+			targetProxy = 310000000000000000000005 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -576,6 +646,40 @@
 			};
 			name = Release;
 		};
+		31000000000000000000000C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.megabyte0x.HealthSyncUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = HealthSync;
+			};
+			name = Debug;
+		};
+		31000000000000000000000D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.megabyte0x.HealthSyncUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = HealthSync;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -593,6 +697,15 @@
 			buildConfigurations = (
 				110000000000000000000B05 /* Debug */,
 				110000000000000000000B06 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		31000000000000000000000B /* Build configuration list for PBXNativeTarget "HealthSyncUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				31000000000000000000000C /* Debug */,
+				31000000000000000000000D /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

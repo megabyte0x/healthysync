@@ -1,6 +1,22 @@
 import Foundation
 import HealthKit
 import CoreLocation
+import UIKit
+
+private func healthKitObserverAppStateAtEntry() -> SyncDiagnosticAppState {
+    func capture() -> SyncDiagnosticAppState {
+        MainActor.assumeIsolated {
+            switch UIApplication.shared.applicationState {
+            case .active: .foreground
+            case .background: .background
+            case .inactive: .inactive
+            @unknown default: .inactive
+            }
+        }
+    }
+
+    return Thread.isMainThread ? capture() : DispatchQueue.main.sync(execute: capture)
+}
 
 struct HealthKitFetchResult: Equatable {
     var quantitySamples: [HealthQuantitySampleDTO]
@@ -690,14 +706,13 @@ final class HealthKitManager: HealthKitSyncReading {
         types: Set<HealthDataType>,
         frequency: SyncFrequency,
         includeWorkoutRoutes: Bool = false,
-        onUpdate: @escaping @Sendable (HealthDataType) async -> Void,
-        onError: @escaping @Sendable (HealthDataType, Error) async -> Void = { _, _ in }
-    ) async throws {
+        onUpdate: @escaping @Sendable (HealthDataType, Date, SyncDiagnosticAppState, Bool) async -> Void
+    ) async throws -> Bool {
         guard isHealthDataAvailable else {
             throw HealthKitManagerError.healthDataUnavailable
         }
         await stopObserverQueries(disabling: Set(HealthDataType.allCases))
-        guard let updateFrequency = healthKitUpdateFrequency(for: frequency) else { return }
+        guard let updateFrequency = healthKitUpdateFrequency(for: frequency) else { return false }
 
         var observedTypes = types.compactMap { type in
             HealthKitTypeRegistry.sampleType(for: type).map { (type, $0) }
@@ -705,18 +720,15 @@ final class HealthKitManager: HealthKitSyncReading {
         if includeWorkoutRoutes, types.contains(.workouts) {
             observedTypes.append((.workouts, HKSeriesType.workoutRoute()))
         }
+        var skippedSetupType = false
         for (type, sampleType) in observedTypes {
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completionHandler, error in
-                if let error {
-                    Task {
-                        await onError(type, error)
-                        completionHandler()
-                    }
-                    return
-                }
+                let callbackAt = Date()
+                let callbackAppState = healthKitObserverAppStateAtEntry()
+                let callbackFailed = error != nil
                 Task {
-                    await onUpdate(type)
-                    completionHandler()
+                    defer { completionHandler() }
+                    await onUpdate(type, callbackAt, callbackAppState, callbackFailed)
                 }
             }
             healthStore.execute(query)
@@ -727,12 +739,14 @@ final class HealthKitManager: HealthKitSyncReading {
             } catch {
                 healthStore.stop(query)
                 if HealthKitReadErrorPolicy.shouldSkipType(error) {
+                    skippedSetupType = true
                     continue
                 }
                 await stopObserverQueries(disabling: types)
                 throw error
             }
         }
+        return skippedSetupType
     }
 
     func stopObserverQueries(disabling types: Set<HealthDataType> = []) async {

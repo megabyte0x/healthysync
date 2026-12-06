@@ -223,6 +223,7 @@ struct SettingsView: View {
                         agentAccessCard
                         healthDataCard
                         syncControlsCard
+                        diagnosticsCard
 
                         Color.clear
                             .frame(height: 96)
@@ -713,6 +714,114 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryPink, filled: false))
+        }
+    }
+
+    private var diagnosticsCard: some View {
+        let lastWake = appState.lastBackgroundWake
+        let nextRefresh: String
+        if let error = appState.backgroundScheduleError {
+            nextRefresh = "Scheduling failed: \(error)"
+        } else if let date = appState.scheduledBackgroundRefreshAt {
+            nextRefresh = "Requested for no earlier than \(date.formatted(date: .abbreviated, time: .shortened)); this is not a confirmed wake."
+        } else {
+            nextRefresh = "No future request recorded."
+        }
+
+        return SettingsCard(
+            title: "Background Wake Diagnostics",
+            subtitle: "See when iOS woke HealthSync and what happened next.",
+            systemImage: "clock.badge.checkmark",
+            color: HealthSyncTheme.primaryBlue
+        ) {
+            if appState.isDiagnosticsFixture {
+                Text("Synthetic custom-backend simulator fixture — not a physical-device wake.")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(HealthSyncTheme.primaryBlue)
+                    .accessibilityIdentifier("sync-diagnostics-fixture-banner")
+            }
+
+            diagnosticsValueRow(
+                "Last background wake",
+                value: lastWake.map {
+                    "\($0.source.label) · \($0.outcome.label) · \($0.occurredAt.formatted(date: .abbreviated, time: .shortened))"
+                } ?? "Never recorded",
+                detail: lastWake?.diagnosticDetail,
+                identifier: "sync-diagnostics-last-background-wake"
+            )
+            diagnosticsValueRow(
+                "Last upload attempt",
+                value: appState.status.lastAttemptedSyncAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Never recorded",
+                identifier: "sync-diagnostics-last-upload-attempt"
+            )
+            diagnosticsValueRow(
+                "Last upload success",
+                value: appState.status.lastSuccessfulSyncAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Never recorded",
+                identifier: "sync-diagnostics-last-upload-success"
+            )
+            diagnosticsValueRow(
+                "Next iOS refresh request",
+                value: nextRefresh,
+                identifier: "sync-diagnostics-next-refresh"
+            )
+
+            if !appState.syncDiagnostics.isEmpty {
+                SettingsDivider()
+                Text("Recent diagnostic history")
+                    .font(.subheadline.weight(.semibold))
+                ForEach(Array(appState.syncDiagnostics.prefix(6).enumerated()), id: \.element.id) { index, entry in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(diagnosticTitle(for: entry))
+                            .font(.caption.weight(.semibold))
+                            .accessibilityIdentifier("sync-diagnostics-history-\(index)")
+                        Text("\(entry.outcome.label) · \(entry.occurredAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let detail = entry.diagnosticDetail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("sync-diagnostics-detail-\(index)")
+                        }
+                    }
+                }
+            }
+
+            SettingsInfoBanner(
+                text: "A scheduled refresh is only a request to iOS, not proof of a wake. Diagnostics store timestamps and status only, never health values or credentials.",
+                systemImage: "lock.shield.fill",
+                color: HealthSyncTheme.primaryBlue
+            )
+        }
+    }
+
+    private func diagnosticsValueRow(
+        _ title: String, value: String, detail: String? = nil, identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(identifier)
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func diagnosticTitle(for entry: SyncDiagnosticEntry) -> String {
+        switch entry.kind {
+        case .sync: "\(entry.source.label) · \(entry.appState.label)"
+        case .observerSetup: "HealthKit observer setup"
+        case .backgroundSchedule: "Background refresh scheduling"
         }
     }
 
