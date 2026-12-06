@@ -1715,6 +1715,65 @@ final class StorageOptInAppStateTests: XCTestCase {
         XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
     }
 
+    func testInjectedObserverCallbackUploadsSyntheticDataOverLoopback() async throws {
+        let baseURL = "http://127.0.0.1:18765"
+        let session = URLSession(configuration: .ephemeral)
+        let receiptURL = try XCTUnwrap(URL(string: "\(baseURL)/receipt"))
+        let baseline: (requests: Int, records: Int)
+        do {
+            baseline = try await receiverCounts(at: receiptURL, session: session)
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            throw XCTSkip("Start Tests/HealthSyncTests/synthetic_upload_server.py to verify real socket receipt.")
+        }
+        let url = databaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        var settings = syncReadySettings(mode: .customBackend, backendURL: baseURL)
+        settings.selectedTypes = []
+        settings.syncFrequency = .dailyBestEffort
+        try await store.saveSettings(settings)
+        let occurredAt = Date()
+        let metric = HealthMetric(
+            id: "synthetic-metric", type: "step_count", value: 123, unit: "count",
+            startAt: occurredAt.addingTimeInterval(-60), endAt: occurredAt,
+            sourceName: "Synthetic fixture", sourceBundleID: nil, metadata: [:]
+        )
+        let payload = SyncPayload(
+            deviceID: "synthetic-device", exportID: UUID(), generatedAt: occurredAt,
+            timezone: "UTC", source: "synthetic_fixture", schemaVersion: 1,
+            dateRange: SyncDateRange(start: occurredAt.addingTimeInterval(-60), end: occurredAt),
+            metrics: [metric], workouts: []
+        )
+        try await store.enqueueBatch(SyncBatch(payload: payload, destination: baseURL))
+        let keychain = MemoryKeychain()
+        keychain.tokens[customTokenID] = "local-test-token"
+        let appState = AppState(storeURL: url, keychain: keychain, apiSession: session)
+
+        await appState.handleHealthKitObserverCallback(at: occurredAt, appState: .background, failed: false)
+
+        let receipt = try await receiverCounts(at: receiptURL, session: session)
+        XCTAssertEqual(receipt.requests - baseline.requests, 1)
+        XCTAssertEqual(receipt.records - baseline.records, 1)
+        let pending = try await store.pendingBatches()
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertEqual(appState.lastBackgroundWake?.outcome, .completed)
+        XCTAssertEqual(appState.lastBackgroundWake?.occurredAt, occurredAt)
+        XCTAssertNotNil(appState.status.lastAttemptedSyncAt)
+        XCTAssertNotNil(appState.status.lastSuccessfulSyncAt)
+    }
+
+    private func receiverCounts(
+        at url: URL, session: URLSession
+    ) async throws -> (requests: Int, records: Int) {
+        struct Receipt: Decodable {
+            let request_count: Int
+            let synthetic_record_count: Int
+        }
+        let (data, response) = try await session.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        return (receipt.request_count, receipt.synthetic_record_count)
+    }
+
     func testObserverCallbackRecordsEntryStateAndOutcomeWithoutUploadingWhenDisabled() async throws {
         let url = databaseURL()
         let store = try SQLiteLocalStore(url: url)
