@@ -814,7 +814,6 @@ final class HealthKitManager: HealthKitSyncReading {
             guard let value = strategy.value(from: statistics, unit: unit.hkUnit) else { return }
             let aggregateStart = max(statistics.startDate, start)
             let aggregateEnd = min(statistics.endDate, end)
-            let dayKey = Self.localDayKey(for: statistics.startDate, calendar: calendar)
             let metadata = [
                 "aggregation": strategy.rawValue,
                 "aggregation_period": "day",
@@ -833,7 +832,7 @@ final class HealthKitManager: HealthKitSyncReading {
                     sourceName: "Apple Health",
                     sourceBundleIdentifier: nil,
                     metadata: metadata,
-                    stableIDOverride: "healthkit:aggregate:\(type.rawValue):\(dayKey)"
+                    stableIDOverride: Self.aggregateRecordID(type: type, day: statistics.startDate, calendar: calendar)
                 )
             )
         }
@@ -1212,6 +1211,10 @@ final class HealthKitManager: HealthKitSyncReading {
         default:
             String(value)
         }
+    }
+
+    static func aggregateRecordID(type: HealthDataType, day: Date, calendar: Calendar) -> String {
+        "healthkit:aggregate:\(type.rawValue):\(localDayKey(for: day, calendar: calendar))"
     }
 
     private static func localDayKey(for date: Date, calendar: Calendar) -> String {

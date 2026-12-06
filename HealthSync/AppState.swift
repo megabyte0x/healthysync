@@ -684,8 +684,7 @@ final class AppState: ObservableObject {
             }
             try await store.saveResumableBackfillRequest(request)
             resumableBackfillRequest = request
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(identifier: request.timeZoneIdentifier) ?? .current
+            let calendar = request.calendar
             let requestedRange = SyncDateRange(start: start, end: end)
             let chunks = BackfillSync.chunks(start: start, end: end, calendar: calendar)
             let scope = request.scopeKey
@@ -723,7 +722,7 @@ final class AppState: ObservableObject {
                         let payload = try self.normalizer.payload(
                             deviceID: configuration.deviceID,
                             dateRange: SyncDateRange(start: chunk.start, end: chunk.end),
-                            timezone: request.timeZoneIdentifier,
+                            timezone: calendar.timeZone.identifier,
                             quantitySamples: page.fetchResult.quantitySamples,
                             sleepSamples: page.fetchResult.sleepSamples,
                             categorySamples: page.fetchResult.categorySamples,

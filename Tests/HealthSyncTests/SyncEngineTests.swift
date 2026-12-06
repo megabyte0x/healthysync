@@ -1442,6 +1442,8 @@ final class StorageOptInAppStateTests: XCTestCase {
         let keychain = MemoryKeychain()
         keychain.saveUploadToken("test-token", id: customTokenID)
         let destination = try XCTUnwrap(settings.uploadDestination)
+        var importCalendar = Calendar(identifier: .buddhist)
+        importCalendar.timeZone = TimeZone(identifier: "Asia/Bangkok")!
         let request = ResumableBackfillRequest(
             start: Date(timeIntervalSince1970: 1_700_000_000),
             end: Date(timeIntervalSince1970: 1_702_592_000),
@@ -1449,7 +1451,7 @@ final class StorageOptInAppStateTests: XCTestCase {
             selectedTypes: settings.selectedTypes,
             destination: destination,
             includeWorkoutRoutes: false,
-            timeZoneIdentifier: "America/Los_Angeles"
+            calendar: importCalendar
         )
         try await store.saveResumableBackfillRequest(request)
 
@@ -1457,7 +1459,11 @@ final class StorageOptInAppStateTests: XCTestCase {
         await appState.bootstrap()
 
         XCTAssertEqual(appState.resumableBackfillRequest, request)
-        XCTAssertEqual(appState.resumableBackfillRequest?.timeZoneIdentifier, "America/Los_Angeles")
+        XCTAssertEqual(appState.resumableBackfillRequest?.calendar.identifier, .buddhist)
+        XCTAssertEqual(appState.resumableBackfillRequest?.calendar.timeZone.identifier, "Asia/Bangkok")
+        let savedCalendar = try XCTUnwrap(appState.resumableBackfillRequest?.calendar)
+        XCTAssertEqual(HealthKitManager.aggregateRecordID(type: .stepCount, day: request.start, calendar: savedCalendar),
+                       "healthkit:aggregate:step_count:2566-11-15")
         XCTAssertTrue(appState.canResumeBackfill)
         XCTAssertNil(appState.backfillResumeUnavailableReason)
     }

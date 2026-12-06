@@ -47,7 +47,7 @@ struct ResumableBackfillRequest: Equatable {
     let selectedTypes: Set<HealthDataType>
     let destination: String
     let includeWorkoutRoutes: Bool
-    var timeZoneIdentifier: String = TimeZone.current.identifier
+    var calendar: Calendar = .current
 
     var scopeKey: String {
         HistoryImportScope.key(
@@ -55,7 +55,7 @@ struct ResumableBackfillRequest: Equatable {
             types: selectedTypes,
             start: start,
             end: end,
-            mode: "backfill:\(mode.rawValue):\(timeZoneIdentifier)",
+            mode: "backfill:\(mode.rawValue):\(calendar.identifier):\(calendar.timeZone.identifier)",
             includeWorkoutRoutes: includeWorkoutRoutes
         )
     }
@@ -266,7 +266,9 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
     func saveResumableBackfillRequest(_ request: ResumableBackfillRequest) async throws {
         let typeNames = request.selectedTypes.map(\.rawValue).sorted()
         let typeData = try JSONEncoder().encode(typeNames)
-        guard let encodedTypes = String(data: typeData, encoding: .utf8) else {
+        let calendarData = try JSONEncoder().encode(request.calendar)
+        guard let encodedTypes = String(data: typeData, encoding: .utf8),
+              let encodedCalendar = String(data: calendarData, encoding: .utf8) else {
             throw SQLiteStoreError.encodingFailed
         }
         try settingsTransaction {
@@ -276,7 +278,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             try stepDone(previous)
 
             let statement = try prepare("""
-            INSERT INTO history_import_requests (scope_key, destination, start_date, end_date, mode, selected_types, include_routes, time_zone, updated_at)
+            INSERT INTO history_import_requests (scope_key, destination, start_date, end_date, mode, selected_types, include_routes, calendar_json, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(scope_key) DO UPDATE SET
                 destination = excluded.destination,
@@ -285,7 +287,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
                 mode = excluded.mode,
                 selected_types = excluded.selected_types,
                 include_routes = excluded.include_routes,
-                time_zone = excluded.time_zone,
+                calendar_json = excluded.calendar_json,
                 updated_at = excluded.updated_at
             """)
             defer { sqlite3_finalize(statement) }
@@ -296,7 +298,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             try bindText(request.mode.rawValue, to: statement, at: 5)
             try bindText(encodedTypes, to: statement, at: 6)
             sqlite3_bind_int(statement, 7, request.includeWorkoutRoutes ? 1 : 0)
-            try bindText(request.timeZoneIdentifier, to: statement, at: 8)
+            try bindText(encodedCalendar, to: statement, at: 8)
             sqlite3_bind_double(statement, 9, Date().timeIntervalSince1970)
             try stepDone(statement)
         }
@@ -304,7 +306,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
 
     func resumableBackfillRequest() async throws -> ResumableBackfillRequest? {
         let statement = try prepare("""
-        SELECT scope_key, destination, start_date, end_date, mode, selected_types, include_routes, time_zone
+        SELECT scope_key, destination, start_date, end_date, mode, selected_types, include_routes, calendar_json
         FROM history_import_requests ORDER BY updated_at DESC LIMIT 1
         """)
         defer { sqlite3_finalize(statement) }
@@ -323,10 +325,9 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             selectedTypes: types,
             destination: columnText(statement, 1),
             includeWorkoutRoutes: sqlite3_column_int(statement, 6) != 0,
-            timeZoneIdentifier: columnText(statement, 7)
+            calendar: try JSONDecoder().decode(Calendar.self, from: Data(columnText(statement, 7).utf8))
         )
-        guard request.end > request.start, TimeZone(identifier: request.timeZoneIdentifier) != nil,
-              request.scopeKey == columnText(statement, 0) else {
+        guard request.end > request.start, request.scopeKey == columnText(statement, 0) else {
             throw SQLiteStoreError.encodingFailed
         }
         return request
@@ -899,7 +900,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             mode TEXT NOT NULL,
             selected_types TEXT NOT NULL,
             include_routes INTEGER NOT NULL,
-            time_zone TEXT NOT NULL,
+            calendar_json TEXT NOT NULL,
             updated_at REAL NOT NULL
         )
         """, db: db)
