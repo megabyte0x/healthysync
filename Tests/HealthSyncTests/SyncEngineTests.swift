@@ -1520,6 +1520,12 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
         Self.lock.withLock { Self.recorded.append(request.url?.absoluteString ?? "") }
         guard let url = request.url else { return }
         let body: String
+        let statusCode: Int
+        if url.host == "mine.example", url.path == "/api/apple-health/routes" {
+            statusCode = 404
+        } else {
+            statusCode = 200
+        }
         switch (url.host, url.path) {
         case ("stall.example", _): return // The active sync stays in flight until Save stops it.
         case ("reject.example", _): body = #"{"ok":false,"received":0,"duplicates":0}"#
@@ -1532,7 +1538,7 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -1626,6 +1632,62 @@ final class StorageOptInAppStateTests: XCTestCase {
                        "healthkit:aggregate:step_count:2566-11-15")
         XCTAssertTrue(appState.canResumeBackfill)
         XCTAssertNil(appState.backfillResumeUnavailableReason)
+    }
+
+    func testRouteRejectionDoesNotBlockRecentHealthSamplesOrResumingHistory() async throws {
+        let url = databaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        var settings = syncReadySettings(mode: .customBackend, backendURL: "https://mine.example")
+        settings.selectedTypes = [.workouts]
+        settings.includeWorkoutRoutes = true
+        settings.syncFrequency = .manualOnly
+        try await store.saveSettings(settings)
+        let keychain = MemoryKeychain()
+        keychain.tokens[customTokenID] = "test-token"
+        let destination = try XCTUnwrap(settings.uploadDestination)
+        let end = Date(timeIntervalSince1970: 1_700_000_000)
+        let start = end.addingTimeInterval(-3600)
+        let request = ResumableBackfillRequest(
+            start: start, end: end, mode: .rawSamples, selectedTypes: [.workouts],
+            destination: destination, includeWorkoutRoutes: true
+        )
+        try await store.saveResumableBackfillRequest(request)
+        _ = try await store.stageHistoryImportPage(
+            .empty(deviceID: "fixture", dateRange: SyncDateRange(start: start, end: end), timezone: "UTC"),
+            destination: destination, scopeKey: request.scopeKey,
+            checkpoints: [HistoryImportCheckpoint(unit: "0:\(HealthDataType.workouts.rawValue)", anchor: nil, isComplete: true)]
+        )
+        let appState = makeAppState(databaseURL: url, keychain: keychain)
+        await appState.bootstrap()
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let configuration = UploadConfiguration(
+            baseURL: destination, token: "test-token", deviceID: "fixture", appVersion: appVersion
+        )
+        var samples = HealthKitFetchResult.empty
+        samples.quantitySamples = [HealthQuantitySampleDTO(
+            uuid: UUID(), type: .stepCount, value: 10, unit: .count, startAt: start, endAt: end,
+            sourceName: "Synthetic fixture", sourceBundleIdentifier: nil, metadata: [:]
+        )]
+        samples.workoutRoutes = [HealthWorkoutRoute(
+            routeID: "fixture-route", workoutID: "fixture-workout", startAt: start, endAt: end,
+            sourceName: "Synthetic fixture",
+            points: [HealthWorkoutRoutePoint(
+                t: start, lat: 0, lon: 0, alt: nil, hAcc: nil, vAcc: nil, speed: nil, course: nil
+            )]
+        )]
+
+        let result = try await appState.uploadFetchResult(
+            samples, deviceID: "fixture", start: start, end: end, configuration: configuration
+        )
+        XCTAssertTrue(result.uploaded)
+        XCTAssertEqual(result.routeFailure, .backend)
+        XCTAssertEqual(NetworkRecordingURLProtocol.requests, [
+            "\(destination)/api/apple-health/routes", "\(destination)/api/apple-health/sync"
+        ])
+
+        await appState.resumeBackfill()
+        XCTAssertNil(appState.backfillError)
+        XCTAssertNil(appState.resumableBackfillRequest)
     }
 
     func testBootstrapRejectsResumableBackfillAfterSelectedTypesChange() async throws {

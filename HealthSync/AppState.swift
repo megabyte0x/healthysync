@@ -785,12 +785,16 @@ final class AppState: ObservableObject {
         let end = Date()
         let start = end.addingTimeInterval(-24 * 60 * 60)
         let diagnostic = await beginSyncDiagnostic(source: .manual, occurredAt: end, appState: diagnosticsAppState)
-        var uploaded = false
+        var export = (uploaded: false, routeFailure: Optional<SyncDiagnosticFailureCategory>.none)
         let didRun = await runBusy(stoppable: true) { [self] in
-            uploaded = try await syncDateRangeThrowing(start: start, end: end)
-            actionFeedback = uploaded ? .syncCompleted : .noSamples
+            export = try await syncDateRangeThrowing(start: start, end: end)
+            if export.uploaded {
+                actionFeedback = .syncCompleted
+            } else {
+                actionFeedback = export.routeFailure.map { .failure($0.userMessage) } ?? .noSamples
+            }
         }
-        await finishManualDiagnostic(diagnostic, didRun: didRun, noData: !uploaded)
+        await finishManualDiagnostic(diagnostic, didRun: didRun, noData: !export.uploaded, routeFailure: export.routeFailure)
     }
 
     func backfill(start: Date, end: Date, mode: BackfillDataMode = .dailySummary) async {
@@ -812,6 +816,11 @@ final class AppState: ObservableObject {
     ) async {
         let diagnostic = await beginSyncDiagnostic(source: .manual, appState: diagnosticsAppState)
         var uploadedAny = false
+        var routeFailure: SyncDiagnosticFailureCategory?
+        func recordRouteResult(_ result: WorkoutRouteUploadResult) {
+            uploadedAny = uploadedAny || result.uploadedCount > 0
+            routeFailure = routeFailure ?? result.failureCategory
+        }
         let didRun = await runBusy(stoppable: true, foregroundSync: .historical) { [self] in
             backfillProgress = 0
             backfillError = nil
@@ -827,7 +836,14 @@ final class AppState: ObservableObject {
             if let resuming {
                 guard resuming.destination == configuration.destination else { throw BackfillResumeError.destinationChanged }
                 guard resuming.selectedTypes == approvedTypes else { throw BackfillResumeError.selectedTypesChanged }
-                guard resuming.includeWorkoutRoutes == includeRoutes else { throw BackfillResumeError.workoutRouteSelectionChanged }
+                if resuming.includeWorkoutRoutes != includeRoutes {
+                    let routesSuppressed = try await store.areWorkoutRoutesSuppressed(
+                        destination: configuration.destination, appVersion: configuration.workoutRouteCapabilityVersion
+                    )
+                    guard resuming.includeWorkoutRoutes, settings.includeWorkoutRoutes, routesSuppressed else {
+                        throw BackfillResumeError.workoutRouteSelectionChanged
+                    }
+                }
                 request = resuming
             } else {
                 request = ResumableBackfillRequest(
@@ -854,7 +870,7 @@ final class AppState: ObservableObject {
             try BackfillSync.validateNoUploadFailures(pending)
             uploadedAny = pending.uploadedCount > 0
             if includeRoutes {
-                uploadedAny = try await uploadBackfillRoutes(using: syncEngine, configuration: configuration) || uploadedAny
+                recordRouteResult(try await syncEngine.uploadPendingWorkoutRoutes(configuration: configuration))
             }
             for (index, chunk) in chunks.enumerated() {
                 do {
@@ -920,14 +936,13 @@ final class AppState: ObservableObject {
                             uploadedAny = true
                             try await store.appendLog(SyncLogEntry(level: .info, message: SyncLogMessages.queued(payload, destination: configuration.destination)))
                         }
-                        if !routePayloads.isEmpty { uploadedAny = true }
                         try Task.checkCancellation()
                         let result = await syncEngine.uploadPending(configuration: configuration)
                         try Task.checkCancellation()
                         try BackfillSync.validateNoUploadFailures(result)
                         uploadedAny = uploadedAny || result.uploadedCount > 0
                         if includeRoutes {
-                            uploadedAny = try await self.uploadBackfillRoutes(using: syncEngine, configuration: configuration) || uploadedAny
+                            recordRouteResult(try await syncEngine.uploadPendingWorkoutRoutes(configuration: configuration))
                         }
 
                         for type in units {
@@ -952,9 +967,9 @@ final class AppState: ObservableObject {
             try BackfillSync.validateNoUploadFailures(remaining)
             uploadedAny = uploadedAny || remaining.uploadedCount > 0
             if includeRoutes {
-                uploadedAny = try await uploadBackfillRoutes(using: syncEngine, configuration: configuration) || uploadedAny
+                recordRouteResult(try await syncEngine.uploadPendingWorkoutRoutes(configuration: configuration))
             }
-            if !uploadedAny && !hadExistingCheckpoints {
+            if !uploadedAny && !hadExistingCheckpoints && routeFailure == nil {
                 try await store.appendLog(SyncLogEntry(level: .info, message: HealthSyncUserMessages.noSamplesFoundForDateRange))
             }
             try Task.checkCancellation()
@@ -963,17 +978,7 @@ final class AppState: ObservableObject {
             backfillProgress = 1
             await refresh()
         }
-        await finishManualDiagnostic(diagnostic, didRun: didRun, noData: !uploadedAny)
-    }
-
-    private func uploadBackfillRoutes(
-        using engine: SyncEngine, configuration: UploadConfiguration
-    ) async throws -> Bool {
-        let result = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
-        if let failureCategory = result.failureCategory {
-            throw BackfillSyncError.categorizedUploadFailed(failureCategory)
-        }
-        return result.uploadedCount > 0
+        await finishManualDiagnostic(diagnostic, didRun: didRun, noData: !uploadedAny, routeFailure: routeFailure)
     }
 
     func startInitialImport() async {
@@ -1220,7 +1225,7 @@ final class AppState: ObservableObject {
     private func syncDateRangeThrowing(
         start: Date,
         end: Date
-    ) async throws -> Bool {
+    ) async throws -> (uploaded: Bool, routeFailure: SyncDiagnosticFailureCategory?) {
         guard let store else { throw APIClientError.invalidResponse }
         let configuration = try await uploadConfiguration()
         try await ensureHealthPermissionsRequested()
@@ -1234,23 +1239,21 @@ final class AppState: ObservableObject {
             end: end,
             includeWorkoutRoutes: includeRoutes
         )
-        let uploaded = try await uploadFetchResult(
+        let result = try await uploadFetchResult(
             fetchResult, deviceID: try await store.deviceID(), start: start, end: end,
             configuration: configuration
         )
-        if !uploaded {
+        if !result.uploaded && result.routeFailure == nil {
             try await store.appendLog(SyncLogEntry(level: .info, message: HealthSyncUserMessages.noSamplesFoundForDateRange))
         }
         await refresh()
-        return uploaded
+        return result
     }
 
-    // Shared by recent exports and streaming history; each page is queued and
-    // acknowledged before the next HealthKit page is requested.
-    private func uploadFetchResult(
+    func uploadFetchResult(
         _ fetchResult: HealthKitFetchResult, deviceID: String, start: Date, end: Date,
         configuration: UploadConfiguration
-    ) async throws -> Bool {
+    ) async throws -> (uploaded: Bool, routeFailure: SyncDiagnosticFailureCategory?) {
         guard let syncEngine, let store else { throw APIClientError.invalidResponse }
         for warning in fetchResult.workoutRouteWarnings {
             try? await store.appendLog(SyncLogEntry(level: .warning, message: warning))
@@ -1260,6 +1263,7 @@ final class AppState: ObservableObject {
             destination: configuration.destination,
             appVersion: configuration.workoutRouteCapabilityVersion
         )
+        var routes = WorkoutRouteUploadResult(uploadedCount: 0, failureCategory: nil)
         if includeRoutes, !fetchResult.workoutRoutes.isEmpty {
             try await syncEngine.queueWorkoutRoutes(fetchResult.workoutRoutes, configuration: configuration)
             try Task.checkCancellation()
@@ -1267,10 +1271,7 @@ final class AppState: ObservableObject {
                 destination: configuration.destination,
                 appVersion: configuration.workoutRouteCapabilityVersion
             ) {
-                let routeUpload = try await syncEngine.uploadPendingWorkoutRoutes(configuration: configuration)
-                if let failureCategory = routeUpload.failureCategory {
-                    throw BackfillSyncError.categorizedUploadFailed(failureCategory)
-                }
+                routes = try await syncEngine.uploadPendingWorkoutRoutes(configuration: configuration)
             }
         }
         let payload = try normalizer.payload(
@@ -1282,14 +1283,14 @@ final class AppState: ObservableObject {
             categorySamples: fetchResult.categorySamples,
             workoutSamples: fetchResult.workoutSamples
         )
-        guard BackfillSync.shouldUpload(payload) else { return includeRoutes && !fetchResult.workoutRoutes.isEmpty }
+        guard BackfillSync.shouldUpload(payload) else { return (routes.uploadedCount > 0, routes.failureCategory) }
         for uploadPayload in BackfillSync.uploadPayloads(for: payload) {
             try Task.checkCancellation()
             let batch = try await syncEngine.queue(payload: uploadPayload, destination: configuration.destination)
             let result = await syncEngine.uploadQueuedBatch(batch, configuration: configuration)
             try BackfillSync.validateUpload(result)
         }
-        return true
+        return (true, routes.failureCategory)
     }
 
     private func saveHealthSelection(_ types: Set<HealthDataType>) async throws {
@@ -1534,7 +1535,8 @@ final class AppState: ObservableObject {
     }
 
     private func finishManualDiagnostic(
-        _ entry: SyncDiagnosticEntry, didRun: Bool, noData: Bool
+        _ entry: SyncDiagnosticEntry, didRun: Bool, noData: Bool,
+        routeFailure: SyncDiagnosticFailureCategory? = nil
     ) async {
         if !didRun {
             await finishSyncDiagnostic(entry, outcome: .skipped, detail: "Another sync or settings change is in progress.")
@@ -1544,6 +1546,8 @@ final class AppState: ObservableObject {
             await finishSyncDiagnostic(
                 entry, outcome: .failed, failureCategory: lastOperationFailureCategory ?? .unknown
             )
+        } else if let routeFailure {
+            await finishSyncDiagnostic(entry, outcome: .failed, failureCategory: routeFailure)
         } else if noData {
             await finishSyncDiagnostic(entry, outcome: .noData, detail: "No new Apple Health samples were found.")
         } else {
