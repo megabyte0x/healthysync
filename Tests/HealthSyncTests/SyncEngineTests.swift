@@ -1757,7 +1757,7 @@ final class StorageOptInAppStateTests: XCTestCase {
         XCTAssertTrue(pending.isEmpty)
         XCTAssertEqual(appState.lastBackgroundWake?.outcome, .completed)
         let wakeAt = try XCTUnwrap(appState.lastBackgroundWake?.occurredAt)
-        XCTAssertEqual(wakeAt.timeIntervalSince1970, occurredAt.timeIntervalSince1970, accuracy: 1)
+        XCTAssertEqual(wakeAt.timeIntervalSince1970, occurredAt.timeIntervalSince1970, accuracy: 0.001)
         XCTAssertNotNil(appState.status.lastAttemptedSyncAt)
         XCTAssertNotNil(appState.status.lastSuccessfulSyncAt)
     }

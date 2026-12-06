@@ -823,7 +823,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         )
         """, db: db)
         if entry.isBackgroundWake,
-           try latestBackgroundWakeSnapshot().map({ entry.occurredAt >= $0.occurredAt }) ?? true {
+           try latestBackgroundWakeSnapshot().map({ entry.id == $0.id || entry.occurredAt > $0.occurredAt }) ?? true {
             try saveLatestBackgroundWakeSnapshot(entry)
         }
     }
@@ -890,11 +890,15 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
     private func latestBackgroundWakeSnapshot() throws -> SyncDiagnosticEntry? {
         guard let value = try selectSetting("latest_background_wake"),
               let data = value.data(using: .utf8) else { return nil }
-        return try PayloadJSON.decoder.decode(SyncDiagnosticEntry.self, from: data)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return try decoder.decode(SyncDiagnosticEntry.self, from: data)
     }
 
     private func saveLatestBackgroundWakeSnapshot(_ entry: SyncDiagnosticEntry) throws {
-        let data = try PayloadJSON.encoder.encode(entry)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let data = try encoder.encode(entry)
         guard let value = String(data: data, encoding: .utf8) else { throw SQLiteStoreError.encodingFailed }
         try upsertSetting(key: "latest_background_wake", value: value)
     }

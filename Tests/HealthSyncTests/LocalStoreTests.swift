@@ -532,6 +532,24 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertNil(schedule.error)
     }
 
+    func testOlderWakeFinishingInSameSecondDoesNotReplaceLatestWake() async throws {
+        let store = try SQLiteLocalStore(url: databaseURL())
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        var older = SyncDiagnosticEntry(
+            occurredAt: date.addingTimeInterval(0.25), source: .healthKitObserver, appState: .background
+        )
+        let newer = SyncDiagnosticEntry(
+            occurredAt: date.addingTimeInterval(0.5), source: .bgAppRefresh, appState: .background
+        )
+        try await store.saveSyncDiagnostic(older)
+        try await store.saveSyncDiagnostic(newer)
+        older.outcome = .completed
+        try await store.saveSyncDiagnostic(older)
+
+        let latest = try await store.latestBackgroundWake()
+        XCTAssertEqual(latest, newer)
+    }
+
     func testUnfinishedSyncDiagnosticIsMarkedInterruptedAfterRestart() async throws {
         let url = temporaryDatabaseURL()
         let store = try SQLiteLocalStore(url: url)
