@@ -160,6 +160,31 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertNil(clearedRequest)
     }
 
+    func testClearingPendingBackfillPagesKeepsTheSavedRequestButRewindsProgress() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let request = ResumableBackfillRequest(
+            start: Date(timeIntervalSince1970: 1_700_000_000),
+            end: Date(timeIntervalSince1970: 1_702_592_000),
+            mode: .rawSamples,
+            selectedTypes: [.hrvSDNN],
+            destination: "https://example.com",
+            includeWorkoutRoutes: false
+        )
+        try await store.saveResumableBackfillRequest(request)
+        _ = try await store.stageHistoryImportPage(
+            legacyBatch().payload, destination: request.destination, scopeKey: request.scopeKey,
+            checkpoints: [HistoryImportCheckpoint(unit: "0:hrv", anchor: "discarded-page", isComplete: true)]
+        )
+        let cleared = try await store.clearPendingBatches()
+        XCTAssertGreaterThan(cleared.records, 0)
+        let reopened = try SQLiteLocalStore(url: url)
+        let restoredRequest = try await reopened.resumableBackfillRequest()
+        let restoredProgress = try await reopened.historyImportCheckpoints(scopeKey: request.scopeKey)
+        XCTAssertEqual(restoredRequest, request)
+        XCTAssertTrue(restoredProgress.isEmpty)
+    }
+
     func testFailedStagedHistoryPageRollsBackBatchesAndCheckpoint() async throws {
         let url = temporaryDatabaseURL()
         let store = try SQLiteLocalStore(url: url)

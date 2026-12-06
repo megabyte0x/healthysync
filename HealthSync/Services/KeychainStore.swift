@@ -5,6 +5,8 @@ protocol TokenProviding {
     func readUploadToken(id: UUID) throws -> String?
     func saveUploadToken(_ token: String, id: UUID) throws
     func deleteUploadToken(id: UUID) throws
+    func readUploadAuthorizationKey() throws -> String?
+    func saveUploadAuthorizationKey(_ key: String) throws
     func readHostedIngestToken() throws -> String?
     func readHostedAgentToken() throws -> String?
     func saveHostedAgentToken(_ token: String) throws
@@ -39,6 +41,14 @@ struct KeychainStore: TokenProviding {
 
     func deleteUploadToken(id: UUID) throws {
         try deleteToken(account: "uploadToken.\(id.uuidString)")
+    }
+
+    func readUploadAuthorizationKey() throws -> String? {
+        try readToken(account: "uploadAuthorizationKey")
+    }
+
+    func saveUploadAuthorizationKey(_ key: String) throws {
+        try saveToken(key, account: "uploadAuthorizationKey")
     }
 
     func readHostedIngestToken() throws -> String? {

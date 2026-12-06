@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import BackgroundTasks
 import SwiftUI
 import UIKit
@@ -461,12 +462,21 @@ final class AppState: ObservableObject {
         let savedSettings = try await store.loadSettings()
         candidate.includeWorkoutRoutes = savedSettings.includeWorkoutRoutes
         candidate.workoutRouteUnsupportedDestinations = savedSettings.workoutRouteUnsupportedDestinations
+        guard let candidateMode = candidate.storageMode, let destination = candidate.uploadDestination,
+              let candidateToken = try uploadToken ?? readUploadToken(for: candidateMode) else {
+            throw APIClientError.missingToken
+        }
+        let key = try uploadAuthorizationKey()
+        let authorization = Self.uploadAuthorization(for: candidateMode, destination: destination, token: candidateToken, key: key)
+        let previousAuthorization: String? = try settings.storageMode.flatMap { mode in
+            guard let destination = settings.uploadDestination, let token = try readUploadToken(for: mode) else { return nil }
+            return Self.uploadAuthorization(for: mode, destination: destination, token: token, key: key)
+        }
         let replacingAuthorization = uploadToken != nil || settings.storageMode != candidate.storageMode
             || settings.uploadDestination != candidate.uploadDestination
         let stoppedSync = replacingAuthorization && canStopSync
         if stoppedSync { await stopSync() }
 
-        // Pending batches stay tagged to their original destination when storage changes.
         let newID = uploadToken.map { _ in UUID() }
         var oldID: UUID?
         if let uploadToken, let newID {
@@ -482,7 +492,9 @@ final class AppState: ObservableObject {
         candidate.selectedTypes = approvedTypes
         let discarded: (batches: Int, workoutRouteParts: Int)
         do {
-            discarded = try await store.saveDestinationWithDiscardCounts(candidate, replacingAuthorization: replacingAuthorization)
+            discarded = try await store.saveDestinationWithDiscardCounts(
+                candidate, authorization: authorization, previousAuthorization: previousAuthorization
+            )
         } catch {
             if let newID { try? keychain.deleteUploadToken(id: newID) }
             throw error
@@ -491,6 +503,7 @@ final class AppState: ObservableObject {
         candidate.selectedTypes = settings.selectedTypes // Keep unsaved UI edits as drafts.
         candidate.includeWorkoutRoutes = draftIncludeWorkoutRoutes
         settings = candidate
+        resumableBackfillRequest = try await store.resumableBackfillRequest()
         hasStoredToken = try hasTokenForCurrentStorageMode()
 
         if discarded.batches > 0 || discarded.workoutRouteParts > 0 {
@@ -850,8 +863,7 @@ final class AppState: ObservableObject {
         await runBusy { [self] in
             guard let store else { throw APIClientError.invalidResponse }
             let cleared = try await store.clearPendingBatches()
-            let routeBatches = try await store.clearWorkoutRouteBatches(destination: nil)
-            let message = "Cleared pending queue: discarded \(PendingQueueLabel.records(cleared.records)) in \(PendingQueueLabel.batches(cleared.batches)) and \(routeBatches) workout route parts."
+            let message = "Cleared pending queue: discarded \(PendingQueueLabel.records(cleared.records)) in \(PendingQueueLabel.batches(cleared.batches)) and \(cleared.workoutRouteParts) workout route parts."
             try await store.appendLog(SyncLogEntry(level: .info, message: message))
             actionFeedback = HealthActionFeedback(kind: .info, message: message)
         }
@@ -1109,6 +1121,21 @@ final class AppState: ObservableObject {
         if let id { return try keychain.readUploadToken(id: id) }
         // The old custom credential had no trustworthy binding to its separately saved URL.
         return mode == .hostedHealthSync ? try keychain.readHostedIngestToken() : nil
+    }
+
+    private func uploadAuthorizationKey() throws -> SymmetricKey {
+        if let stored = try keychain.readUploadAuthorizationKey(), let data = Data(base64Encoded: stored), data.count == 32 {
+            return SymmetricKey(data: data)
+        }
+        let key = SymmetricKey(size: .bits256)
+        try keychain.saveUploadAuthorizationKey(key.withUnsafeBytes { Data($0).base64EncodedString() })
+        return key
+    }
+
+    private static func uploadAuthorization(for mode: StorageMode, destination: String, token: String, key: SymmetricKey) -> String {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let identity = Data("\(mode.rawValue):\(destination.utf8.count):\(destination):\(token)".utf8)
+        return Data(HMAC<SHA256>.authenticationCode(for: identity, using: key)).base64EncodedString()
     }
 
     private func hasTokenForCurrentStorageMode() throws -> Bool {

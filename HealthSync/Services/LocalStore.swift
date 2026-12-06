@@ -102,32 +102,30 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         try upsertSetting(key: "app_settings", value: value)
     }
 
-    /// Replaced authorization retires pending data only for its current destination.
-    func saveDestination(_ settings: AppSettings, replacingAuthorization: Bool) throws -> Int {
-        try saveDestinationWithDiscardCounts(settings, replacingAuthorization: replacingAuthorization).batches
-    }
-
     func saveDestinationWithDiscardCounts(
         _ settings: AppSettings,
-        replacingAuthorization: Bool
+        authorization: String,
+        previousAuthorization: String?
     ) throws -> (batches: Int, workoutRouteParts: Int) {
         let previousDestination = try loadSettings().uploadDestination
-        let destinationToDiscard = replacingAuthorization && previousDestination == settings.uploadDestination
-            ? settings.uploadDestination
-            : nil
         return try settingsTransaction {
-            let discardedBatches: Int
-            let discardedRouteParts: Int
-            if let destinationToDiscard {
-                discardedBatches = try clearPendingBatches(destination: destinationToDiscard).batches
-                discardedRouteParts = try clearWorkoutRouteBatchesSync(destination: destinationToDiscard)
-                try deleteWorkoutRouteAnchors(destination: destinationToDiscard)
-            } else {
-                discardedBatches = 0
-                discardedRouteParts = 0
+            if let previousDestination, let previousAuthorization,
+               try selectSetting("upload_authorization:\(previousDestination)") == nil {
+                try upsertSetting(key: "upload_authorization:\(previousDestination)", value: previousAuthorization)
+            }
+            var discarded = (batches: 0, workoutRouteParts: 0)
+            if let destination = settings.uploadDestination {
+                let key = "upload_authorization:\(destination)"
+                if try selectSetting(key) != authorization {
+                    discarded.batches = try clearPendingBatches(destination: destination).batches
+                    discarded.workoutRouteParts = try clearWorkoutRouteBatchesSync(destination: destination)
+                    try deleteWorkoutRouteAnchors(destination: destination)
+                    try deleteHistoryImportState(destination: destination)
+                }
+                try upsertSetting(key: key, value: authorization)
             }
             try saveSettings(settings)
-            return (discardedBatches, discardedRouteParts)
+            return discarded
         }
     }
 
@@ -348,7 +346,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
                 try enqueueWorkoutRouteUploadsInCurrentTransaction(routePayloads, destination: destination, appVersion: routeAppVersion)
             }
             for checkpoint in checkpoints {
-                try saveHistoryImportCheckpoint(checkpoint, scopeKey: scopeKey)
+                try saveHistoryImportCheckpoint(checkpoint, scopeKey: scopeKey, destination: destination)
             }
             try Self.execute("COMMIT", db: db)
         } catch {
@@ -372,10 +370,19 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         }
     }
 
-    private func saveHistoryImportCheckpoint(_ checkpoint: HistoryImportCheckpoint, scopeKey: String) throws {
+    private func deleteHistoryImportState(destination: String) throws {
+        for table in ["history_import_requests", "history_import_progress"] {
+            let statement = try prepare("DELETE FROM \(table) WHERE destination = ?")
+            defer { sqlite3_finalize(statement) }
+            try bindText(destination, to: statement, at: 1)
+            try stepDone(statement)
+        }
+    }
+
+    private func saveHistoryImportCheckpoint(_ checkpoint: HistoryImportCheckpoint, scopeKey: String, destination: String) throws {
         let statement = try prepare("""
-        INSERT INTO history_import_progress (scope_key, unit_key, anchor, is_complete, updated_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO history_import_progress (scope_key, unit_key, anchor, is_complete, updated_at, destination)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(scope_key, unit_key) DO UPDATE SET
             anchor = excluded.anchor,
             is_complete = excluded.is_complete,
@@ -391,6 +398,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         }
         sqlite3_bind_int(statement, 4, checkpoint.isComplete ? 1 : 0)
         sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
+        try bindText(destination, to: statement, at: 6)
         try stepDone(statement)
     }
 
@@ -795,12 +803,21 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         )
     }
 
-    /// Discards every batch that has not been uploaded. Uploaded history and anchors are kept.
+    /// Discards pending uploads and resets history cursors that may depend on them.
     @discardableResult
-    func clearPendingBatches() throws -> (batches: Int, records: Int) {
-        let cleared = try pendingQueueCounts()
-        try Self.execute("DELETE FROM batches WHERE uploaded_at IS NULL", db: db)
-        return cleared
+    func clearPendingBatches() throws -> (batches: Int, records: Int, workoutRouteParts: Int) {
+        try settingsTransaction {
+            let cleared = try pendingQueueCounts()
+            try Self.execute("""
+            DELETE FROM history_import_progress WHERE destination IN (
+                SELECT destination FROM batches WHERE uploaded_at IS NULL
+                UNION SELECT destination FROM workout_route_batches
+            )
+            """, db: db)
+            try Self.execute("DELETE FROM batches WHERE uploaded_at IS NULL", db: db)
+            let routes = try clearWorkoutRouteBatchesSync(destination: nil)
+            return (cleared.batches, cleared.records, routes)
+        }
     }
 
     private func clearPendingBatches(destination: String) throws -> (batches: Int, records: Int) {
@@ -865,6 +882,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         try execute("""
         CREATE TABLE IF NOT EXISTS history_import_progress (
             scope_key TEXT NOT NULL,
+            destination TEXT NOT NULL,
             unit_key TEXT NOT NULL,
             anchor TEXT,
             is_complete INTEGER NOT NULL,
