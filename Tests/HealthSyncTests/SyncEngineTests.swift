@@ -471,13 +471,27 @@ final class BackfillSyncTests: XCTestCase {
         let start = calendar.date(from: DateComponents(year: 2026, month: 1, day: 1))!
         let end = calendar.date(from: DateComponents(year: 2026, month: 3, day: 17))!
 
-        let chunks = BackfillSync.chunks(start: start, end: end)
+        let chunks = BackfillSync.chunks(start: start, end: end, calendar: calendar)
 
         XCTAssertEqual(chunks.count, 3)
         XCTAssertEqual(chunks[0].start, start)
         XCTAssertEqual(chunks[0].end, calendar.date(from: DateComponents(year: 2026, month: 1, day: 31))!)
         XCTAssertEqual(chunks[1].end, calendar.date(from: DateComponents(year: 2026, month: 3, day: 2))!)
         XCTAssertEqual(chunks[2].end, end)
+    }
+
+    func testBackfillChunkBoundariesStayAtLocalMidnightAcrossDaylightSaving() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let start = calendar.date(from: DateComponents(year: 2026, month: 2, day: 20, hour: 15))!
+        let end = calendar.date(from: DateComponents(year: 2026, month: 4, day: 12, hour: 9))!
+        let chunks = BackfillSync.chunks(start: start, end: end, calendar: calendar)
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertEqual(chunks.first?.start, start)
+        let boundary = calendar.date(from: DateComponents(year: 2026, month: 3, day: 22))!
+        XCTAssertEqual(chunks.first?.end, boundary)
+        XCTAssertEqual(chunks.last?.start, boundary)
+        XCTAssertEqual(chunks.last?.end, end)
     }
 }
 
@@ -1377,7 +1391,8 @@ final class StorageOptInAppStateTests: XCTestCase {
             mode: .rawSamples,
             selectedTypes: settings.selectedTypes,
             destination: destination,
-            includeWorkoutRoutes: false
+            includeWorkoutRoutes: false,
+            timeZoneIdentifier: "America/Los_Angeles"
         )
         try await store.saveResumableBackfillRequest(request)
 
@@ -1385,6 +1400,7 @@ final class StorageOptInAppStateTests: XCTestCase {
         await appState.bootstrap()
 
         XCTAssertEqual(appState.resumableBackfillRequest, request)
+        XCTAssertEqual(appState.resumableBackfillRequest?.timeZoneIdentifier, "America/Los_Angeles")
         XCTAssertTrue(appState.canResumeBackfill)
         XCTAssertNil(appState.backfillResumeUnavailableReason)
     }

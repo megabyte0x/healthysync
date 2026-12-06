@@ -164,10 +164,12 @@ final class HealthKitManager: HealthKitSyncReading {
     typealias BackfillPageReader = (HKSampleType, NSPredicate?, HKQueryAnchor?, Int) async throws -> BackfillPage
     typealias SampleReader = (HKSampleType, NSPredicate?) async throws -> [HKSample]
     typealias WorkoutStatisticsReader = (HKWorkout, HKQuantityType, HKStatisticsOptions) -> HKQuantity?
+    typealias BackfillAggregateReader = (HealthDataType, Date, Date, BackfillQuantityAggregationStrategy, Calendar) async throws -> [HealthQuantitySampleDTO]
 
     private let healthStore: HKHealthStore
     private let sampleReader: SampleReader?
     private let backfillPageReader: BackfillPageReader?
+    private let backfillAggregateReader: BackfillAggregateReader?
     private let workoutStatisticsReader: WorkoutStatisticsReader?
     private var observerQueries: [HKObserverQuery] = []
     private var observerSampleTypes: [HKSampleType] = []
@@ -255,11 +257,13 @@ final class HealthKitManager: HealthKitSyncReading {
     init(
         healthStore: HKHealthStore = HKHealthStore(), sampleReader: SampleReader? = nil,
         workoutStatisticsReader: WorkoutStatisticsReader? = nil,
-        backfillPageReader: BackfillPageReader? = nil
+        backfillPageReader: BackfillPageReader? = nil,
+        backfillAggregateReader: BackfillAggregateReader? = nil
     ) {
         self.healthStore = healthStore
         self.sampleReader = sampleReader
         self.backfillPageReader = backfillPageReader
+        self.backfillAggregateReader = backfillAggregateReader
         self.workoutStatisticsReader = workoutStatisticsReader
     }
 
@@ -427,6 +431,7 @@ final class HealthKitManager: HealthKitSyncReading {
 
     func forEachBackfillPage(
         types: Set<HealthDataType>, start: Date, end: Date, mode: BackfillDataMode, includeWorkoutRoutes: Bool = false,
+        calendar: Calendar = .current,
         startingAnchors: [HealthDataType: String], completedTypes: Set<HealthDataType> = [],
         consume: (HealthKitHistoryPage) async throws -> Void
     ) async throws {
@@ -444,10 +449,18 @@ final class HealthKitManager: HealthKitSyncReading {
                 continue
             }
 
-            if mode == .dailySummary, type.kind == .quantity,
-               let strategy = backfillAggregationStrategy(for: type, mode: mode) {
+            if let strategy = backfillAggregationStrategy(for: type, mode: mode) {
                 var result = HealthKitFetchResult.empty
-                result.quantitySamples = try await aggregatedQuantitySamples(for: type, start: start, end: end, strategy: strategy)
+                do {
+                    result.quantitySamples = try await aggregatedQuantitySamples(
+                        for: type, start: start, end: end, strategy: strategy, calendar: calendar
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    guard HealthKitReadErrorPolicy.shouldSkipType(error) else { throw error }
+                }
                 try await consume(HealthKitHistoryPage(
                     fetchResult: result,
                     deletions: [],
@@ -770,8 +783,12 @@ final class HealthKitManager: HealthKitSyncReading {
         for type: HealthDataType,
         start: Date,
         end: Date,
-        strategy: BackfillQuantityAggregationStrategy
+        strategy: BackfillQuantityAggregationStrategy,
+        calendar: Calendar = .current
     ) async throws -> [HealthQuantitySampleDTO] {
+        if let backfillAggregateReader {
+            return try await backfillAggregateReader(type, start, end, strategy, calendar)
+        }
         guard
             let quantityType = HealthKitTypeRegistry.sampleType(for: type) as? HKQuantityType,
             let unit = HealthKitTypeRegistry.preferredQuantityUnit(for: type)
@@ -779,7 +796,6 @@ final class HealthKitManager: HealthKitSyncReading {
             throw HealthKitManagerError.unsupportedType(type)
         }
 
-        let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: start)
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [.strictStartDate, .strictEndDate])
         let collection = try await statisticsCollection(
@@ -788,11 +804,12 @@ final class HealthKitManager: HealthKitSyncReading {
             predicate: predicate,
             options: strategy.statisticsOptions,
             anchorDate: dayStart,
-            intervalComponents: DateComponents(day: 1)
+            intervalComponents: DateComponents(calendar: calendar, timeZone: calendar.timeZone, day: 1)
         )
 
         var samples: [HealthQuantitySampleDTO] = []
         collection.enumerateStatistics(from: start, to: end) { statistics, _ in
+            guard statistics.startDate < end, statistics.endDate > start else { return }
             guard let value = strategy.value(from: statistics, unit: unit.hkUnit) else { return }
             let aggregateStart = max(statistics.startDate, start)
             let aggregateEnd = min(statistics.endDate, end)

@@ -131,16 +131,18 @@ enum BackfillResumeError: LocalizedError {
 }
 
 enum BackfillSync {
-    private static let chunkLength: TimeInterval = 30 * 24 * 60 * 60
     private static let maxRecordsPerUpload = 100
 
-    static func chunks(start: Date, end: Date) -> [SyncDateRange] {
+    static func chunks(start: Date, end: Date, calendar: Calendar = .current) -> [SyncDateRange] {
         guard end > start else { return [] }
 
         var ranges: [SyncDateRange] = []
         var cursor = start
         while cursor < end {
-            let next = min(cursor.addingTimeInterval(chunkLength), end)
+            // Each interior boundary is a local midnight so a daily ID belongs to only one chunk.
+            let day = calendar.startOfDay(for: cursor)
+            guard let boundary = calendar.date(byAdding: .day, value: 30, to: day), boundary > cursor else { return [] }
+            let next = min(boundary, end)
             ranges.append(SyncDateRange(start: cursor, end: next))
             cursor = next
         }
@@ -644,7 +646,6 @@ final class AppState: ObservableObject {
             backfillProgress = 0
             backfillError = nil
             let types = resuming?.selectedTypes ?? approvedTypes
-            let chunks = BackfillSync.chunks(start: start, end: end)
             guard let store, let syncEngine else { throw APIClientError.invalidResponse }
             let configuration = try await uploadConfiguration()
             try await ensureHealthPermissionsRequested()
@@ -670,6 +671,9 @@ final class AppState: ObservableObject {
             }
             try await store.saveResumableBackfillRequest(request)
             resumableBackfillRequest = request
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: request.timeZoneIdentifier) ?? .current
+            let chunks = BackfillSync.chunks(start: start, end: end, calendar: calendar)
             let scope = request.scopeKey
             var checkpoints = try await store.historyImportCheckpoints(scopeKey: scope)
             let hadExistingCheckpoints = !checkpoints.isEmpty
@@ -696,6 +700,7 @@ final class AppState: ObservableObject {
                     try await healthKit.forEachBackfillPage(
                         types: types, start: chunk.start, end: chunk.end, mode: mode,
                         includeWorkoutRoutes: includeRoutes,
+                        calendar: calendar,
                         startingAnchors: startingAnchors,
                         completedTypes: completedTypes
                     ) { page in
@@ -703,7 +708,7 @@ final class AppState: ObservableObject {
                         let payload = try self.normalizer.payload(
                             deviceID: configuration.deviceID,
                             dateRange: SyncDateRange(start: chunk.start, end: chunk.end),
-                            timezone: TimeZone.current.identifier,
+                            timezone: request.timeZoneIdentifier,
                             quantitySamples: page.fetchResult.quantitySamples,
                             sleepSamples: page.fetchResult.sleepSamples,
                             categorySamples: page.fetchResult.categorySamples,

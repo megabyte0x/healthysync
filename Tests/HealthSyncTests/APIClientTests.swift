@@ -1241,6 +1241,52 @@ final class UploadTransportRecoveryTests: XCTestCase {
 
 final class RawHistoryBackfillTests: XCTestCase {
     @MainActor
+    func testResumableOriginalSamplesStillSummarizeSteps() async throws {
+        guard HKHealthStore.isHealthDataAvailable() else { throw XCTSkip("HealthKit unavailable") }
+        let at = Date(timeIntervalSince1970: 1_700_000_000)
+        let hrv = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN)!
+        var anchoredReads: [HKSampleType] = []
+        var aggregateReads: [HealthDataType] = []
+        var completed: Set<HealthDataType> = []
+        let manager = HealthKitManager(backfillPageReader: { type, _, _, _ in
+            anchoredReads.append(type)
+            return .init(samples: [], deletedCount: 0, anchor: HKQueryAnchor(fromValue: 1))
+        }, backfillAggregateReader: { type, _, _, strategy, _ in
+            XCTAssertEqual(strategy, .dailySum)
+            aggregateReads.append(type)
+            return []
+        })
+
+        try await manager.forEachBackfillPage(types: [.stepCount, .hrvSDNN], start: at,
+                                             end: at.addingTimeInterval(60), mode: .rawSamples, startingAnchors: [:]) { page in
+            completed.formUnion(page.completedTypes)
+        }
+        XCTAssertEqual(anchoredReads, [hrv])
+        XCTAssertEqual(aggregateReads, [.stepCount])
+        XCTAssertEqual(completed, [.hrvSDNN, .stepCount])
+    }
+
+    @MainActor
+    func testResumableDailySummariesContinueAfterUndeterminedAuthorization() async throws {
+        guard HKHealthStore.isHealthDataAvailable() else { throw XCTSkip("HealthKit unavailable") }
+        let at = Date(timeIntervalSince1970: 1_700_000_000)
+        var completed: Set<HealthDataType> = []
+        var attempts: [HealthDataType] = []
+        let manager = HealthKitManager(backfillAggregateReader: { type, _, _, _, _ in
+            attempts.append(type)
+            if type == .heartRate { throw HealthKitManagerError.authorizationNotDetermined }
+            return []
+        })
+
+        try await manager.forEachBackfillPage(types: [.heartRate, .stepCount], start: at,
+                                             end: at.addingTimeInterval(60), mode: .dailySummary, startingAnchors: [:]) { page in
+            completed.formUnion(page.completedTypes)
+        }
+        XCTAssertEqual(attempts, [.heartRate, .stepCount])
+        XCTAssertEqual(completed, [.heartRate, .stepCount])
+    }
+
+    @MainActor
     func testBackfillProgressCountsOnlyTypesThatFinish() async throws {
         let at = Date(timeIntervalSince1970: 1_700_000_000)
         var reads = 0
