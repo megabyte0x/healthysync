@@ -1511,8 +1511,27 @@ final class UploadDestinationContractTests: XCTestCase {
 private final class NetworkRecordingURLProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var recorded: [String] = []
+    private static var delayedRejection: NetworkRecordingURLProtocol?
     static var requests: [String] { lock.withLock { recorded } }
-    static func reset() { lock.withLock { recorded = [] } }
+    static var hasDelayedRejection: Bool { lock.withLock { delayedRejection != nil } }
+    static func reset() {
+        lock.withLock {
+            recorded = []
+            delayedRejection = nil
+        }
+    }
+
+    static func rejectDelayedUpload() {
+        let pending = lock.withLock {
+            let pending = delayedRejection
+            delayedRejection = nil
+            return pending
+        }
+        guard let pending, let url = pending.request.url else { return }
+        let response = HTTPURLResponse(url: url, statusCode: 422, httpVersion: nil, headerFields: nil)!
+        pending.client?.urlProtocol(pending, didReceive: response, cacheStoragePolicy: .notAllowed)
+        pending.client?.urlProtocolDidFinishLoading(pending)
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -1527,6 +1546,9 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
             statusCode = 200
         }
         switch (url.host, url.path) {
+        case ("delayed-reject.example", _):
+            Self.lock.withLock { Self.delayedRejection = self }
+            return
         case ("stall.example", _): return // The active sync stays in flight until Save stops it.
         case ("reject.example", _): body = #"{"ok":false,"received":0,"duplicates":0}"#
         case ("mine.example", _), ("alternate.example", _): body = #"{"ok":true,"received":0,"duplicates":0}"#
@@ -1788,6 +1810,48 @@ final class StorageOptInAppStateTests: XCTestCase {
         let ranAutomatically = await appState.syncIncremental()
         XCTAssertEqual(ranAutomatically, .completed(hasData: false))
         XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+    }
+
+    func testFailedInitialImportKeepsItsOutcomeWhenObserverStartsFollowUp() async throws {
+        let url = databaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let destination = "https://delayed-reject.example"
+        var settings = syncReadySettings(mode: .customBackend, backendURL: destination)
+        settings.selectedTypes = [.heartRate]
+        settings.syncFrequency = .dailyBestEffort
+        try await store.saveSettings(settings)
+        try await store.enqueueBatch(pendingBatch(for: destination))
+        let keychain = MemoryKeychain()
+        keychain.tokens[customTokenID] = "test-token"
+        let appState = makeAppState(databaseURL: url, keychain: keychain)
+        await appState.bootstrap()
+        let initial = Task { await appState.startInitialImport() }
+        defer {
+            initial.cancel()
+            NetworkRecordingURLProtocol.rejectDelayedUpload()
+        }
+        for _ in 0..<200 where !NetworkRecordingURLProtocol.hasDelayedRejection {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(NetworkRecordingURLProtocol.hasDelayedRejection)
+        let callback = Task {
+            await appState.handleHealthKitObserverCallback(at: Date(), appState: .background, failed: false)
+        }
+        for _ in 0..<200 where !appState.hasPendingIncrementalSync {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(appState.hasPendingIncrementalSync)
+
+        NetworkRecordingURLProtocol.rejectDelayedUpload()
+        await initial.value
+        await callback.value
+
+        let diagnostics = try await store.recentSyncDiagnostics()
+        let manual = try XCTUnwrap(diagnostics.first { $0.source == .manual })
+        XCTAssertEqual(manual.outcome, .failed)
+        XCTAssertEqual(manual.failureCategory, .backend)
+        let observer = try XCTUnwrap(diagnostics.first { $0.source == .healthKitObserver && $0.kind == .sync })
+        XCTAssertTrue(observer.detail?.contains("coalesced") == true)
     }
 
     func testInjectedObserverCallbackUploadsSyntheticDataOverLoopback() async throws {
