@@ -558,6 +558,7 @@ private actor MaintenanceHealthReader: HealthKitSyncReading {
         let startingAnchor = anchors.values.first
         var emittedCount = 0
         for page in historyPages {
+            guard !types.isDisjoint(with: page.completedTypes.union(page.anchors.keys)) else { continue }
             if !shouldEmit {
                 if let startingAnchor, page.anchors.values.contains(startingAnchor) { shouldEmit = true }
                 continue
@@ -821,6 +822,26 @@ final class IncrementalMaintenanceTests: XCTestCase {
         XCTAssertEqual(ids.count, 2)
         XCTAssertEqual(Set(ids).count, 2)
         XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testFirstSyncCompletesWhenSelectedTypeIsUnavailable() async throws {
+        let store = try SQLiteLocalStore(url: databaseURL())
+        let reader = MaintenanceHealthReader()
+        await reader.setHistoryPages([
+            HealthKitHistoryPage(fetchResult: .empty, deletions: [], anchors: [:], completedTypes: [.cyclingSpeed]),
+            HealthKitHistoryPage(fetchResult: samples(1), deletions: [], anchors: [.heartRate: "heart-rate"], completedTypes: [.heartRate])
+        ])
+        let uploader = MaintenanceUploader()
+        try await IncrementalSyncRunner(store: store, reader: reader, uploader: uploader)
+            .run(types: [.cyclingSpeed, .heartRate], configuration: configuration, now: now, calendar: calendar, isInitialImport: true)
+        let skipped = try await store.loadAnchor(for: .cyclingSpeed)
+        let saved = try await store.loadAnchor(for: .heartRate)
+        let records = await uploader.payloads.flatMap(\.metrics)
+        let reconciliation = await reader.receivedAnchors
+        XCTAssertEqual(reconciliation, [[.heartRate: "heart-rate"]])
+        XCTAssertNil(skipped)
+        XCTAssertEqual(saved, "heart-rate")
+        XCTAssertEqual(records.count, 1)
     }
 
     func testInitialImportStartsFromCompletedGlobalAnchorInsteadOfRereadingHistory() async throws {

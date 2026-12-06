@@ -325,17 +325,19 @@ actor IncrementalSyncRunner {
         let routeAnchor = routesEnabled
             ? try await store.loadWorkoutRouteAnchor(destination: configuration.destination, appVersion: configuration.workoutRouteCapabilityVersion)
             : nil
+        var reconciliationTypes = types
+        var historyAnchors: [HealthDataType: String] = [:]
         if isInitialImport {
-            let historyAnchors = try await stageInitialHistory(
+            historyAnchors = try await stageInitialHistory(
                 types: types, configuration: configuration, now: now, calendar: calendar, onProgress: onProgress
             )
-            anchors.merge(historyAnchors) { _, staged in staged }
-            guard types.allSatisfy({ anchors[$0] != nil }) else { throw HealthKitManagerError.missingAnchor }
+            reconciliationTypes = Set(historyAnchors.keys)
+            anchors = historyAnchors
         }
         let result: HealthKitIncrementalResult
         do {
             result = try await reader.fetchIncremental(
-                types: types,
+                types: reconciliationTypes,
                 anchors: anchors,
                 routeAnchor: routeAnchor,
                 includeWorkoutRoutes: routesEnabled
@@ -370,8 +372,10 @@ actor IncrementalSyncRunner {
         if batches.isEmpty && (!routesEnabled || (result.fetchResult.workoutRoutes.isEmpty && result.deletedRouteIDs.isEmpty)) {
             try await store.appendLog(SyncLogEntry(level: .info, message: HealthSyncUserMessages.noNewSamplesFound))
         }
-        for (type, anchor) in result.anchors {
-            try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
+        if !isInitialImport {
+            for (type, anchor) in result.anchors {
+                try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
+            }
         }
         let uploads = isInitialImport
             ? try await store.pendingBatches().filter { $0.destination == configuration.destination }
@@ -386,7 +390,7 @@ actor IncrementalSyncRunner {
             try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
         }
 
-        let recentTypes = types.intersection([.stepCount, .sleepAnalysis, .workouts])
+        let recentTypes = reconciliationTypes.intersection([.stepCount, .sleepAnalysis, .workouts])
         if !recentTypes.isEmpty,
            try await store.claimDailyMaintenance("recent_samples", now: now, calendar: calendar) {
             let start = calendar.date(byAdding: .day, value: -3, to: calendar.startOfDay(for: now))!
@@ -403,7 +407,11 @@ actor IncrementalSyncRunner {
                 range: SyncDateRange(start: start, end: now), timezone: calendar.timeZone.identifier)
             try await uploadNewBatches(recentBatches, configuration: configuration, now: now)
         }
-        if !isInitialImport {
+        if isInitialImport {
+            for (type, anchor) in historyAnchors.merging(result.anchors, uniquingKeysWith: { _, latest in latest }) {
+                try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
+            }
+        } else {
             try await retryPending(configuration: configuration, now: now)
         }
         await onProgress?(1)
@@ -430,9 +438,7 @@ actor IncrementalSyncRunner {
         for type in orderedTypes {
             try Task.checkCancellation()
             if let checkpoint = checkpoints[type.rawValue], checkpoint.isComplete {
-                guard let anchor = checkpoint.anchor else { throw HealthKitManagerError.missingAnchor }
-                try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
-                completedAnchors[type] = anchor
+                completedAnchors[type] = checkpoint.anchor
                 continue
             }
 
@@ -485,21 +491,18 @@ actor IncrementalSyncRunner {
                 guard uploaded.failedCount == 0 else {
                     throw BackfillSyncError.uploadFailed(uploaded.lastFailure ?? "A staged history page could not be uploaded.")
                 }
-                if page.completedTypes.contains(type), let anchor = checkpoints[type.rawValue]?.anchor {
-                    try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
+                if page.completedTypes.contains(type) {
                     completedCount += 1
                 }
                 let fraction = page.completedTypes.contains(type) ? 1 : min(0.9, Double(pageCount) * 0.1)
                 await onProgress?(0.75 * min(1, (Double(completedCount) + (page.completedTypes.contains(type) ? 0 : fraction)) / total))
             }
-            guard let checkpoint = checkpoints[type.rawValue], checkpoint.isComplete, let anchor = checkpoint.anchor else {
+            guard let checkpoint = checkpoints[type.rawValue], checkpoint.isComplete else {
                 throw HealthKitManagerError.missingAnchor
             }
-            try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
-            completedAnchors[type] = anchor
+            completedAnchors[type] = checkpoint.anchor
         }
         await onProgress?(0.75)
-        guard completedAnchors.count == types.count else { throw HealthKitManagerError.missingAnchor }
         return completedAnchors
     }
 
