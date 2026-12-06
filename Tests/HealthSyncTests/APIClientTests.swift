@@ -1240,6 +1240,32 @@ final class UploadTransportRecoveryTests: XCTestCase {
 
 
 final class RawHistoryBackfillTests: XCTestCase {
+    func testAChunkBoundaryDoesNotDropASummaryWorkoutOrStepSample() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = calendar.date(from: DateComponents(year: 2026, month: 2, day: 1, hour: 12))!
+        let end = calendar.date(byAdding: .day, value: 30, to: start)!
+        let chunks = BackfillSync.chunks(start: start, end: end, calendar: calendar)
+        XCTAssertEqual(chunks.count, 2)
+        let boundary = try XCTUnwrap(chunks.first?.end)
+        let crossingStart = boundary.addingTimeInterval(-30)
+        let crossingEnd = boundary.addingTimeInterval(30)
+        let workout = HKWorkout(activityType: .walking, start: crossingStart, end: crossingEnd)
+        let stepType = try XCTUnwrap(HKQuantityType.quantityType(forIdentifier: .stepCount))
+        let steps = HKQuantitySample(type: stepType, quantity: HKQuantity(unit: .count(), doubleValue: 100),
+                                     start: crossingStart, end: crossingEnd)
+        let requestedRange = SyncDateRange(start: start, end: end)
+        let workoutPredicates = chunks.map {
+            HealthKitManager.backfillSamplePredicate(type: .workouts, mode: .dailySummary, chunk: $0, requestedRange: requestedRange)
+        }
+        let stepPredicates = chunks.map { HealthKitManager.backfillAggregatePredicate(chunk: $0, requestedRange: requestedRange) }
+        XCTAssertEqual(workoutPredicates.map { $0.evaluate(with: workout) }, [true, false])
+        XCTAssertEqual(stepPredicates.map { $0.evaluate(with: steps) }, [true, true])
+        let outsideSteps = HKQuantitySample(type: stepType, quantity: HKQuantity(unit: .count(), doubleValue: 100),
+                                            start: end.addingTimeInterval(-30), end: end.addingTimeInterval(30))
+        XCTAssertFalse(try XCTUnwrap(stepPredicates.last).evaluate(with: outsideSteps))
+    }
+
     @MainActor
     func testResumableOriginalSamplesStillSummarizeSteps() async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw XCTSkip("HealthKit unavailable") }

@@ -431,12 +431,14 @@ final class HealthKitManager: HealthKitSyncReading {
 
     func forEachBackfillPage(
         types: Set<HealthDataType>, start: Date, end: Date, mode: BackfillDataMode, includeWorkoutRoutes: Bool = false,
-        calendar: Calendar = .current,
+        calendar: Calendar = .current, requestedRange: SyncDateRange? = nil,
         startingAnchors: [HealthDataType: String], completedTypes: Set<HealthDataType> = [],
         consume: (HealthKitHistoryPage) async throws -> Void
     ) async throws {
         guard isHealthDataAvailable else { throw HealthKitManagerError.healthDataUnavailable }
         let limit = 100
+        let chunk = SyncDateRange(start: start, end: end)
+        let requestedRange = requestedRange ?? chunk
         for type in types.sorted(by: { $0.rawValue < $1.rawValue }) where !completedTypes.contains(type) {
             try Task.checkCancellation()
             guard let sampleType = HealthKitTypeRegistry.sampleType(for: type) else {
@@ -453,7 +455,7 @@ final class HealthKitManager: HealthKitSyncReading {
                 var result = HealthKitFetchResult.empty
                 do {
                     result.quantitySamples = try await aggregatedQuantitySamples(
-                        for: type, start: start, end: end, strategy: strategy, calendar: calendar
+                        for: type, start: start, end: end, strategy: strategy, calendar: calendar, requestedRange: requestedRange
                     )
                 } catch is CancellationError {
                     throw CancellationError()
@@ -470,10 +472,7 @@ final class HealthKitManager: HealthKitSyncReading {
                 continue
             }
 
-            let options: HKQueryOptions = mode == .rawSamples ? [.strictStartDate] : [.strictStartDate, .strictEndDate]
-            let predicate = type == .sleepAnalysis
-                ? Self.sleepPredicate(start: start, end: end)
-                : HKQuery.predicateForSamples(withStart: start, end: end, options: options)
+            let predicate = Self.backfillSamplePredicate(type: type, mode: mode, chunk: chunk, requestedRange: requestedRange)
             var anchor = try startingAnchors[type].flatMap(decodeAnchor)
             while true {
                 try Task.checkCancellation()
@@ -784,7 +783,8 @@ final class HealthKitManager: HealthKitSyncReading {
         start: Date,
         end: Date,
         strategy: BackfillQuantityAggregationStrategy,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        requestedRange: SyncDateRange? = nil
     ) async throws -> [HealthQuantitySampleDTO] {
         if let backfillAggregateReader {
             return try await backfillAggregateReader(type, start, end, strategy, calendar)
@@ -797,7 +797,8 @@ final class HealthKitManager: HealthKitSyncReading {
         }
 
         let dayStart = calendar.startOfDay(for: start)
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [.strictStartDate, .strictEndDate])
+        let chunk = SyncDateRange(start: start, end: end)
+        let predicate = Self.backfillAggregatePredicate(chunk: chunk, requestedRange: requestedRange ?? chunk)
         let collection = try await statisticsCollection(
             for: type,
             quantityType: quantityType,
@@ -841,6 +842,26 @@ final class HealthKitManager: HealthKitSyncReading {
 
     static func sleepPredicate(start: Date, end: Date) -> NSPredicate {
         HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+    }
+
+    static func backfillSamplePredicate(
+        type: HealthDataType, mode: BackfillDataMode, chunk: SyncDateRange, requestedRange: SyncDateRange
+    ) -> NSPredicate {
+        if type == .sleepAnalysis, chunk.start == requestedRange.start {
+            return sleepPredicate(start: chunk.start, end: chunk.end)
+        }
+        let startsInChunk = HKQuery.predicateForSamples(withStart: chunk.start, end: chunk.end, options: [.strictStartDate])
+        guard type != .sleepAnalysis, mode != .rawSamples else { return startsInChunk }
+        let endsInRange = HKQuery.predicateForSamples(withStart: nil, end: requestedRange.end, options: [.strictEndDate])
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [startsInChunk, endsInRange])
+    }
+
+    static func backfillAggregatePredicate(chunk: SyncDateRange, requestedRange: SyncDateRange) -> NSPredicate {
+        let inRange = HKQuery.predicateForSamples(
+            withStart: requestedRange.start, end: requestedRange.end, options: [.strictStartDate, .strictEndDate]
+        )
+        let overlapsChunk = HKQuery.predicateForSamples(withStart: chunk.start, end: chunk.end, options: [])
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [inRange, overlapsChunk])
     }
 
     private func sleepSamples(start: Date, end: Date) async throws -> [HealthSleepSampleDTO] {

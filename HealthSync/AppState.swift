@@ -686,6 +686,7 @@ final class AppState: ObservableObject {
             resumableBackfillRequest = request
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = TimeZone(identifier: request.timeZoneIdentifier) ?? .current
+            let requestedRange = SyncDateRange(start: start, end: end)
             let chunks = BackfillSync.chunks(start: start, end: end, calendar: calendar)
             let scope = request.scopeKey
             var checkpoints = try await store.historyImportCheckpoints(scopeKey: scope)
@@ -714,6 +715,7 @@ final class AppState: ObservableObject {
                         types: types, start: chunk.start, end: chunk.end, mode: mode,
                         includeWorkoutRoutes: includeRoutes,
                         calendar: calendar,
+                        requestedRange: requestedRange,
                         startingAnchors: startingAnchors,
                         completedTypes: completedTypes
                     ) { page in
