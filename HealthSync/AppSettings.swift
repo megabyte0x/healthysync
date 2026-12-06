@@ -1,6 +1,6 @@
 import Foundation
 
-enum BackfillDataMode: String, CaseIterable, Identifiable {
+enum BackfillDataMode: String, CaseIterable, Identifiable, Equatable {
     case dailySummary
     case rawSamples
 

@@ -133,6 +133,35 @@ struct BackfillView: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
+                        if let request = appState.resumableBackfillRequest {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Interrupted Historical Sync")
+                                    .font(.subheadline.weight(.bold))
+                                Text("\(request.start.formatted(date: .abbreviated, time: .omitted)) – \(request.end.formatted(date: .abbreviated, time: .omitted)) · \(request.mode.label)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text("Resumes with the saved selection of \(request.selectedTypes.count) Health data types.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Button {
+                                    Task { await appState.resumeBackfill() }
+                                } label: {
+                                    Label("Resume Previous Sync", systemImage: "arrow.clockwise")
+                                }
+                                .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
+                                    isBusy: appState.isBusy,
+                                    gradient: !appState.canResumeBackfill || appState.isBusy ? HealthSyncTheme.disabledGradient : HealthSyncTheme.heartGradient
+                                ))
+                                .disabled(!appState.canResumeBackfill || appState.isBusy)
+                                if let reason = appState.backfillResumeUnavailableReason {
+                                    Text(reason)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
                         Button {
                             Task { await appState.backfill(start: startDate, end: endDate, mode: dataMode) }
                         } label: {
@@ -164,5 +193,17 @@ struct BackfillView: View {
         .background(HealthSyncTheme.backgroundGradient.ignoresSafeArea())
         .navigationTitle("Historical Sync")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: appState.resumableBackfillRequest) { _, request in
+            guard let request else { return }
+            startDate = request.start
+            endDate = request.end
+            dataMode = request.mode
+        }
+        .task {
+            guard let request = appState.resumableBackfillRequest else { return }
+            startDate = request.start
+            endDate = request.end
+            dataMode = request.mode
+        }
     }
 }

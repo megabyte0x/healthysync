@@ -27,6 +27,13 @@ struct HealthKitIncrementalResult: Equatable {
     var deletedRouteIDs: [String] = []
 }
 
+struct HealthKitHistoryPage {
+    let fetchResult: HealthKitFetchResult
+    let deletions: [HealthRecordDeletion]
+    let anchors: [HealthDataType: String]
+    let completedTypes: Set<HealthDataType>
+}
+
 enum BackfillQuantityAggregationStrategy: String {
     case dailySum = "daily_sum"
     case dailyAverage = "daily_average"
@@ -108,6 +115,10 @@ protocol HealthKitSyncReading {
     func fetchIncremental(
         types: Set<HealthDataType>, anchors: [HealthDataType: String], routeAnchor: String?, includeWorkoutRoutes: Bool
     ) async throws -> HealthKitIncrementalResult
+    func forEachIncrementalPage(
+        types: Set<HealthDataType>, anchors: [HealthDataType: String],
+        consume: (HealthKitHistoryPage) async throws -> Void
+    ) async throws
 }
 
 extension HealthKitSyncReading {
@@ -120,6 +131,20 @@ extension HealthKitSyncReading {
     ) async throws -> HealthKitIncrementalResult {
         try await fetchIncremental(types: types, anchors: anchors)
     }
+
+    func forEachIncrementalPage(
+        types: Set<HealthDataType>, anchors: [HealthDataType: String],
+        consume: (HealthKitHistoryPage) async throws -> Void
+    ) async throws {
+        guard types.allSatisfy({ anchors[$0] != nil }) else { throw HealthKitManagerError.missingAnchor }
+        let result = try await fetchIncremental(types: types, anchors: anchors)
+        try await consume(HealthKitHistoryPage(
+            fetchResult: result.fetchResult,
+            deletions: result.deletions,
+            anchors: result.anchors,
+            completedTypes: types
+        ))
+    }
 }
 
 final class HealthKitManager: HealthKitSyncReading {
@@ -127,8 +152,16 @@ final class HealthKitManager: HealthKitSyncReading {
         let samples: [HKSample]
         let deletedCount: Int
         let anchor: HKQueryAnchor?
+        let deletedObjects: [HKDeletedObject]
+
+        init(samples: [HKSample], deletedCount: Int, anchor: HKQueryAnchor?, deletedObjects: [HKDeletedObject] = []) {
+            self.samples = samples
+            self.deletedCount = deletedCount
+            self.anchor = anchor
+            self.deletedObjects = deletedObjects
+        }
     }
-    typealias BackfillPageReader = (HKSampleType, NSPredicate, HKQueryAnchor?, Int) async throws -> BackfillPage
+    typealias BackfillPageReader = (HKSampleType, NSPredicate?, HKQueryAnchor?, Int) async throws -> BackfillPage
     typealias SampleReader = (HKSampleType, NSPredicate?) async throws -> [HKSample]
     typealias WorkoutStatisticsReader = (HKWorkout, HKQuantityType, HKStatisticsOptions) -> HKQuantity?
 
@@ -392,12 +425,103 @@ final class HealthKitManager: HealthKitSyncReading {
         await onTypesCompleted?(types.count)
     }
 
-    private func backfillPage(type: HKSampleType, predicate: NSPredicate, anchor: HKQueryAnchor?, limit: Int) async throws -> BackfillPage {
+    func forEachBackfillPage(
+        types: Set<HealthDataType>, start: Date, end: Date, mode: BackfillDataMode, includeWorkoutRoutes: Bool = false,
+        startingAnchors: [HealthDataType: String], completedTypes: Set<HealthDataType> = [],
+        consume: (HealthKitHistoryPage) async throws -> Void
+    ) async throws {
+        guard isHealthDataAvailable else { throw HealthKitManagerError.healthDataUnavailable }
+        let limit = 100
+        for type in types.sorted(by: { $0.rawValue < $1.rawValue }) where !completedTypes.contains(type) {
+            try Task.checkCancellation()
+            guard let sampleType = HealthKitTypeRegistry.sampleType(for: type) else {
+                try await consume(HealthKitHistoryPage(
+                    fetchResult: .empty,
+                    deletions: [],
+                    anchors: startingAnchors[type].map { [type: $0] } ?? [:],
+                    completedTypes: [type]
+                ))
+                continue
+            }
+
+            if mode == .dailySummary, type.kind == .quantity,
+               let strategy = backfillAggregationStrategy(for: type, mode: mode) {
+                var result = HealthKitFetchResult.empty
+                result.quantitySamples = try await aggregatedQuantitySamples(for: type, start: start, end: end, strategy: strategy)
+                try await consume(HealthKitHistoryPage(
+                    fetchResult: result,
+                    deletions: [],
+                    anchors: [:],
+                    completedTypes: [type]
+                ))
+                continue
+            }
+
+            let options: HKQueryOptions = mode == .rawSamples ? [.strictStartDate] : [.strictStartDate, .strictEndDate]
+            let predicate = type == .sleepAnalysis
+                ? Self.sleepPredicate(start: start, end: end)
+                : HKQuery.predicateForSamples(withStart: start, end: end, options: options)
+            var anchor = try startingAnchors[type].flatMap(decodeAnchor)
+            while true {
+                try Task.checkCancellation()
+                let page: BackfillPage
+                do {
+                    page = try await backfillPage(type: sampleType, predicate: predicate, anchor: anchor, limit: limit)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    guard HealthKitReadErrorPolicy.shouldSkipType(error) else { throw error }
+                    try await consume(HealthKitHistoryPage(
+                        fetchResult: .empty,
+                        deletions: [],
+                        anchors: startingAnchors[type].map { [type: $0] } ?? [:],
+                        completedTypes: [type]
+                    ))
+                    break
+                }
+
+                guard let nextAnchor = page.anchor else { throw HealthKitManagerError.missingAnchor }
+                let complete = page.samples.count + page.deletedCount < limit
+                guard complete || !nextAnchor.isEqual(anchor) else { throw HealthKitManagerError.missingAnchor }
+                var result = try await convert(samples: page.samples, as: type)
+                if type == .workouts, includeWorkoutRoutes {
+                    do {
+                        let routeRead = try await workoutRoutes(for: page.samples.compactMap { $0 as? HKWorkout })
+                        result.workoutRoutes = routeRead.routes
+                        result.workoutRouteWarnings += routeRead.warnings
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        try Task.checkCancellation()
+                        result.workoutRouteWarnings.append(workoutRouteWarning(error))
+                    }
+                }
+                let cursor = try encodeAnchor(nextAnchor)
+                let deletions = page.deletedObjects.map { HealthRecordDeletion.healthKit(uuid: $0.uuid, type: type) }
+                try await consume(HealthKitHistoryPage(
+                    fetchResult: result,
+                    deletions: deletions,
+                    anchors: [type: cursor],
+                    completedTypes: complete ? [type] : []
+                ))
+                if complete { break }
+                anchor = nextAnchor
+            }
+        }
+    }
+
+    private func backfillPage(type: HKSampleType, predicate: NSPredicate?, anchor: HKQueryAnchor?, limit: Int) async throws -> BackfillPage {
         if let backfillPageReader { return try await backfillPageReader(type, predicate, anchor, limit) }
         return try await withCheckedThrowingContinuation { continuation in
             let query = HKAnchoredObjectQuery(type: type, predicate: predicate, anchor: anchor, limit: limit) { _, samples, deleted, nextAnchor, error in
                 if let error { continuation.resume(throwing: HealthKitManagerError.map(error)) }
-                else { continuation.resume(returning: BackfillPage(samples: samples ?? [], deletedCount: deleted?.count ?? 0, anchor: nextAnchor)) }
+                else {
+                    let deletedObjects = deleted ?? []
+                    continuation.resume(returning: BackfillPage(
+                        samples: samples ?? [], deletedCount: deletedObjects.count, anchor: nextAnchor, deletedObjects: deletedObjects
+                    ))
+                }
             }
             healthStore.execute(query)
         }
@@ -492,6 +616,62 @@ final class HealthKitManager: HealthKitSyncReading {
             routeAnchor: updatedRouteAnchor,
             deletedRouteIDs: deletedRouteIDs
         )
+    }
+
+    func forEachIncrementalPage(
+        types: Set<HealthDataType>, anchors: [HealthDataType: String],
+        consume: (HealthKitHistoryPage) async throws -> Void
+    ) async throws {
+        guard isHealthDataAvailable else { throw HealthKitManagerError.healthDataUnavailable }
+        let limit = 100
+        for type in types.sorted(by: { $0.rawValue < $1.rawValue }) {
+            try Task.checkCancellation()
+            guard let sampleType = HealthKitTypeRegistry.sampleType(for: type) else {
+                try await consume(HealthKitHistoryPage(
+                    fetchResult: .empty,
+                    deletions: [],
+                    anchors: anchors[type].map { [type: $0] } ?? [:],
+                    completedTypes: [type]
+                ))
+                continue
+            }
+
+            var anchor = try anchors[type].flatMap(decodeAnchor)
+            while true {
+                try Task.checkCancellation()
+                let page: BackfillPage
+                do {
+                    page = try await backfillPage(type: sampleType, predicate: nil, anchor: anchor, limit: limit)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    guard HealthKitReadErrorPolicy.shouldSkipType(error) else { throw error }
+                    try await consume(HealthKitHistoryPage(
+                        fetchResult: .empty,
+                        deletions: [],
+                        anchors: anchors[type].map { [type: $0] } ?? [:],
+                        completedTypes: [type]
+                    ))
+                    break
+                }
+
+                guard let nextAnchor = page.anchor else { throw HealthKitManagerError.missingAnchor }
+                let complete = page.samples.count + page.deletedCount < limit
+                guard complete || !nextAnchor.isEqual(anchor) else { throw HealthKitManagerError.missingAnchor }
+                let cursor = try encodeAnchor(nextAnchor)
+                let converted = try await convert(samples: page.samples, as: type)
+                let deletions = page.deletedObjects.map { HealthRecordDeletion.healthKit(uuid: $0.uuid, type: type) }
+                try await consume(HealthKitHistoryPage(
+                    fetchResult: converted,
+                    deletions: deletions,
+                    anchors: [type: cursor],
+                    completedTypes: complete ? [type] : []
+                ))
+                if complete { break }
+                anchor = nextAnchor
+            }
+        }
     }
 
     func startObserverQueries(
@@ -943,8 +1123,11 @@ final class HealthKitManager: HealthKitSyncReading {
     }
 
     private func decodeAnchor(_ value: String) throws -> HKQueryAnchor? {
-        guard let data = Data(base64Encoded: value) else { return nil }
-        return try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data)
+        guard let data = Data(base64Encoded: value),
+              let anchor = try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data) else {
+            throw HealthKitManagerError.missingAnchor
+        }
+        return anchor
     }
 
     private func metadata(from sample: HKSample) -> [String: String] {

@@ -10,6 +10,18 @@ protocol BatchPersisting {
     func recordSyncSuccess(at date: Date) async throws
 }
 
+enum HistoryImportScope {
+    static func key(
+        destination: String, types: Set<HealthDataType>, start: Date? = nil, end: Date? = nil, mode: String,
+        includeWorkoutRoutes: Bool = false
+    ) -> String {
+        var values = [mode, destination, includeWorkoutRoutes ? "routes-on" : "routes-off", String(types.count)] + types.map(\.rawValue).sorted()
+        values.append(start.map { String($0.timeIntervalSince1970.bitPattern) } ?? "no-start")
+        values.append(end.map { String($0.timeIntervalSince1970.bitPattern) } ?? "no-end")
+        return values.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+}
+
 enum SyncLogMessages {
     static func queued(_ payload: SyncPayload, destination: String) -> String {
         "Queued \(payload.metrics.count) metrics, \(payload.workouts.count) workouts, and \(payload.deletions.count) deletions for \(UploadConfiguration.host(of: destination))."
@@ -270,16 +282,19 @@ actor IncrementalSyncRunner {
     private let store: SQLiteLocalStore
     private let reader: HealthKitSyncReading
     private let engine: SyncEngine
+    private let afterInitialPageStaged: (@Sendable () async throws -> Void)?
 
     init(
         store: SQLiteLocalStore,
         reader: HealthKitSyncReading,
         uploader: SyncUploading = APIClient(maxAttempts: 1),
-        routeUploader: WorkoutRouteUploading? = APIClient(maxAttempts: 1)
+        routeUploader: WorkoutRouteUploading? = APIClient(maxAttempts: 1),
+        afterInitialPageStaged: (@Sendable () async throws -> Void)? = nil
     ) {
         self.store = store
         self.reader = reader
         self.engine = SyncEngine(store: store, uploader: uploader, routeStore: store, routeUploader: routeUploader)
+        self.afterInitialPageStaged = afterInitialPageStaged
     }
 
     func run(
@@ -310,6 +325,13 @@ actor IncrementalSyncRunner {
         let routeAnchor = routesEnabled
             ? try await store.loadWorkoutRouteAnchor(destination: configuration.destination, appVersion: configuration.workoutRouteCapabilityVersion)
             : nil
+        if isInitialImport {
+            let historyAnchors = try await stageInitialHistory(
+                types: types, configuration: configuration, now: now, calendar: calendar, onProgress: onProgress
+            )
+            anchors.merge(historyAnchors) { _, staged in staged }
+            guard types.allSatisfy({ anchors[$0] != nil }) else { throw HealthKitManagerError.missingAnchor }
+        }
         let result: HealthKitIncrementalResult
         do {
             result = try await reader.fetchIncremental(
@@ -349,16 +371,16 @@ actor IncrementalSyncRunner {
             try await store.appendLog(SyncLogEntry(level: .info, message: HealthSyncUserMessages.noNewSamplesFound))
         }
         for (type, anchor) in result.anchors {
-            try await store.saveAnchor(anchor, for: type)
+            try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
         }
         let uploads = isInitialImport
             ? try await store.pendingBatches().filter { $0.destination == configuration.destination }
             : batches
         // Local staging and recent-data reconciliation each count as one step.
         let totalSteps = Double(uploads.count + 2)
-        await onProgress?(1 / totalSteps)
+        await onProgress?(isInitialImport ? 0.8 : 1 / totalSteps)
         try await uploadNewBatches(uploads, configuration: configuration, now: now) { completed in
-            await onProgress?(Double(completed + 1) / totalSteps)
+            await onProgress?(isInitialImport ? 0.8 + Double(completed + 1) / totalSteps * 0.1 : Double(completed + 1) / totalSteps)
         }
         if routesEnabled {
             try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
@@ -385,6 +407,100 @@ actor IncrementalSyncRunner {
             try await retryPending(configuration: configuration, now: now)
         }
         await onProgress?(1)
+    }
+
+    private func stageInitialHistory(
+        types: Set<HealthDataType>, configuration: UploadConfiguration, now: Date, calendar: Calendar,
+        onProgress: (@MainActor @Sendable (Double) -> Void)?
+    ) async throws -> [HealthDataType: String] {
+        let scope = HistoryImportScope.key(destination: configuration.destination, types: types, mode: "initial")
+        var checkpoints = try await store.historyImportCheckpoints(scopeKey: scope)
+        let orderedTypes = types.sorted { $0.rawValue < $1.rawValue }
+        let total = Double(max(1, orderedTypes.count))
+        var completedCount = orderedTypes.filter { checkpoints[$0.rawValue]?.isComplete == true }.count
+        var completedAnchors: [HealthDataType: String] = [:]
+        await onProgress?(0.75 * Double(completedCount) / total)
+
+        let pending = await engine.uploadPending(configuration: configuration)
+        guard pending.failedCount == 0 else {
+            throw BackfillSyncError.uploadFailed(pending.lastFailure ?? "Queued uploads could not be resumed.")
+        }
+
+        let dateRange = SyncDateRange(start: now, end: now)
+        for type in orderedTypes {
+            try Task.checkCancellation()
+            if let checkpoint = checkpoints[type.rawValue], checkpoint.isComplete {
+                guard let anchor = checkpoint.anchor else { throw HealthKitManagerError.missingAnchor }
+                try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
+                completedAnchors[type] = anchor
+                continue
+            }
+
+            let startingAnchor: String?
+            if let checkpointAnchor = checkpoints[type.rawValue]?.anchor {
+                startingAnchor = checkpointAnchor
+            } else {
+                let globalAnchor = try await store.loadAnchor(for: type)
+                let anchorDestination = try await store.loadAnchorDestination(for: type)
+                startingAnchor = anchorDestination == nil || anchorDestination == configuration.destination ? globalAnchor : nil
+            }
+            var pageCount = 0
+            try await reader.forEachIncrementalPage(
+                types: [type],
+                anchors: startingAnchor.map { [type: $0] } ?? [:]
+            ) { page in
+                try Task.checkCancellation()
+                pageCount += 1
+                let payload = try HealthNormalizer().payload(
+                    deviceID: configuration.deviceID,
+                    dateRange: dateRange,
+                    timezone: calendar.timeZone.identifier,
+                    quantitySamples: page.fetchResult.quantitySamples,
+                    sleepSamples: page.fetchResult.sleepSamples,
+                    categorySamples: page.fetchResult.categorySamples,
+                    workoutSamples: page.fetchResult.workoutSamples,
+                    deletions: page.deletions
+                )
+                let units = Set(page.anchors.keys).union(page.completedTypes)
+                guard !units.isEmpty else { throw HealthKitManagerError.missingAnchor }
+                let updates = units.map { unit in
+                    HistoryImportCheckpoint(
+                        unit: unit.rawValue,
+                        anchor: page.anchors[unit] ?? checkpoints[unit.rawValue]?.anchor ?? startingAnchor,
+                        isComplete: page.completedTypes.contains(unit)
+                    )
+                }
+                _ = try await store.stageHistoryImportPage(
+                    payload, destination: configuration.destination, scopeKey: scope, checkpoints: updates
+                )
+                for update in updates { checkpoints[update.unit] = update }
+                if !payload.isEmpty {
+                    try await store.appendLog(SyncLogEntry(level: .info, message: SyncLogMessages.queued(payload, destination: configuration.destination)))
+                }
+
+                try await afterInitialPageStaged?()
+                try Task.checkCancellation()
+                let uploaded = await engine.uploadPending(configuration: configuration)
+                try Task.checkCancellation()
+                guard uploaded.failedCount == 0 else {
+                    throw BackfillSyncError.uploadFailed(uploaded.lastFailure ?? "A staged history page could not be uploaded.")
+                }
+                if page.completedTypes.contains(type), let anchor = checkpoints[type.rawValue]?.anchor {
+                    try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
+                    completedCount += 1
+                }
+                let fraction = page.completedTypes.contains(type) ? 1 : min(0.9, Double(pageCount) * 0.1)
+                await onProgress?(0.75 * min(1, (Double(completedCount) + (page.completedTypes.contains(type) ? 0 : fraction)) / total))
+            }
+            guard let checkpoint = checkpoints[type.rawValue], checkpoint.isComplete, let anchor = checkpoint.anchor else {
+                throw HealthKitManagerError.missingAnchor
+            }
+            try await store.saveAnchor(anchor, for: type, destination: configuration.destination)
+            completedAnchors[type] = anchor
+        }
+        await onProgress?(0.75)
+        guard completedAnchors.count == types.count else { throw HealthKitManagerError.missingAnchor }
+        return completedAnchors
     }
 
     func retryPendingUploads(configuration: UploadConfiguration, now: Date = Date()) async throws {

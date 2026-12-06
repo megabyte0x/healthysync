@@ -801,6 +801,17 @@ final class HealthKitReadErrorPolicyTests: XCTestCase {
 }
 
 final class HealthKitManagerErrorTests: XCTestCase {
+    func testInvalidSavedAnchorFailsClosedBeforeUnboundedRead() async {
+        let manager = HealthKitManager()
+
+        do {
+            _ = try await manager.fetchIncremental(types: [.stepCount], anchors: [.stepCount: "!"])
+            XCTFail("An invalid saved cursor must not start an unbounded HealthKit read")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, HealthKitManagerError.missingAnchor.errorDescription)
+        }
+    }
+
     func testAuthorizationNotDeterminedMessageUsesNeutralPermissionAction() {
         XCTAssertEqual(
             HealthKitManagerError.authorizationNotDetermined.errorDescription,

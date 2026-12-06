@@ -30,6 +30,167 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertFalse(completedNeedsImport)
     }
 
+    func testLegacyAnchorOwnershipIsAdoptedAndUpdatedWithDestination() async throws {
+        let store = try SQLiteLocalStore(url: temporaryDatabaseURL())
+        try await store.saveAnchor("legacy-anchor", for: .stepCount)
+
+        try await store.associateUnownedAnchors(destination: "https://old.example.com")
+        let adoptedDestination = try await store.loadAnchorDestination(for: .stepCount)
+        XCTAssertEqual(adoptedDestination, "https://old.example.com")
+
+        try await store.saveAnchor("new-anchor", for: .stepCount, destination: "https://new.example.com")
+        let updatedDestination = try await store.loadAnchorDestination(for: .stepCount)
+        XCTAssertEqual(updatedDestination, "https://new.example.com")
+    }
+
+    func testStagedHistoryPagesResumeFromCheckpointWithoutDuplicatingRecords() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let destination = "https://example.com"
+        let scope = "initial|\(destination)|heart_rate"
+        let firstPage = legacyBatch().payload
+        let firstBatches = try await store.stageHistoryImportPage(
+            firstPage,
+            destination: destination,
+            scopeKey: scope,
+            checkpoints: [HistoryImportCheckpoint(unit: HealthDataType.heartRate.rawValue, anchor: "page-1", isComplete: false)]
+        )
+        XCTAssertEqual(firstBatches.count, 3)
+
+        let reopened = try SQLiteLocalStore(url: url)
+        let reopenedCheckpoints = try await reopened.historyImportCheckpoints(scopeKey: scope)
+        let checkpoint = try XCTUnwrap(reopenedCheckpoints[HealthDataType.heartRate.rawValue])
+        XCTAssertEqual(checkpoint.anchor, "page-1")
+        XCTAssertFalse(checkpoint.isComplete)
+
+        let start = firstPage.generatedAt
+        let nextPage = SyncPayload(
+            deviceID: firstPage.deviceID,
+            exportID: UUID(),
+            generatedAt: start,
+            timezone: firstPage.timezone,
+            source: firstPage.source,
+            schemaVersion: firstPage.schemaVersion,
+            dateRange: firstPage.dateRange,
+            metrics: [HealthMetric(
+                id: "healthkit:resumed-page",
+                type: HealthDataType.heartRate.rawValue,
+                value: 72,
+                unit: "count/min",
+                startAt: start,
+                endAt: start,
+                sourceName: "Fixture",
+                sourceBundleID: nil,
+                metadata: [:]
+            )],
+            workouts: [],
+            deletions: []
+        )
+        try await reopened.stageHistoryImportPage(
+            nextPage,
+            destination: destination,
+            scopeKey: scope,
+            checkpoints: [HistoryImportCheckpoint(unit: HealthDataType.heartRate.rawValue, anchor: "page-2", isComplete: true)]
+        )
+
+        let finished = try SQLiteLocalStore(url: url)
+        let finalCheckpoints = try await finished.historyImportCheckpoints(scopeKey: scope)
+        let finalCheckpoint = try XCTUnwrap(finalCheckpoints[HealthDataType.heartRate.rawValue])
+        let allPending = try await finished.pendingBatches()
+        let pending = allPending.filter { $0.destination == destination }
+        let ids = pending.flatMap { $0.payload.metrics.map(\.id) }
+        XCTAssertEqual(finalCheckpoint.anchor, "page-2")
+        XCTAssertTrue(finalCheckpoint.isComplete)
+        XCTAssertEqual(ids.count, 206)
+        XCTAssertEqual(Set(ids).count, 206)
+        let unrelatedCheckpoints = try await finished.historyImportCheckpoints(scopeKey: "other-scope")
+        XCTAssertTrue(unrelatedCheckpoints.isEmpty)
+    }
+
+    func testResumableBackfillRequestRestoresRangeModeTypesAndScopeAfterRestart() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let request = ResumableBackfillRequest(
+            start: Date(timeIntervalSince1970: 1_700_000_000),
+            end: Date(timeIntervalSince1970: 1_702_592_000),
+            mode: .rawSamples,
+            selectedTypes: [.heartRate, .workouts],
+            destination: "https://example.com",
+            includeWorkoutRoutes: false
+        )
+        try await store.saveResumableBackfillRequest(request)
+        _ = try await store.stageHistoryImportPage(
+            legacyBatch().payload,
+            destination: request.destination,
+            scopeKey: request.scopeKey,
+            checkpoints: [HistoryImportCheckpoint(unit: "0:heart_rate", anchor: "page-1", isComplete: false)]
+        )
+
+        let reopened = try SQLiteLocalStore(url: url)
+        let restoredRequest = try await reopened.resumableBackfillRequest()
+        let restoredProgress = try await reopened.historyImportCheckpoints(scopeKey: request.scopeKey)
+
+        XCTAssertEqual(restoredRequest, request)
+        XCTAssertEqual(restoredProgress["0:heart_rate"], HistoryImportCheckpoint(unit: "0:heart_rate", anchor: "page-1", isComplete: false))
+        XCTAssertNotEqual(
+            request.scopeKey,
+            ResumableBackfillRequest(
+                start: request.start,
+                end: request.end,
+                mode: request.mode,
+                selectedTypes: request.selectedTypes,
+                destination: "https://other.example.com",
+                includeWorkoutRoutes: request.includeWorkoutRoutes
+            ).scopeKey
+        )
+        XCTAssertNotEqual(
+            request.scopeKey,
+            ResumableBackfillRequest(
+                start: request.start,
+                end: request.end,
+                mode: request.mode,
+                selectedTypes: [.heartRate],
+                destination: request.destination,
+                includeWorkoutRoutes: request.includeWorkoutRoutes
+            ).scopeKey
+        )
+
+        try await reopened.clearHistoryImportProgress(scopeKey: request.scopeKey)
+        let clearedRequest = try await reopened.resumableBackfillRequest()
+        XCTAssertNil(clearedRequest)
+    }
+
+    func testFailedStagedHistoryPageRollsBackBatchesAndCheckpoint() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(
+            db,
+            "CREATE TRIGGER reject_history_checkpoint BEFORE INSERT ON history_import_progress BEGIN SELECT RAISE(ABORT, 'checkpoint rejected'); END",
+            nil,
+            nil,
+            nil
+        ), SQLITE_OK)
+
+        do {
+            _ = try await store.stageHistoryImportPage(
+                legacyBatch().payload,
+                destination: "https://example.com",
+                scopeKey: "initial|example",
+                checkpoints: [HistoryImportCheckpoint(unit: "heart_rate", anchor: "page-1", isComplete: false)]
+            )
+            XCTFail("A failed checkpoint write must roll back staged batches")
+        } catch {}
+
+        let reopened = try SQLiteLocalStore(url: url)
+        let pending = try await reopened.pendingBatches()
+        let checkpoints = try await reopened.historyImportCheckpoints(scopeKey: "initial|example")
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertTrue(checkpoints.isEmpty)
+    }
+
     func testLegacyHostedSettingsMoveToCloudflareAndPersistWithoutResettingLocalState() async throws {
         let url = temporaryDatabaseURL()
         let store = try SQLiteLocalStore(url: url)
