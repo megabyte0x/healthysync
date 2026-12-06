@@ -533,7 +533,7 @@ final class LocalStoreTests: XCTestCase {
     }
 
     func testOlderWakeFinishingInSameSecondDoesNotReplaceLatestWake() async throws {
-        let store = try SQLiteLocalStore(url: databaseURL())
+        let store = try SQLiteLocalStore(url: temporaryDatabaseURL())
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         var older = SyncDiagnosticEntry(
             occurredAt: date.addingTimeInterval(0.25), source: .healthKitObserver, appState: .background
