@@ -6,9 +6,26 @@ struct SyncNowIntent: AppIntent {
     static var openAppWhenRun = true
 
     func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
-        let message = await AppState.shared.syncNow().dialogMessage
+        let outcome = await AppState.shared.syncNow()
+        let message = try Self.successMessage(for: outcome)
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
     }
+
+    static func successMessage(for outcome: SyncNowOutcome) throws -> String {
+        switch outcome {
+        case .completed, .noNewData:
+            return outcome.dialogMessage
+        case .healthDataUnavailable, .permissionsRequired, .healthTypesRequired, .initialImportRequired,
+             .alreadyRunning, .uploadsPending, .failed:
+            throw SyncNowIntentFailure(message: outcome.dialogMessage)
+        }
+    }
+}
+
+private struct SyncNowIntentFailure: LocalizedError, CustomLocalizedStringResourceConvertible {
+    let message: String
+    var errorDescription: String? { message }
+    var localizedStringResource: LocalizedStringResource { LocalizedStringResource(stringLiteral: message) }
 }
 
 struct HealthSyncAppShortcuts: AppShortcutsProvider {

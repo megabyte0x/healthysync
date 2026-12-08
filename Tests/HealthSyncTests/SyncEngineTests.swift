@@ -2311,6 +2311,22 @@ final class SyncNowOutcomeTests: XCTestCase {
         NetworkRecordingURLProtocol.reset()
     }
 
+    func testShortcutOnlyReturnsSuccessForCompletedOrNoNewData() throws {
+        for outcome in [SyncNowOutcome.completed, .noNewData] {
+            XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
+        }
+
+        let incomplete: [SyncNowOutcome] = [
+            .healthDataUnavailable, .permissionsRequired, .healthTypesRequired, .initialImportRequired,
+            .alreadyRunning, .uploadsPending(1), .failed("The backend rejected the saved credential.")
+        ]
+        for outcome in incomplete {
+            XCTAssertThrowsError(try SyncNowIntent.successMessage(for: outcome)) { error in
+                XCTAssertEqual(error.localizedDescription, outcome.dialogMessage)
+            }
+        }
+    }
+
     func testShortcutRequiresHealthKitAvailabilityAndPermissionSetup() async throws {
         let unavailable = AppState(
             storeURL: databaseURL(), healthDataAvailable: { false }
