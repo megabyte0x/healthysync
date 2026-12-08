@@ -646,7 +646,7 @@ struct SettingsView: View {
     private var syncControlsCard: some View {
         SettingsCard(
             title: "Sync Controls",
-            subtitle: "Set background cadence or start a manual sync.",
+            subtitle: "Set background cadence, open sync, or start a manual sync.",
             systemImage: "arrow.triangle.2.circlepath.circle.fill",
             color: HealthSyncTheme.successGreen
         ) {
@@ -679,6 +679,20 @@ struct SettingsView: View {
                 }
                 .disabled(appState.isSavingSettings)
             }
+
+            Toggle(
+                "Sync when I open the app",
+                isOn: Binding(
+                    get: { appState.settings.syncOnOpenEnabled },
+                    set: { enabled in Task { await appState.setSyncOnOpenEnabled(enabled) } }
+                )
+            )
+            .disabled(appState.isSavingSettings)
+
+            Text("Runs an incremental sync when HealthSync returns to the foreground, independently of background sync.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 Task { await appState.applySyncFrequency() }

@@ -72,7 +72,7 @@ struct HealthActionFeedback: Equatable {
     )
     static let syncStopped = HealthActionFeedback(
         kind: .info,
-        message: "Sync stopped. Unsent records stay in the pending queue. To pause automatic sync, set Background Sync to Manual only in Settings."
+        message: "Sync stopped. Unsent records stay in the pending queue. To pause all automatic sync, turn off Background Sync and Sync when I open the app separately in Settings."
     )
 
     static func failure(_ message: String) -> HealthActionFeedback {
@@ -1209,7 +1209,7 @@ final class AppState: ObservableObject {
         await finishManualDiagnostic(diagnostic, result: result, noData: uploadedCount == 0)
     }
 
-    /// Manual only pauses automatic sync at once; other cadences apply with "Apply frequency".
+    /// Turning background sync off pauses observers and scheduling immediately; other cadences apply with "Apply frequency".
     func setSyncFrequency(_ frequency: SyncFrequency) async {
         guard !isSyntheticDiagnosticsFixture else { return }
         guard !isSavingSettings else { return }
@@ -1221,6 +1221,22 @@ final class AppState: ObservableObject {
         backgroundSyncScheduler.cancel()
         await healthKit.stopObserverQueries(disabling: Set(HealthDataType.allCases))
         await applySyncFrequency()
+    }
+
+    func setSyncOnOpenEnabled(_ enabled: Bool) async {
+        guard !isSyntheticDiagnosticsFixture else { return }
+        guard !isSavingSettings, settings.syncOnOpenEnabled != enabled, let store else { return }
+        let previousValue = settings.syncOnOpenEnabled
+        settings.syncOnOpenEnabled = enabled
+        isSavingSettings = true
+        defer { isSavingSettings = false }
+        do {
+            try await store.updateSettings { $0.syncOnOpenEnabled = enabled }
+            backendFeedback = HealthActionFeedback(kind: .success, message: "Open sync preference saved.")
+        } catch {
+            settings.syncOnOpenEnabled = previousValue
+            backendFeedback = .failure(userMessage(from: error))
+        }
     }
 
     func applySyncFrequency() async {
@@ -1282,7 +1298,7 @@ final class AppState: ObservableObject {
     }
 
     private func performAutomaticSync(_ diagnostic: SyncDiagnosticEntry) async {
-        if let reason = automaticSyncSkipReason {
+        if let reason = automaticSyncSkipReason(for: diagnostic.source) {
             await finishSyncDiagnostic(diagnostic, outcome: .skipped, detail: reason)
             return
         }
@@ -1298,9 +1314,13 @@ final class AppState: ObservableObject {
         )
     }
 
-    private var automaticSyncSkipReason: String? {
+    private func automaticSyncSkipReason(for source: SyncDiagnosticSource) -> String? {
         guard settings.hasRequestedHealthPermissions else { return "Health access has not been requested." }
-        guard settings.syncFrequency != .manualOnly else { return "Automatic sync is turned off." }
+        if source == .appOpen {
+            guard settings.syncOnOpenEnabled else { return "Sync when I open the app is off." }
+        } else {
+            guard settings.syncFrequency != .manualOnly else { return "Background sync is off." }
+        }
         guard hasUsableUploadConfiguration() else { return "A valid backend and saved credential are required." }
         guard !isSavingSettings else { return "Settings are being updated." }
         guard !needsInitialImport || status.pendingUploadCount > 0 else {
@@ -1543,7 +1563,7 @@ final class AppState: ObservableObject {
             await healthKit.stopObserverQueries()
             return
         }
-        guard settings.syncFrequency != .manualOnly, hasUsableUploadConfiguration() else {
+        guard canRunBackgroundSync else {
             await healthKit.stopObserverQueries(disabling: Set(HealthDataType.allCases))
             return
         }
@@ -1584,7 +1604,7 @@ final class AppState: ObservableObject {
     private func restartPeriodicSync() {
         periodicSyncTask?.cancel()
         backgroundSchedulingTask?.cancel()
-        guard canRunAutomaticSync, let interval = settings.syncFrequency.intervalSeconds else {
+        guard canRunBackgroundSync, let interval = settings.syncFrequency.intervalSeconds else {
             backgroundSyncScheduler.cancel()
             Task { @MainActor [weak self] in
                 await self?.persistBackgroundSchedule(at: nil, error: nil)
@@ -1725,7 +1745,7 @@ final class AppState: ObservableObject {
         return (try? hasTokenForCurrentStorageMode()) == true
     }
 
-    private var canRunAutomaticSync: Bool {
+    private var canRunBackgroundSync: Bool {
         settings.hasRequestedHealthPermissions
             && settings.syncFrequency != .manualOnly
             && hasUsableUploadConfiguration()

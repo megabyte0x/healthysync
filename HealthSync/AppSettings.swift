@@ -23,7 +23,7 @@ enum SyncFrequency: String, CaseIterable, Codable, Identifiable {
 
     var label: String {
         switch self {
-        case .manualOnly: "Manual only"
+        case .manualOnly: "Off"
         case .hourlyBestEffort: "Hourly best-effort"
         case .dailyBestEffort: "Daily best-effort"
         }
@@ -121,6 +121,7 @@ struct AppSettings: Codable, Equatable {
     var backendURL: String
     var selectedTypes: Set<HealthDataType>
     var syncFrequency: SyncFrequency
+    var syncOnOpenEnabled: Bool
     var hasRequestedHealthPermissions: Bool
     var includeWorkoutRoutes: Bool
     var workoutRouteUnsupportedDestinations: [String: String]
@@ -135,6 +136,7 @@ struct AppSettings: Codable, Equatable {
         case backendURL
         case selectedTypes
         case syncFrequency
+        case syncOnOpenEnabled
         case hasRequestedHealthPermissions
         case includeWorkoutRoutes
         case workoutRouteUnsupportedDestinations
@@ -153,7 +155,8 @@ struct AppSettings: Codable, Equatable {
         storageMode: nil,
         hostedWorkspaceID: nil,
         hostedAgentEndpoint: nil,
-        includeWorkoutRoutes: false
+        includeWorkoutRoutes: false,
+        syncOnOpenEnabled: false
     )
 
     var effectiveBackendURL: String {
@@ -236,11 +239,13 @@ struct AppSettings: Codable, Equatable {
         hostedWorkspaceID: String?,
         hostedAgentEndpoint: String?,
         includeWorkoutRoutes: Bool = false,
-        workoutRouteUnsupportedDestinations: [String: String] = [:]
+        workoutRouteUnsupportedDestinations: [String: String] = [:],
+        syncOnOpenEnabled: Bool = false
     ) {
         self.backendURL = backendURL
         self.selectedTypes = selectedTypes
         self.syncFrequency = syncFrequency
+        self.syncOnOpenEnabled = syncOnOpenEnabled
         self.hasRequestedHealthPermissions = hasRequestedHealthPermissions
         self.includeWorkoutRoutes = includeWorkoutRoutes
         self.workoutRouteUnsupportedDestinations = workoutRouteUnsupportedDestinations
@@ -254,6 +259,8 @@ struct AppSettings: Codable, Equatable {
         backendURL = try container.decode(String.self, forKey: .backendURL)
         selectedTypes = try container.decode(Set<HealthDataType>.self, forKey: .selectedTypes)
         syncFrequency = try container.decode(SyncFrequency.self, forKey: .syncFrequency)
+        syncOnOpenEnabled = try container.decodeIfPresent(Bool.self, forKey: .syncOnOpenEnabled)
+            ?? (syncFrequency != .manualOnly)
         hasRequestedHealthPermissions = try container.decode(Bool.self, forKey: .hasRequestedHealthPermissions)
         includeWorkoutRoutes = try container.decodeIfPresent(Bool.self, forKey: .includeWorkoutRoutes) ?? false
         workoutRouteUnsupportedDestinations = try container.decodeIfPresent([String: String].self, forKey: .workoutRouteUnsupportedDestinations) ?? [:]
@@ -273,6 +280,7 @@ struct AppSettings: Codable, Equatable {
         try container.encode(backendURL, forKey: .backendURL)
         try container.encode(selectedTypes, forKey: .selectedTypes)
         try container.encode(syncFrequency, forKey: .syncFrequency)
+        try container.encode(syncOnOpenEnabled, forKey: .syncOnOpenEnabled)
         try container.encode(hasRequestedHealthPermissions, forKey: .hasRequestedHealthPermissions)
         try container.encode(includeWorkoutRoutes, forKey: .includeWorkoutRoutes)
         try container.encode(workoutRouteUnsupportedDestinations, forKey: .workoutRouteUnsupportedDestinations)

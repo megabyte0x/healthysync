@@ -30,6 +30,11 @@ struct OnboardingHealthDataView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                        } else if appState.settings.syncOnOpenEnabled {
+                            Text("After setup, HealthSync syncs available records when you open the app. Background sync is off.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 

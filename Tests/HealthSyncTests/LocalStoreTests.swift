@@ -3,6 +3,47 @@ import SQLite3
 @testable import HealthSync
 
 final class LocalStoreTests: XCTestCase {
+    func testMissingOpenSyncPreferenceMigratesFromBackgroundFrequency() throws {
+        XCTAssertFalse(AppSettings.default.syncOnOpenEnabled)
+
+        for (frequency, expectedOpenSync) in [
+            (SyncFrequency.hourlyBestEffort, true),
+            (.dailyBestEffort, true),
+            (.manualOnly, false)
+        ] {
+            var legacySettings = AppSettings.default
+            legacySettings.syncFrequency = frequency
+            var legacyJSON = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(legacySettings)) as? [String: Any]
+            )
+            legacyJSON.removeValue(forKey: "syncOnOpenEnabled")
+            let legacyData = try JSONSerialization.data(withJSONObject: legacyJSON)
+
+            let migrated = try JSONDecoder().decode(AppSettings.self, from: legacyData)
+
+            XCTAssertEqual(migrated.syncOnOpenEnabled, expectedOpenSync)
+        }
+    }
+
+    func testExplicitOpenSyncOptOutSurvivesReloadWithBackgroundSyncEnabled() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        var settings = AppSettings.default
+        settings.syncFrequency = .hourlyBestEffort
+        settings.syncOnOpenEnabled = false
+        try await store.saveSettings(settings)
+
+        let reloaded = try await SQLiteLocalStore(url: url).loadSettings()
+
+        XCTAssertEqual(reloaded.syncFrequency, .hourlyBestEffort)
+        XCTAssertFalse(reloaded.syncOnOpenEnabled)
+    }
+
+    func testManualBackgroundFrequencyDisplaysOffWithoutChangingStoredValue() {
+        XCTAssertEqual(SyncFrequency.manualOnly.label, "Off")
+        XCTAssertEqual(SyncFrequency.manualOnly.rawValue, "manualOnly")
+    }
+
     func testSavedAnchorPreventsRequiringAnotherInitialImportAfterRestart() async throws {
         let url = temporaryDatabaseURL()
         let store = try SQLiteLocalStore(url: url)
