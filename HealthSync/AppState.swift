@@ -246,8 +246,83 @@ struct SyncDiagnosticCompletion: Equatable {
     }
 }
 
+enum SyncNowOutcome: Equatable {
+    case healthDataUnavailable
+    case permissionsRequired
+    case healthTypesRequired
+    case initialImportRequired
+    case alreadyRunning
+    case completed
+    case noNewData
+    case uploadsPending(Int)
+    case failed(String)
+
+    var dialogMessage: String {
+        switch self {
+        case .healthDataUnavailable:
+            "Apple Health isn't available on this device. Use a device that supports HealthKit."
+        case .permissionsRequired:
+            "Open HealthSync, select health data, and grant Apple Health access before using Sync Now."
+        case .healthTypesRequired:
+            "Open HealthSync and choose at least one health data type before using Sync Now."
+        case .initialImportRequired:
+            "Open HealthSync and finish the initial import before using Sync Now."
+        case .alreadyRunning:
+            "A sync is already running. Try Sync Now again after it finishes."
+        case .completed:
+            "Sync completed. The configured destination acknowledged all submitted uploads."
+        case .noNewData:
+            "Sync checked the selected Apple Health data, but nothing new was available to upload. If you expected records, check HealthSync's permissions in iOS Settings."
+        case let .uploadsPending(count):
+            "Sync is incomplete: \(count) \(count == 1 ? "upload remains" : "uploads remain") queued for retry."
+        case let .failed(message):
+            message
+        }
+    }
+
+    static func failureMessage(from error: Error) -> String {
+        if let healthError = error as? HealthKitManagerError {
+            switch healthError {
+            case .healthDataUnavailable: return SyncNowOutcome.healthDataUnavailable.dialogMessage
+            case .authorizationNotDetermined: return SyncNowOutcome.permissionsRequired.dialogMessage
+            case .noDataTypesSelected: return SyncNowOutcome.healthTypesRequired.dialogMessage
+            default: break
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == HKErrorDomain {
+            if nsError.code == HKError.Code.errorDatabaseInaccessible.rawValue {
+                return "Unlock your iPhone and run Sync Now again; Apple Health data is protected while the device is locked."
+            }
+            if nsError.code == HKError.Code.errorHealthDataUnavailable.rawValue {
+                return "Apple Health isn't available on this device. Use a device that supports HealthKit."
+            }
+            if nsError.code == HKError.Code.errorHealthDataRestricted.rawValue {
+                return "Apple Health access is restricted on this device. Check device restrictions and try again."
+            }
+        }
+        if (error as? KeychainError)?.isDeviceLocked == true {
+            return "Unlock your iPhone and run Sync Now again to access the saved sync credentials."
+        }
+        if let apiError = error as? APIClientError {
+            switch apiError {
+            case .noStorageDestination:
+                return "Open HealthSync Settings and choose a storage destination before using Sync Now."
+            case .missingToken:
+                return "Open HealthSync Settings and add an auth token before using Sync Now."
+            case .missingBackendURL, .invalidBackendURL:
+                return "Open HealthSync Settings and set the backend URL before using Sync Now."
+            default:
+                return apiError.userMessage
+            }
+        }
+        return error.localizedDescription
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
+    static let shared = AppState()
     @Published var shouldShowOnboarding = true
     @Published var settings = AppSettings.default
     @Published var status = SyncStatus.empty
@@ -293,6 +368,8 @@ final class AppState: ObservableObject {
     private var pendingIncrementalWaiters: [CheckedContinuation<SyncIncrementalOutcome, Never>] = []
     var hasPendingIncrementalSync: Bool { !pendingIncrementalWaiters.isEmpty }
     private let apiSession: URLSession
+    private let incrementalSyncReader: (any HealthKitSyncReading)?
+    private let healthDataAvailable: () -> Bool
     private let setIdleTimerDisabled: @MainActor (Bool) -> Void
     private var scenePhase: ScenePhase = .inactive
     private var keepsScreenAwake = false
@@ -307,11 +384,15 @@ final class AppState: ObservableObject {
 
     init(
         storeURL: URL? = nil, keychain: any TokenProviding = KeychainStore(), apiSession: URLSession = .shared,
+        incrementalSyncReader: (any HealthKitSyncReading)? = nil,
+        healthDataAvailable: @escaping () -> Bool = { HKHealthStore.isHealthDataAvailable() },
         setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
     ) {
         self.storeURL = storeURL
         self.keychain = keychain
         self.apiSession = apiSession
+        self.incrementalSyncReader = incrementalSyncReader
+        self.healthDataAvailable = healthDataAvailable
         self.setIdleTimerDisabled = setIdleTimerDisabled
     }
 
@@ -377,7 +458,7 @@ final class AppState: ObservableObject {
             )
             incrementalSyncRunner = IncrementalSyncRunner(
                 store: localStore,
-                reader: healthKit,
+                reader: incrementalSyncReader ?? healthKit,
                 uploader: APIClient(session: apiSession, maxAttempts: 1),
                 routeUploader: APIClient(session: apiSession, maxAttempts: 1)
             )
@@ -999,7 +1080,7 @@ final class AppState: ObservableObject {
             try await store.setInitialImportCompleted(false)
             foundData = try await syncIncrementalThrowing(isInitialImport: true) { [weak self] progress in
                 self?.initialImportProgress = progress
-            }
+            }.foundData
             try Task.checkCancellation()
             try await store.setInitialImportCompleted(true)
             needsInitialImport = false
@@ -1029,7 +1110,7 @@ final class AppState: ObservableObject {
                 guard status.pendingUploadCount > 0 else { return }
                 hasData = try await incrementalSyncRunner.retryPendingUploads(configuration: configuration)
             } else {
-                hasData = try await syncIncrementalThrowing()
+                hasData = try await syncIncrementalThrowing().foundData
             }
         }
         switch result {
@@ -1037,6 +1118,53 @@ final class AppState: ObservableObject {
         case .interrupted: return .interrupted
         case .failed(let category): return .failed(category)
         case .completed: return .completed(hasData: hasData)
+        }
+    }
+
+    func syncNow() async -> SyncNowOutcome {
+        await bootstrap()
+        guard let store else {
+            return .failed("HealthSync couldn't open its local sync data. Open the app and try again.")
+        }
+        guard healthDataAvailable() else { return .healthDataUnavailable }
+        guard settings.hasRequestedHealthPermissions else { return .permissionsRequired }
+        guard !approvedTypes.isEmpty else { return .healthTypesRequired }
+        guard !isBusy else { return .alreadyRunning }
+        guard !isSavingSettings else {
+            return .failed("HealthSync is updating its settings. Try Sync Now again shortly.")
+        }
+
+        // Claim the existing busy operation before any asynchronous preflight so two
+        // Shortcuts can't share a result or queue a second foreground sync.
+        var outcome: SyncNowOutcome?
+        let operation = await runBusy(stoppable: true) { [self] in
+            do {
+                let configuration = try await uploadConfiguration()
+                guard !needsInitialImport else {
+                    outcome = .initialImportRequired
+                    return
+                }
+                let result = try await syncIncrementalThrowing(configuration: configuration)
+                let pendingCount = try await store.pendingUploadCount(destination: configuration.destination)
+                if pendingCount > 0 {
+                    outcome = .uploadsPending(pendingCount)
+                } else if result.acknowledgedUpload {
+                    outcome = .completed
+                } else if result.foundData {
+                    outcome = .failed("Sync found changes, but no uploads were acknowledged. Check HealthSync for details.")
+                } else {
+                    outcome = .noNewData
+                }
+            } catch {
+                outcome = .failed(SyncNowOutcome.failureMessage(from: error))
+                throw error
+            }
+        }
+        switch operation {
+        case .interrupted: return .failed("Sync was stopped before it completed.")
+        case .skipped: return .failed("Sync couldn't start. Try again.")
+        case .completed, .failed:
+            return outcome ?? .failed("Sync finished without a confirmed result. Try again.")
         }
     }
 
@@ -1198,13 +1326,19 @@ final class AppState: ObservableObject {
     }
 
     private func syncIncrementalThrowing(
+        configuration providedConfiguration: UploadConfiguration? = nil,
         isInitialImport: Bool = false, onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
-    ) async throws -> Bool {
+    ) async throws -> IncrementalSyncResult {
         guard let incrementalSyncRunner else { throw APIClientError.invalidResponse }
         try Task.checkCancellation()
-        let configuration = try await uploadConfiguration()
+        let configuration: UploadConfiguration
+        if let providedConfiguration {
+            configuration = providedConfiguration
+        } else {
+            configuration = try await uploadConfiguration()
+        }
         try await ensureHealthPermissionsRequested()
-        let foundData = try await incrementalSyncRunner.run(
+        let result = try await incrementalSyncRunner.run(
             types: approvedTypes,
             configuration: configuration,
             includeWorkoutRoutes: await shouldReadWorkoutRoutes(
@@ -1215,7 +1349,7 @@ final class AppState: ObservableObject {
             onProgress: onProgress
         )
         await refresh()
-        return foundData
+        return result
     }
 
     private func syncDateRangeThrowing(

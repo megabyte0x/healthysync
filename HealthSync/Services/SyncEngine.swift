@@ -323,6 +323,11 @@ actor SyncEngine {
     }
 }
 
+struct IncrementalSyncResult: Equatable {
+    let foundData: Bool
+    let acknowledgedUpload: Bool
+}
+
 actor IncrementalSyncRunner {
     private let store: SQLiteLocalStore
     private let reader: HealthKitSyncReading
@@ -347,7 +352,7 @@ actor IncrementalSyncRunner {
         types: Set<HealthDataType>, configuration: UploadConfiguration, now: Date = Date(), calendar: Calendar = .current,
         includeWorkoutRoutes: Bool = false, isInitialImport: Bool = false,
         onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
-    ) async throws -> Bool {
+    ) async throws -> IncrementalSyncResult {
         try Task.checkCancellation()
         try await store.splitOversizedPendingBatches(maxRecords: 100)
         var anchors: [HealthDataType: String] = [:]
@@ -355,6 +360,7 @@ actor IncrementalSyncRunner {
             anchors[type] = try await store.loadAnchor(for: type)
         }
         var foundData = false
+        var acknowledgedUpload = false
         var routeFailureCategory: SyncDiagnosticFailureCategory?
         var routesEnabled = includeWorkoutRoutes && types.contains(.workouts)
         if routesEnabled {
@@ -366,6 +372,7 @@ actor IncrementalSyncRunner {
         if routesEnabled {
             let routeUpload = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
             foundData = routeUpload.uploadedCount > 0
+            acknowledgedUpload = foundData
             routeFailureCategory = routeUpload.failureCategory
             routesEnabled = try await store.shouldSyncWorkoutRoutes(
                 destination: configuration.destination,
@@ -383,6 +390,7 @@ actor IncrementalSyncRunner {
             )
             historyAnchors = history.anchors
             foundData = foundData || history.uploadedRecords
+            acknowledgedUpload = acknowledgedUpload || history.uploadedRecords
             reconciliationTypes = Set(historyAnchors.keys)
             anchors = historyAnchors
         }
@@ -440,9 +448,11 @@ actor IncrementalSyncRunner {
         try await uploadNewBatches(uploads, configuration: configuration, now: now) { completed in
             await onProgress?(isInitialImport ? 0.8 + Double(completed + 1) / totalSteps * 0.1 : Double(completed + 1) / totalSteps)
         }
+        acknowledgedUpload = acknowledgedUpload || !uploads.isEmpty
         if routesEnabled {
             let routeUpload = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
             foundData = foundData || routeUpload.uploadedCount > 0
+            acknowledgedUpload = acknowledgedUpload || routeUpload.uploadedCount > 0
             routeFailureCategory = routeUpload.failureCategory
         }
 
@@ -463,6 +473,7 @@ actor IncrementalSyncRunner {
                 range: SyncDateRange(start: start, end: now), timezone: calendar.timeZone.identifier)
             foundData = foundData || !recentBatches.isEmpty
             try await uploadNewBatches(recentBatches, configuration: configuration, now: now)
+            acknowledgedUpload = acknowledgedUpload || !recentBatches.isEmpty
         }
         if isInitialImport {
             for (type, anchor) in historyAnchors.merging(result.anchors, uniquingKeysWith: { _, latest in latest }) {
@@ -471,12 +482,13 @@ actor IncrementalSyncRunner {
         } else {
             let retriedPending = try await retryPending(configuration: configuration, now: now)
             foundData = foundData || retriedPending
+            acknowledgedUpload = acknowledgedUpload || retriedPending
         }
         await onProgress?(1)
         if let routeFailureCategory {
             throw BackfillSyncError.categorizedUploadFailed(routeFailureCategory)
         }
-        return foundData
+        return IncrementalSyncResult(foundData: foundData, acknowledgedUpload: acknowledgedUpload)
     }
 
     private func stageInitialHistory(

@@ -4,7 +4,7 @@ import SwiftUI
 /// HealthKit can relaunch the app in the background to deliver observer updates; Apple requires
 /// observer queries to be set up during launch, which a SwiftUI view `.task` does not guarantee.
 final class HealthSyncAppDelegate: NSObject, UIApplicationDelegate {
-    let appState = AppState()
+    let appState = AppState.shared
 
     func application(
         _ application: UIApplication,

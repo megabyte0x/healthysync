@@ -940,6 +940,10 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         )
     }
 
+    func pendingUploadCount(destination: String) throws -> Int {
+        try pendingQueueCounts(destination: destination).batches + pendingWorkoutRouteQueueCounts(destination: destination).batches
+    }
+
     /// Discards pending uploads and resets history cursors that may depend on them.
     @discardableResult
     func clearPendingBatches() throws -> (batches: Int, records: Int, workoutRouteParts: Int) {
@@ -1195,15 +1199,17 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         return (Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)))
     }
 
-    private func pendingWorkoutRouteQueueCounts() throws -> (batches: Int, records: Int) {
+    private func pendingWorkoutRouteQueueCounts(destination: String? = nil) throws -> (batches: Int, records: Int) {
+        let destinationClause = destination == nil ? "" : " WHERE destination = ?"
         let statement = try prepare("""
         SELECT COUNT(*), COALESCE(SUM(
             COALESCE(json_array_length(batch_json, '$.payload.points'), 0)
             + COALESCE(json_array_length(batch_json, '$.payload.deleted_route_ids'), 0)
         ), 0)
-        FROM workout_route_batches
+        FROM workout_route_batches\(destinationClause)
         """)
         defer { sqlite3_finalize(statement) }
+        if let destination { try bindText(destination, to: statement, at: 1) }
         guard sqlite3_step(statement) == SQLITE_ROW else {
             throw SQLiteStoreError.statementFailed(Self.message(from: db))
         }

@@ -37,6 +37,8 @@
 		110000000000000000000019 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 110000000000000000000118 /* Security.framework */; };
 		11000000000000000000001A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000119 /* Assets.xcassets */; };
 		310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 310000000000000000000002 /* SyncDiagnosticsUITests.swift */; };
+		11000000000000000000001C /* SyncNowIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011B /* SyncNowIntent.swift */; };
+		11000000000000000000001D /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011C /* AppIntents.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -92,6 +94,8 @@
 		110000000000000000000602 /* HealthSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		310000000000000000000002 /* SyncDiagnosticsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDiagnosticsUITests.swift; sourceTree = "<group>"; };
 		310000000000000000000003 /* HealthSyncUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		11000000000000000000011B /* SyncNowIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncNowIntent.swift; sourceTree = "<group>"; };
+		11000000000000000000011C /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -100,6 +104,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				110000000000000000000017 /* libsqlite3.tbd in Frameworks */,
+				11000000000000000000001D /* AppIntents.framework in Frameworks */,
 				110000000000000000000018 /* HealthKit.framework in Frameworks */,
 				110000000000000000000019 /* Security.framework in Frameworks */,
 			);
@@ -135,6 +140,7 @@
 		110000000000000000000802 /* HealthSync */ = {
 			isa = PBXGroup;
 			children = (
+				11000000000000000000011B /* SyncNowIntent.swift */,
 				110000000000000000000101 /* HealthSyncApp.swift */,
 				110000000000000000000102 /* AppState.swift */,
 				11000000000000000000010D /* AppSettings.swift */,
@@ -228,6 +234,7 @@
 		110000000000000000000809 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				11000000000000000000011C /* AppIntents.framework */,
 				110000000000000000000117 /* HealthKit.framework */,
 				110000000000000000000118 /* Security.framework */,
 				110000000000000000000116 /* libsqlite3.tbd */,
@@ -364,6 +371,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				11000000000000000000001C /* SyncNowIntent.swift in Sources */,
 				110000000000000000000001 /* HealthSyncApp.swift in Sources */,
 				110000000000000000000002 /* AppState.swift in Sources */,
 				110000000000000000000006 /* HealthMetric.swift in Sources */,

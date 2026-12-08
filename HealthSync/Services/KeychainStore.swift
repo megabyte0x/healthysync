@@ -16,6 +16,11 @@ enum KeychainError: LocalizedError {
     case unexpectedStatus(OSStatus)
     case invalidData
 
+    var isDeviceLocked: Bool {
+        guard case let .unexpectedStatus(status) = self else { return false }
+        return status == errSecInteractionNotAllowed
+    }
+
     var errorDescription: String? {
         switch self {
         case let .unexpectedStatus(status):
