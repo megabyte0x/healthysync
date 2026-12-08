@@ -687,7 +687,7 @@ struct SettingsView: View {
                     set: { enabled in Task { await appState.setSyncOnOpenEnabled(enabled) } }
                 )
             )
-            .disabled(appState.isSavingSettings)
+            .disabled(!appState.canEditSyncOnOpen)
 
             Text("Runs an incremental sync when HealthSync returns to the foreground, independently of background sync.")
                 .font(.footnote)

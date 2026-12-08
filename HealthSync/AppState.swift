@@ -1223,9 +1223,13 @@ final class AppState: ObservableObject {
         await applySyncFrequency()
     }
 
+    var canEditSyncOnOpen: Bool {
+        !isSavingSettings && (!isBusy || canStopSync)
+    }
+
     func setSyncOnOpenEnabled(_ enabled: Bool) async {
         guard !isSyntheticDiagnosticsFixture else { return }
-        guard !isSavingSettings, settings.syncOnOpenEnabled != enabled, let store else { return }
+        guard canEditSyncOnOpen, settings.syncOnOpenEnabled != enabled, let store else { return }
         let previousValue = settings.syncOnOpenEnabled
         settings.syncOnOpenEnabled = enabled
         isSavingSettings = true
