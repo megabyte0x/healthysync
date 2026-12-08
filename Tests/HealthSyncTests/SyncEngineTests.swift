@@ -2689,9 +2689,11 @@ final class SyncNowOutcomeTests: XCTestCase {
         try await store.enqueueBatch(batch)
         try await store.markBatchFailed(id: batch.id, errorMessage: "Recent failure", attemptedAt: Date())
 
-        let outcome = await appState.syncNow()
+        let outcome = await appState.syncNow(requiresReadableHealthData: true)
 
         XCTAssertEqual(outcome, .uploadsPending(1))
+        let status = try await appState.lastSyncStatus()
+        XCTAssertEqual(status?.outcome, .pending)
         let pending = try await store.pendingBatches()
         XCTAssertEqual(pending.map(\.id), [batch.id])
         XCTAssertEqual(pending.first?.attemptCount, 1)

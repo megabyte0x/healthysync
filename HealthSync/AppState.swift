@@ -376,7 +376,7 @@ final class AppState: ObservableObject {
     private let apiSession: URLSession
     private let incrementalSyncReader: (any HealthKitSyncReading)?
     private let healthDataAvailable: () -> Bool
-    private let protectedDataAvailable: () -> Bool
+    private let protectedDataAvailable: @MainActor () -> Bool
     private let setIdleTimerDisabled: @MainActor (Bool) -> Void
     private var scenePhase: ScenePhase = .inactive
     private var keepsScreenAwake = false
@@ -393,7 +393,7 @@ final class AppState: ObservableObject {
         storeURL: URL? = nil, keychain: any TokenProviding = KeychainStore(), apiSession: URLSession = .shared,
         incrementalSyncReader: (any HealthKitSyncReading)? = nil,
         healthDataAvailable: @escaping () -> Bool = { HKHealthStore.isHealthDataAvailable() },
-        protectedDataAvailable: @escaping () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
+        protectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
         setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
     ) {
         self.storeURL = storeURL
