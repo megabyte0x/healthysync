@@ -793,9 +793,10 @@ final class HealthKitManager: HealthKitSyncReading {
     }
 
     func dailyStatistics(
-        types: Set<HealthDataType>, start: Date, end: Date, calendar: Calendar
+        types: Set<HealthDataType>, start: Date, end: Date, calendar: Calendar, dataThrough: Date
     ) async throws -> [HealthQuantitySampleDTO] {
         guard isHealthDataAvailable else { throw HealthKitManagerError.healthDataUnavailable }
+        let predicate = Self.dailyStatisticsPredicate(start: start, end: end, dataThrough: dataThrough)
         var result: [HealthQuantitySampleDTO] = []
         for type in types.sorted(by: { $0.rawValue < $1.rawValue }) {
             try Task.checkCancellation()
@@ -804,12 +805,18 @@ final class HealthKitManager: HealthKitSyncReading {
             }
             result += try await aggregatedQuantitySamples(
                 for: type, start: start, end: end, strategy: .dailySum,
-                calendar: calendar,
-                queryPredicate: HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+                calendar: calendar, queryPredicate: predicate
             )
         }
         try Task.checkCancellation()
         return result
+    }
+
+    static func dailyStatisticsPredicate(start: Date, end: Date, dataThrough: Date) -> NSPredicate {
+        let overlapsPeriod = HKQuery.predicateForSamples(withStart: start, end: min(end, dataThrough), options: [])
+        guard dataThrough < end else { return overlapsPeriod }
+        let recordedByCutoff = HKQuery.predicateForSamples(withStart: nil, end: dataThrough, options: [.strictEndDate])
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [overlapsPeriod, recordedByCutoff])
     }
 
     private func aggregatedQuantitySamples(

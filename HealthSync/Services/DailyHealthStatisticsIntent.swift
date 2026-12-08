@@ -54,6 +54,7 @@ struct DailyHealthStatisticsExport: Encodable {
     let format = "healthysync.daily-statistics.v1"
     let capturedAt: Date
     let readCompletedAt: Date
+    let dataThrough: Date
     let timezone: String
     let period: Period
     let metrics: [Metric]
@@ -63,7 +64,7 @@ struct DailyHealthStatisticsExport: Encodable {
     static func read(
         metrics: [DailyHealthMetric], start: Date, end: Date, timezone: String,
         now: () -> Date = Date.init,
-        query: (Set<HealthDataType>, Date, Date, Calendar) async throws -> [HealthQuantitySampleDTO]
+        query: (Set<HealthDataType>, Date, Date, Calendar, Date) async throws -> [HealthQuantitySampleDTO]
     ) async throws -> Self {
         guard let zone = TimeZone(identifier: timezone) else { throw DailyHealthStatisticsError.invalidTimeZone }
         var calendar = Calendar(identifier: .gregorian)
@@ -74,20 +75,25 @@ struct DailyHealthStatisticsExport: Encodable {
         let selected = Set(metrics.map(\.healthType))
         guard !selected.isEmpty else { throw DailyHealthStatisticsError.noMetricsSelected }
         let captured = now()
-        let samples = try await query(selected, start, end, calendar)
+        let dataThrough = min(end, captured)
+        let samples: [HealthQuantitySampleDTO] = if start < dataThrough {
+            try await query(selected, start, end, calendar, dataThrough)
+        } else {
+            []
+        }
         try Task.checkCancellation()
         var seen = Set<String>()
         for sample in samples {
             guard selected.contains(sample.type), sample.value.isFinite, sample.value >= 0,
-                  sample.startAt >= start, sample.endAt <= end,
-                  calendar.startOfDay(for: sample.startAt) == sample.startAt,
-                  calendar.date(byAdding: .day, value: 1, to: sample.startAt) == sample.endAt,
+                  sample.startAt >= start, sample.startAt < dataThrough, sample.endAt <= end,
+                  let day = calendar.dateInterval(of: .day, for: sample.startAt),
+                  day.start == sample.startAt, day.end == sample.endAt,
                   sample.metadata["aggregation"] == "daily_sum",
                   seen.insert("\(sample.type.rawValue):\(sample.startAt.timeIntervalSince1970)").inserted else {
                 throw DailyHealthStatisticsError.unexpectedStatistics
             }
         }
-        return Self(capturedAt: captured, readCompletedAt: now(), timezone: timezone,
+        return Self(capturedAt: captured, readCompletedAt: now(), dataThrough: dataThrough, timezone: timezone,
                     period: Period(from: start, to: end),
                     metrics: selected.sorted { $0.rawValue < $1.rawValue }.map { type in
             Metric(metric: type.rawValue, samples: samples.filter { $0.type == type }
@@ -113,7 +119,7 @@ struct DailyHealthStatisticsExport: Encodable {
 struct ExportDailyHealthStatisticsIntent: AppIntent {
     static var title: LocalizedStringResource = "Get Daily Health Statistics"
     static var description = IntentDescription(
-        "Reads fresh HealthKit totals for complete local days and returns JSON. The end date is exclusive. Existing Health permissions are required. Empty results do not prove that no data exists."
+        "Reads fresh HealthKit totals by local day and returns JSON. The end date is exclusive. Today's totals cover only elapsed time. Existing Health permissions are required. Empty results do not prove that no data exists."
     )
     static var openAppWhenRun = false
 
@@ -127,8 +133,8 @@ struct ExportDailyHealthStatisticsIntent: AppIntent {
         let result = try await DailyHealthStatisticsExport.read(
             metrics: metrics, start: start, end: end,
             timezone: timezone.isEmpty ? TimeZone.current.identifier : timezone
-        ) { types, start, end, calendar in
-            try await manager.dailyStatistics(types: types, start: start, end: end, calendar: calendar)
+        ) { types, start, end, calendar, dataThrough in
+            try await manager.dailyStatistics(types: types, start: start, end: end, calendar: calendar, dataThrough: dataThrough)
         }
         return .result(value: try result.json())
     }

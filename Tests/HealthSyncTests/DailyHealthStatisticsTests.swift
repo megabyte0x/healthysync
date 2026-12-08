@@ -1,3 +1,4 @@
+import HealthKit
 import XCTest
 @testable import HealthSync
 
@@ -16,10 +17,11 @@ final class DailyHealthStatisticsTests: XCTestCase {
         let export = try await DailyHealthStatisticsExport.read(
             metrics: [.steps, .activeEnergy, .steps], start: start, end: end, timezone: "UTC",
             now: { clockCalls += 1; return at.addingTimeInterval(Double(clockCalls - 1)) }
-        ) { types, from, to, calendar in
+        ) { types, from, to, calendar, dataThrough in
             XCTAssertEqual(types, [.stepCount, .activeEnergy])
             XCTAssertEqual(from, self.start); XCTAssertEqual(to, end)
             XCTAssertEqual(calendar.timeZone.secondsFromGMT(for: from), 0)
+            XCTAssertEqual(dataThrough, at)
             return [self.sample(start: from, end: to)]
         }
         XCTAssertEqual(export.capturedAt, at)
@@ -32,6 +34,7 @@ final class DailyHealthStatisticsTests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(json["format"] as? String, "healthysync.daily-statistics.v1")
         XCTAssertTrue((json["captured_at"] as? String)?.hasSuffix(".125Z") == true)
+        XCTAssertEqual(json["data_through"] as? String, json["captured_at"] as? String)
     }
 
     func testDayBoundariesUseRequestedZoneAcrossClockChanges() async throws {
@@ -42,13 +45,43 @@ final class DailyHealthStatisticsTests: XCTestCase {
             let to = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: from))
             XCTAssertEqual(to.timeIntervalSince(from), Double(hours * 3600))
             let result = try await DailyHealthStatisticsExport.read(
-                metrics: [.steps], start: from, end: to, timezone: calendar.timeZone.identifier
-            ) { _, first, last, actualCalendar in
+                metrics: [.steps], start: from, end: to, timezone: calendar.timeZone.identifier,
+                now: { to.addingTimeInterval(3600) }
+            ) { _, first, last, actualCalendar, dataThrough in
                 XCTAssertEqual(actualCalendar.timeZone, calendar.timeZone)
+                XCTAssertEqual(dataThrough, to)
                 return [self.sample(start: first, end: last)]
             }
             XCTAssertEqual(result.metrics[0].samples[0].endAt, to)
         }
+    }
+
+    func testFutureDaysDoNotQueryHealthKit() async throws {
+        let now = start.addingTimeInterval(-3600)
+        let result = try await DailyHealthStatisticsExport.read(
+            metrics: [.steps], start: start, end: start.addingTimeInterval(86400), timezone: "UTC", now: { now }
+        ) { _, _, _, _, _ in
+            XCTFail("A period that hasn't started must not read HealthKit")
+            return []
+        }
+        XCTAssertEqual(result.dataThrough, now)
+        XCTAssertTrue(result.metrics[0].samples.isEmpty)
+    }
+
+    func testPartialDayPredicateIncludesMidnightOverlapButExcludesFutureSamples() throws {
+        let cutoff = start.addingTimeInterval(43200)
+        let end = start.addingTimeInterval(86400)
+        let type = try XCTUnwrap(HKQuantityType.quantityType(forIdentifier: .stepCount))
+        func steps(from: Date, to: Date) -> HKQuantitySample {
+            HKQuantitySample(type: type, quantity: HKQuantity(unit: .count(), doubleValue: 10), start: from, end: to)
+        }
+        let partialDay = HealthKitManager.dailyStatisticsPredicate(start: start, end: end, dataThrough: cutoff)
+        XCTAssertTrue(partialDay.evaluate(with: steps(from: start.addingTimeInterval(-60), to: start.addingTimeInterval(60))))
+        XCTAssertFalse(partialDay.evaluate(with: steps(from: cutoff.addingTimeInterval(-60), to: cutoff.addingTimeInterval(60))))
+        XCTAssertFalse(partialDay.evaluate(with: steps(from: cutoff.addingTimeInterval(60), to: cutoff.addingTimeInterval(120))))
+
+        let fullDay = HealthKitManager.dailyStatisticsPredicate(start: start, end: end, dataThrough: end)
+        XCTAssertTrue(fullDay.evaluate(with: steps(from: end.addingTimeInterval(-60), to: end.addingTimeInterval(60))))
     }
 
     func testInvalidRequestDoesNotReadHealth() async throws {
@@ -60,7 +93,7 @@ final class DailyHealthStatisticsTests: XCTestCase {
         ] {
             do {
                 _ = try await DailyHealthStatisticsExport.read(metrics: metrics, start: from, end: to, timezone: zone) {
-                    _, _, _, _ in XCTFail("Invalid request must not read HealthKit"); return []
+                    _, _, _, _, _ in XCTFail("Invalid request must not read HealthKit"); return []
                 }
                 XCTFail("Expected invalid request")
             } catch is DailyHealthStatisticsError { }
@@ -72,8 +105,8 @@ final class DailyHealthStatisticsTests: XCTestCase {
         let valid = sample(start: start, end: end)
         for samples in [[valid, valid], [sample(start: start, end: end.addingTimeInterval(-1))]] {
             do {
-                _ = try await DailyHealthStatisticsExport.read(metrics: [.steps], start: start, end: end, timezone: "UTC") {
-                    _, _, _, _ in samples
+                _ = try await DailyHealthStatisticsExport.read(metrics: [.steps], start: start, end: end, timezone: "UTC", now: { end }) {
+                    _, _, _, _, _ in samples
                 }
                 XCTFail("Expected invalid statistics")
             } catch DailyHealthStatisticsError.unexpectedStatistics { }
@@ -85,7 +118,7 @@ final class DailyHealthStatisticsTests: XCTestCase {
         do {
             _ = try await DailyHealthStatisticsExport.read(
                 metrics: [.steps], start: start, end: start.addingTimeInterval(86400), timezone: "UTC"
-            ) { _, _, _, _ in throw ReadDenied() }
+            ) { _, _, _, _, _ in throw ReadDenied() }
             XCTFail("Expected the original HealthKit error")
         } catch is ReadDenied { }
     }

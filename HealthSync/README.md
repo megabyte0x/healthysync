@@ -38,8 +38,9 @@ Backfill does not delete previously uploaded daily summaries. When reading data,
 and resting energy for the selected local days. Start and exclusive end must be midnight
 in the supplied IANA time zone; an empty time zone uses the device's current zone.
 For today's result, select today's midnight through tomorrow's midnight. The snapshot
-contains only records currently readable from HealthKit and reports both the beginning
-and completion of the read. It does not claim that the current day or available data is complete.
+excludes records ending after the read starts when the requested period hasn't ended.
+It reports the start and completion of the read and doesn't claim the current day or
+available data is complete. Daily intervals still show their full calendar boundaries.
 
 The action uses merged HealthKit cumulative statistics. It preserves fractional counts,
 includes samples overlapping day boundaries, and does not add individual device samples.
@@ -48,7 +49,8 @@ zero; HealthKit does not reveal whether read access was denied. Device-lock erro
 It does not upload data, modify settings, advance anchors, or touch the pending queue.
 
 The JSON format is `healthysync.daily-statistics.v1`, with `captured_at`,
-`read_completed_at`, `timezone`, `period.from`, `period.to`, and `metrics`.
+`read_completed_at`, `data_through` (the earlier of the requested end and read start),
+`timezone`, `period.from`, `period.to`, and `metrics`.
 Each metric has its existing identifier, `aggregation: healthkit_cumulative_sum`, and
 `samples` containing `value`, `unit`, `source`, `start_at`, and `end_at`.
 Shortcuts can pass this JSON to the user's chosen destination.
