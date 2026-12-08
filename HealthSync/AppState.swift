@@ -366,7 +366,9 @@ final class AppState: ObservableObject {
     private let normalizer = HealthNormalizer()
     private let keychain: any TokenProviding
     private let backgroundSyncScheduler = BackgroundSyncScheduler()
+    private let waitForPeriodicSync: @Sendable (Duration) async throws -> Void
     private var periodicSyncTask: Task<Void, Never>?
+    private var periodicSyncFrequency: SyncFrequency?
     private var backgroundSchedulingTask: Task<Void, Never>?
     /// The one handle for the current busy operation; `stopSync()` cancels it.
     private var busyOperation: Task<BusyOperation.Result, Never>?
@@ -394,7 +396,8 @@ final class AppState: ObservableObject {
         incrementalSyncReader: (any HealthKitSyncReading)? = nil,
         healthDataAvailable: @escaping () -> Bool = { HKHealthStore.isHealthDataAvailable() },
         protectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
-        setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
+        setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 },
+        waitForPeriodicSync: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.storeURL = storeURL
         self.keychain = keychain
@@ -403,6 +406,7 @@ final class AppState: ObservableObject {
         self.healthDataAvailable = healthDataAvailable
         self.protectedDataAvailable = protectedDataAvailable
         self.setIdleTimerDisabled = setIdleTimerDisabled
+        self.waitForPeriodicSync = waitForPeriodicSync
     }
 
     var shouldOfferInitialImport: Bool {
@@ -499,7 +503,7 @@ final class AppState: ObservableObject {
             } else if let schedule = try? await localStore.backgroundRefreshSchedule() {
                 try? await localStore.setBackgroundRefreshSchedule(at: nil, error: schedule.error)
             }
-            restartPeriodicSync()
+            updateAutomaticSyncScheduling()
             try await localStore.pruneUploaded(olderThan: Date().addingTimeInterval(-7 * 24 * 60 * 60))
             await refresh()
         } catch {
@@ -601,7 +605,7 @@ final class AppState: ObservableObject {
                 ? HealthActionFeedback(kind: .info, message: "No health categories selected. Unsent samples were removed.")
                 : .permissionRequested
             await startObserversIfPossible()
-            restartPeriodicSync()
+            updateAutomaticSyncScheduling()
             await refresh()
         }
     }
@@ -638,7 +642,7 @@ final class AppState: ObservableObject {
             }
             backendFeedback = HealthActionFeedback(kind: .success, message: message)
             await startObserversIfPossible()
-            restartPeriodicSync()
+            updateAutomaticSyncScheduling()
             await refresh()
             return true
         } catch {
@@ -784,7 +788,7 @@ final class AppState: ObservableObject {
             }
 
             await startObserversIfPossible()
-            restartPeriodicSync()
+            updateAutomaticSyncScheduling()
         }
     }
 
@@ -1257,18 +1261,25 @@ final class AppState: ObservableObject {
         await finishManualDiagnostic(diagnostic, result: result, noData: uploadedCount == 0)
     }
 
-    /// Turning background sync off pauses observers and scheduling immediately; other cadences apply with "Apply frequency".
     func setSyncFrequency(_ frequency: SyncFrequency) async {
         guard !isSyntheticDiagnosticsFixture else { return }
-        guard !isSavingSettings else { return }
-        settings.syncFrequency = frequency
-        guard frequency == .manualOnly else { return }
-        periodicSyncTask?.cancel()
-        periodicSyncTask = nil
-        backgroundSchedulingTask?.cancel()
-        backgroundSyncScheduler.cancel()
-        await healthKit.stopObserverQueries(disabling: Set(HealthDataType.allCases))
-        await applySyncFrequency()
+        guard let store, !isSavingSettings else { return }
+        let changed = settings.syncFrequency != frequency
+        isSavingSettings = true
+        defer { isSavingSettings = false }
+        do {
+            try await store.updateSettings { $0.syncFrequency = frequency }
+            settings.syncFrequency = frequency
+            backendFeedback = HealthActionFeedback(kind: .success, message: "Background sync frequency saved.")
+            if changed {
+                backgroundSchedulingTask?.cancel()
+                backgroundSyncScheduler.cancel()
+            }
+            updateAutomaticSyncScheduling()
+            await startObserversIfPossible()
+        } catch {
+            backendFeedback = .failure(userMessage(from: error))
+        }
     }
 
     var canEditSyncOnOpen: Bool {
@@ -1291,24 +1302,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    func applySyncFrequency() async {
-        guard !isSyntheticDiagnosticsFixture else { return }
-        guard let store, !isSavingSettings else { return }
-        isSavingSettings = true
-        defer { isSavingSettings = false }
-        do {
-            let frequency = settings.syncFrequency
-            try await store.updateSettings { $0.syncFrequency = frequency }
-            backendFeedback = HealthActionFeedback(kind: .success, message: "Background sync frequency saved.")
-            await startObserversIfPossible()
-            backgroundSchedulingTask?.cancel()
-            backgroundSyncScheduler.cancel()
-            restartPeriodicSync()
-        } catch {
-            backendFeedback = .failure(userMessage(from: error))
-        }
-    }
-
     func performBackgroundSync() async {
         guard !isSyntheticDiagnosticsFixture else { return }
         let enteredAt = Date()
@@ -1317,7 +1310,7 @@ final class AppState: ObservableObject {
         let diagnostic = await beginSyncDiagnostic(
             source: .bgAppRefresh, occurredAt: enteredAt, appState: appStateAtEntry
         )
-        restartPeriodicSync()
+        updateAutomaticSyncScheduling()
         await backgroundSchedulingTask?.value
         guard !Task.isCancelled else {
             await finishSyncDiagnostic(diagnostic, outcome: .interrupted, detail: "The background task ended before sync began.")
@@ -1331,7 +1324,7 @@ final class AppState: ObservableObject {
         let enteredAt = Date()
         let appStateAtEntry = diagnosticsAppState
         await bootstrap()
-        restartPeriodicSync()
+        updateAutomaticSyncScheduling()
         let diagnostic = await beginSyncDiagnostic(
             source: .appOpen, occurredAt: enteredAt, appState: appStateAtEntry
         )
@@ -1340,7 +1333,7 @@ final class AppState: ObservableObject {
 
     func sceneDidEnterBackground() {
         guard !isSyntheticDiagnosticsFixture else { return }
-        restartPeriodicSync()
+        updateAutomaticSyncScheduling()
     }
 
     private func runAutomaticSync(source: SyncDiagnosticSource, occurredAt: Date = Date()) async {
@@ -1521,7 +1514,7 @@ final class AppState: ObservableObject {
         shouldShowOnboarding = false
         permissionSummary = "Requested"
         await startObserversIfPossible()
-        restartPeriodicSync()
+        updateAutomaticSyncScheduling()
     }
 
     private func shouldReadWorkoutRoutes(destination: String?, appVersion: String) async -> Bool {
@@ -1655,17 +1648,17 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func restartPeriodicSync() {
-        periodicSyncTask?.cancel()
+    private func updateAutomaticSyncScheduling() {
+        let frequency = canRunBackgroundSync ? settings.syncFrequency : nil
+        updatePeriodicSyncTimer(frequency: frequency)
         backgroundSchedulingTask?.cancel()
-        guard canRunBackgroundSync, let interval = settings.syncFrequency.intervalSeconds else {
+        guard let frequency else {
             backgroundSyncScheduler.cancel()
             Task { @MainActor [weak self] in
                 await self?.persistBackgroundSchedule(at: nil, error: nil)
             }
             return
         }
-        let frequency = settings.syncFrequency
         backgroundSchedulingTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1684,12 +1677,25 @@ final class AppState: ObservableObject {
                 // A newer scheduling request superseded this one.
             }
         }
-        periodicSyncTask = Task { [weak self] in
+    }
+
+    private func updatePeriodicSyncTimer(frequency: SyncFrequency?) {
+        // Re-requesting a system refresh must not postpone an unchanged in-app timer.
+        guard frequency != periodicSyncFrequency else { return }
+        periodicSyncTask?.cancel()
+        periodicSyncTask = nil
+        periodicSyncFrequency = frequency
+        guard let interval = frequency?.intervalSeconds else { return }
+        periodicSyncTask = Task { [weak self, waitForPeriodicSync] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: interval * 1_000_000_000)
-                guard !Task.isCancelled else { return }
-                // Restarting the timer must not cancel a sync it already started.
-                await Task { await self?.runAutomaticSync(source: .periodicTimer) }.value
+                do {
+                    try await waitForPeriodicSync(.seconds(interval))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, let self else { return }
+                // Changing the cadence must not cancel a sync the timer already started.
+                await Task { await self.runAutomaticSync(source: .periodicTimer) }.value
             }
         }
     }

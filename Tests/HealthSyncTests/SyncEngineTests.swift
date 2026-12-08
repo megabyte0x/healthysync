@@ -1643,6 +1643,33 @@ private final class MemoryKeychain: TokenProviding {
 }
 
 @MainActor
+private final class ControlledPeriodicSyncSleep {
+    private(set) var intervals: [Duration] = []
+    private(set) var cancellationCount = 0
+    private var ticks: [AsyncStream<Void>.Continuation] = []
+
+    func wait(for interval: Duration) async throws {
+        let (stream, tick) = AsyncStream<Void>.makeStream()
+        intervals.append(interval)
+        ticks.append(tick)
+        var iterator = stream.makeAsyncIterator()
+        guard await iterator.next() != nil else {
+            if Task.isCancelled { cancellationCount += 1 }
+            throw CancellationError()
+        }
+    }
+
+    func fire(_ index: Int) {
+        ticks[index].yield(())
+        ticks[index].finish()
+    }
+
+    func finish() {
+        ticks.forEach { $0.finish() }
+    }
+}
+
+@MainActor
 final class StorageOptInAppStateTests: XCTestCase {
     private let customTokenID = UUID()
 
@@ -2082,6 +2109,104 @@ final class StorageOptInAppStateTests: XCTestCase {
         XCTAssertEqual(appState.lastBackgroundWake?.outcome, .completed)
     }
 
+    func testHourlyTimerUploadsAfterLifecycleTransitionsWithoutSyncOnOpen() async throws {
+        let url = databaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let destination = "https://mine.example"
+        var settings = syncReadySettings(mode: .customBackend, backendURL: destination)
+        settings.syncFrequency = .hourlyBestEffort
+        settings.syncOnOpenEnabled = false
+        try await store.saveSettings(settings)
+        let now = Date()
+        let metric = HealthMetric(
+            id: "timer-fixture", type: "step_count", value: 123, unit: "count",
+            startAt: now.addingTimeInterval(-60), endAt: now,
+            sourceName: "Synthetic fixture", sourceBundleID: nil, metadata: [:]
+        )
+        let payload = SyncPayload(
+            deviceID: "synthetic-device", exportID: UUID(), generatedAt: now,
+            timezone: "UTC", source: "synthetic_fixture", schemaVersion: 1,
+            dateRange: SyncDateRange(start: metric.startAt, end: now), metrics: [metric], workouts: []
+        )
+        try await store.enqueueBatch(SyncBatch(payload: payload, destination: destination))
+        let keychain = MemoryKeychain()
+        keychain.tokens[customTokenID] = "local-test-token"
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NetworkRecordingURLProtocol.self]
+        let sleep = ControlledPeriodicSyncSleep()
+        defer { sleep.finish() }
+        let appState = AppState(
+            storeURL: url, keychain: keychain, apiSession: URLSession(configuration: configuration),
+            waitForPeriodicSync: { try await sleep.wait(for: $0) }
+        )
+
+        await appState.bootstrap()
+        for _ in 0..<200 where sleep.intervals.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(sleep.intervals, [.seconds(3_600)])
+        guard !sleep.intervals.isEmpty else { return }
+
+        appState.setScenePhase(.active)
+        await appState.sceneDidBecomeActive()
+        appState.setScenePhase(.background)
+        appState.sceneDidEnterBackground()
+        appState.setScenePhase(.active)
+        await appState.sceneDidBecomeActive()
+        XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+        XCTAssertEqual(sleep.intervals, [.seconds(3_600)])
+
+        sleep.fire(0)
+        for _ in 0..<200 where sleep.intervals.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(sleep.intervals, [.seconds(3_600), .seconds(3_600)])
+        XCTAssertEqual(NetworkRecordingURLProtocol.requests, ["https://mine.example/api/apple-health/sync"])
+        XCTAssertEqual(appState.status.pendingUploadCount, 0)
+        XCTAssertNotNil(appState.status.lastSuccessfulSyncAt)
+        let history = try await store.recentSyncDiagnostics()
+        let timer = try XCTUnwrap(history.first { $0.source == .periodicTimer })
+        XCTAssertEqual(timer.outcome, .completed)
+        XCTAssertFalse(timer.isBackgroundWake)
+        XCTAssertEqual(history.first { $0.source == .appOpen }?.outcome, .skipped)
+    }
+
+    func testFrequencySelectionPersistsAndReplacesOrStopsTheTimer() async throws {
+        let url = databaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        var settings = syncReadySettings(mode: .customBackend, backendURL: "https://mine.example")
+        settings.syncFrequency = .dailyBestEffort
+        try await store.saveSettings(settings)
+        let keychain = MemoryKeychain()
+        keychain.tokens[customTokenID] = "local-test-token"
+        let sleep = ControlledPeriodicSyncSleep()
+        defer { sleep.finish() }
+        let appState = AppState(storeURL: url, keychain: keychain, waitForPeriodicSync: { try await sleep.wait(for: $0) })
+
+        await appState.bootstrap()
+        for _ in 0..<200 where sleep.intervals.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await appState.setSyncFrequency(.hourlyBestEffort)
+        for _ in 0..<200 where sleep.intervals.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(sleep.intervals, [.seconds(86_400), .seconds(3_600)])
+        let hourly = try await store.loadSettings()
+        XCTAssertEqual(hourly.syncFrequency, .hourlyBestEffort)
+
+        await appState.setSyncFrequency(.manualOnly)
+        let off = try await store.loadSettings()
+        XCTAssertEqual(off.syncFrequency, .manualOnly)
+        await appState.sceneDidBecomeActive()
+        for _ in 0..<200 where sleep.cancellationCount < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(sleep.intervals.count, 2)
+        XCTAssertEqual(sleep.cancellationCount, 2)
+    }
+
     func testOverlappingSceneActivationsCoalesceIntoOneIncrementalRun() async throws {
         let url = databaseURL()
         let store = try SQLiteLocalStore(url: url)
@@ -2116,7 +2241,7 @@ final class StorageOptInAppStateTests: XCTestCase {
         XCTAssertEqual(NetworkRecordingURLProtocol.requests.count, 1)
     }
 
-    func testSelectingHostedDraftAndApplyingFrequencyNeverUploadsToHosted() async throws {
+    func testSelectingHostedDraftAndChangingFrequencyNeverUploadsToHosted() async throws {
         let url = databaseURL()
         let store = try SQLiteLocalStore(url: url)
         try await store.saveSettings(syncReadySettings(mode: .customBackend, backendURL: "https://mine.example"))
@@ -2134,7 +2259,6 @@ final class StorageOptInAppStateTests: XCTestCase {
         _ = await appState.syncIncremental()
         await appState.sceneDidBecomeActive()
         await appState.setSyncFrequency(.dailyBestEffort)
-        await appState.applySyncFrequency()
         await appState.performBackgroundSync()
 
         XCTAssertEqual(modeDraft, .hostedHealthSync)
@@ -2169,7 +2293,7 @@ final class StorageOptInAppStateTests: XCTestCase {
         XCTAssertEqual(NetworkRecordingURLProtocol.requests, ["https://reject.example/api/apple-health/sync"])
         XCTAssertEqual(appState.lastError, APIClientError.invalidResponse.userMessage)
         XCTAssertEqual(appState.backendFeedback?.kind, .error)
-        await appState.applySyncFrequency()
+        await appState.setSyncFrequency(.dailyBestEffort)
         let persisted = try await store.loadSettings()
         XCTAssertEqual(persisted.backendURL, "https://mine.example")
         XCTAssertEqual(persisted.customTokenID, customTokenID)

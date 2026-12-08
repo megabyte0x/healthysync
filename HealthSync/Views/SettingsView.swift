@@ -680,6 +680,11 @@ struct SettingsView: View {
                 .disabled(appState.isSavingSettings)
             }
 
+            Text("iOS decides when to run in the background. Hourly and daily are not guaranteed upload intervals.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
             Toggle(
                 "Sync when I open the app",
                 isOn: Binding(
@@ -693,14 +698,6 @@ struct SettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                Task { await appState.applySyncFrequency() }
-            } label: {
-                Label("Apply frequency", systemImage: "clock.arrow.circlepath")
-            }
-            .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.successGreen, filled: false))
-            .disabled(appState.isSavingSettings)
 
             SettingsDivider()
 
