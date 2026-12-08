@@ -68,6 +68,24 @@ final class DailyHealthStatisticsTests: XCTestCase {
         XCTAssertTrue(result.metrics[0].samples.isEmpty)
     }
 
+    func testSkippedMidnightAnchorsToAnActualMidnight() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Sao_Paulo"))
+        let midday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2018, month: 11, day: 4, hour: 12)))
+        let day = try XCTUnwrap(calendar.dateInterval(of: .day, for: midday))
+        XCTAssertEqual(calendar.component(.hour, from: day.start), 1)
+        XCTAssertEqual(calendar.component(.hour, from: day.end), 0)
+        XCTAssertEqual(HealthKitManager.dailyStatisticsAnchor(start: day.start, calendar: calendar), day.end)
+        XCTAssertEqual(HealthKitManager.dailyStatisticsAnchor(start: day.end, calendar: calendar), day.end)
+
+        let result = try await DailyHealthStatisticsExport.read(
+            metrics: [.steps], start: day.start, end: day.end, timezone: calendar.timeZone.identifier, now: { day.end }
+        ) { _, _, _, _, _ in
+            [self.sample(start: day.start, end: day.end)]
+        }
+        XCTAssertEqual(result.metrics[0].samples.first?.endAt, day.end)
+    }
+
     func testPartialDayPredicateIncludesMidnightOverlapButExcludesFutureSamples() throws {
         let cutoff = start.addingTimeInterval(43200)
         let end = start.addingTimeInterval(86400)

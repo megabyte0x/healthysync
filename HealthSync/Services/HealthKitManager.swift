@@ -797,6 +797,7 @@ final class HealthKitManager: HealthKitSyncReading {
     ) async throws -> [HealthQuantitySampleDTO] {
         guard isHealthDataAvailable else { throw HealthKitManagerError.healthDataUnavailable }
         let predicate = Self.dailyStatisticsPredicate(start: start, end: end, dataThrough: dataThrough)
+        let anchor = Self.dailyStatisticsAnchor(start: start, calendar: calendar)
         var result: [HealthQuantitySampleDTO] = []
         for type in types.sorted(by: { $0.rawValue < $1.rawValue }) {
             try Task.checkCancellation()
@@ -805,11 +806,18 @@ final class HealthKitManager: HealthKitSyncReading {
             }
             result += try await aggregatedQuantitySamples(
                 for: type, start: start, end: end, strategy: .dailySum,
-                calendar: calendar, queryPredicate: predicate
+                calendar: calendar, queryPredicate: predicate, queryAnchor: anchor
             )
         }
         try Task.checkCancellation()
         return result
+    }
+
+    static func dailyStatisticsAnchor(start: Date, calendar: Calendar) -> Date {
+        let midnight = DateComponents(hour: 0, minute: 0, second: 0)
+        if calendar.date(start, matchesComponents: midnight) { return start }
+        // A skipped midnight must not shift every bucket to 01:00.
+        return calendar.nextDate(after: start, matching: midnight, matchingPolicy: .strict) ?? start
     }
 
     static func dailyStatisticsPredicate(start: Date, end: Date, dataThrough: Date) -> NSPredicate {
@@ -826,7 +834,8 @@ final class HealthKitManager: HealthKitSyncReading {
         strategy: BackfillQuantityAggregationStrategy,
         calendar: Calendar = .current,
         requestedRange: SyncDateRange? = nil,
-        queryPredicate: NSPredicate? = nil
+        queryPredicate: NSPredicate? = nil,
+        queryAnchor: Date? = nil
     ) async throws -> [HealthQuantitySampleDTO] {
         if queryPredicate == nil, let backfillAggregateReader {
             return try await backfillAggregateReader(type, start, end, strategy, calendar)
@@ -838,7 +847,7 @@ final class HealthKitManager: HealthKitSyncReading {
             throw HealthKitManagerError.unsupportedType(type)
         }
 
-        let dayStart = calendar.startOfDay(for: start)
+        let anchor = queryAnchor ?? calendar.startOfDay(for: start)
         let chunk = SyncDateRange(start: start, end: end)
         let predicate = queryPredicate ?? Self.backfillAggregatePredicate(chunk: chunk, requestedRange: requestedRange ?? chunk)
         let collection = try await statisticsCollection(
@@ -846,7 +855,7 @@ final class HealthKitManager: HealthKitSyncReading {
             quantityType: quantityType,
             predicate: predicate,
             options: strategy.statisticsOptions,
-            anchorDate: dayStart,
+            anchorDate: anchor,
             intervalComponents: DateComponents(calendar: calendar, timeZone: calendar.timeZone, day: 1)
         )
 
