@@ -826,13 +826,23 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
            try latestBackgroundWakeSnapshot().map({ entry.id == $0.id || entry.occurredAt > $0.occurredAt }) ?? true {
             try saveLatestBackgroundWakeSnapshot(entry)
         }
+        if let status = LastSyncStatus(entry: entry) {
+            try saveLastSyncStatus(status)
+        }
     }
 
     func latestBackgroundWake() async throws -> SyncDiagnosticEntry? {
         try latestBackgroundWakeSnapshot()
     }
 
-    func recentSyncDiagnostics(limit: Int = 20) async throws -> [SyncDiagnosticEntry] {
+    func latestFinishedSync() throws -> LastSyncStatus? {
+        if let snapshot = try lastSyncStatusSnapshot() { return snapshot }
+        return try recentSyncDiagnostics()
+            .compactMap(LastSyncStatus.init(entry:))
+            .max { $0.finishedAt < $1.finishedAt }
+    }
+
+    func recentSyncDiagnostics(limit: Int = 20) throws -> [SyncDiagnosticEntry] {
         let statement = try prepare("""
         SELECT id, occurred_at, finished_at, kind, source, app_state, outcome, detail, failure_category
         FROM sync_diagnostics ORDER BY occurred_at DESC, rowid DESC LIMIT ?
@@ -841,7 +851,10 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         sqlite3_bind_int(statement, 1, Int32(min(max(limit, 0), 20)))
 
         var entries: [SyncDiagnosticEntry] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else { throw SQLiteStoreError.statementFailed(Self.message(from: db)) }
             guard
                 let id = UUID(uuidString: columnText(statement, 0)),
                 let kind = SyncDiagnosticKind(rawValue: columnText(statement, 3)),
@@ -870,6 +883,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
     }
 
     func markUnfinishedSyncDiagnosticsInterrupted(at date: Date = Date()) async throws {
+        let interruptedSync = try recentSyncDiagnostics().first { $0.kind == .sync && $0.outcome == .started }
         let statement = try prepare("""
         UPDATE sync_diagnostics SET finished_at = ?, outcome = ?, detail = ? WHERE outcome = ?
         """)
@@ -879,12 +893,28 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         try bindText("App stopped before this callback finished.", to: statement, at: 3)
         try bindText(SyncDiagnosticOutcome.started.rawValue, to: statement, at: 4)
         try stepDone(statement)
+        if var interruptedSync {
+            interruptedSync.finishedAt = date
+            interruptedSync.outcome = .interrupted
+            if let status = LastSyncStatus(entry: interruptedSync) { try saveLastSyncStatus(status) }
+        }
         if var latestWake = try latestBackgroundWakeSnapshot(), latestWake.outcome == .started {
             latestWake.finishedAt = date
             latestWake.outcome = .interrupted
             latestWake.detail = "App stopped before this callback finished."
             try saveLatestBackgroundWakeSnapshot(latestWake)
         }
+    }
+
+    private func lastSyncStatusSnapshot() throws -> LastSyncStatus? {
+        guard let value = try selectSetting("last_sync_status") else { return nil }
+        return try JSONDecoder().decode(LastSyncStatus.self, from: Data(value.utf8))
+    }
+
+    private func saveLastSyncStatus(_ status: LastSyncStatus) throws {
+        if let saved = try lastSyncStatusSnapshot(), saved.finishedAt > status.finishedAt { return }
+        let encoded = try JSONEncoder().encode(status)
+        try upsertSetting(key: "last_sync_status", value: String(decoding: encoded, as: UTF8.self))
     }
 
     private func latestBackgroundWakeSnapshot() throws -> SyncDiagnosticEntry? {

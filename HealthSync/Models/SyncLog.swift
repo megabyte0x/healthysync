@@ -32,6 +32,7 @@ enum SyncDiagnosticSource: String, Codable, CaseIterable, Equatable {
     case bgAppRefresh
     case appOpen
     case manual
+    case shortcut
     case periodicTimer
 
     var label: String {
@@ -40,6 +41,7 @@ enum SyncDiagnosticSource: String, Codable, CaseIterable, Equatable {
         case .bgAppRefresh: "BGAppRefresh"
         case .appOpen: "App open"
         case .manual: "Manual"
+        case .shortcut: "Shortcuts"
         case .periodicTimer: "Automatic timer"
         }
     }
@@ -85,6 +87,7 @@ enum SyncDiagnosticOutcome: String, Codable, Equatable {
     case started
     case completed
     case noData
+    case pending
     case skipped
     case failed
     case interrupted
@@ -94,10 +97,23 @@ enum SyncDiagnosticOutcome: String, Codable, Equatable {
         case .started: "In progress"
         case .completed: "Completed"
         case .noData: "No data"
+        case .pending: "Uploads pending"
         case .skipped: "Skipped"
         case .failed: "Failed"
         case .interrupted: "Interrupted"
         }
+    }
+}
+
+struct LastSyncStatus: Codable, Equatable {
+    let finishedAt: Date
+    let outcome: SyncDiagnosticOutcome
+
+    init?(entry: SyncDiagnosticEntry) {
+        guard entry.kind == .sync, let finishedAt = entry.finishedAt,
+              entry.outcome != .started, entry.outcome != .skipped else { return nil }
+        self.finishedAt = finishedAt
+        self.outcome = entry.outcome
     }
 }
 

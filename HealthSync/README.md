@@ -24,6 +24,12 @@ Choose a storage destination during onboarding. For local testing, use the [pers
 - The first launch after the credential-binding upgrade discards older pending batches whose approved credentials cannot be established. Existing custom backends require re-entering the token and choosing **Save and Test** once. Changing a destination or its upload token discards its pending queue, even at the same URL. HealthKit data, saved categories and local anchors are kept. Use an explicit backfill for any missing records you intend to send to the confirmed destination.
 - New installs use hourly best-effort background sync. After confirming storage and completing Apple Health setup, use **Keep Screen On & Sync** on the Dashboard to start the first import. HealthKit observers, `BGAppRefreshTask`, and in-app checks can start subsequent syncs. Setting background sync to **Off** cancels scheduled app refreshes and HealthKit background delivery; **Sync when I open the app** remains an independent option. Lock state, Low Power Mode, reboots, force-quitting, and system scheduling can delay background runs. Verify background delivery on an iPhone, not the simulator.
 
+### Apple Shortcuts
+
+- **Sync Now** opens HealthSync and runs an incremental sync.
+- **Sync Now in Background** runs the same incremental sync without opening HealthSync if iOS runs the action. Finish initial import and save your destination and credentials first. The iPhone must be unlocked; iOS may ask you to unlock or may not run the automation at all. HealthKit may deny protected reads if the device locks before they finish. A schedule or a Shortcuts trigger is not a delivery guarantee.
+- **Get Last Sync Status** returns the time and result of the most recent recorded finished sync, across all sync sources. It does not start a sync or return health records, credentials, addresses or error details. It also requires an unlocked iPhone.
+
 ### Historical sync
 
 **Daily summaries** is the default. **Original blood oxygen & HRV** exports individual blood oxygen and HRV samples with their IDs, timestamps, units, source, and metadata. Other quantity metrics still use HealthKit daily sums or averages. Blood oxygen records are discrete readings, not continuous monitoring.

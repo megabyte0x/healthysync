@@ -350,7 +350,7 @@ actor IncrementalSyncRunner {
     @discardableResult
     func run(
         types: Set<HealthDataType>, configuration: UploadConfiguration, now: Date = Date(), calendar: Calendar = .current,
-        includeWorkoutRoutes: Bool = false, isInitialImport: Bool = false,
+        includeWorkoutRoutes: Bool = false, isInitialImport: Bool = false, requiresReadableHealthData: Bool = false,
         onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
     ) async throws -> IncrementalSyncResult {
         try Task.checkCancellation()
@@ -369,7 +369,7 @@ actor IncrementalSyncRunner {
                 appVersion: configuration.workoutRouteCapabilityVersion
             )
         }
-        if routesEnabled {
+        if routesEnabled && !requiresReadableHealthData {
             let routeUpload = try await engine.uploadPendingWorkoutRoutes(configuration: configuration)
             foundData = routeUpload.uploadedCount > 0
             acknowledgedUpload = foundData
@@ -404,7 +404,9 @@ actor IncrementalSyncRunner {
             )
         } catch {
             try Task.checkCancellation()
-            _ = try? await retryPending(configuration: configuration, now: now)
+            if !requiresReadableHealthData {
+                _ = try? await retryPending(configuration: configuration, now: now)
+            }
             throw error
         }
         try Task.checkCancellation()
@@ -465,7 +467,9 @@ actor IncrementalSyncRunner {
                 recent = try await reader.fetchSamples(types: recentTypes, start: start, end: now)
             } catch {
                 try Task.checkCancellation()
-                _ = try? await retryPending(configuration: configuration, now: now)
+                if !requiresReadableHealthData {
+                    _ = try? await retryPending(configuration: configuration, now: now)
+                }
                 throw error
             }
             try Task.checkCancellation()
