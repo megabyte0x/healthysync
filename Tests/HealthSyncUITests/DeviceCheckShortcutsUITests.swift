@@ -9,6 +9,10 @@ final class DeviceCheckShortcutsUITests: XCTestCase {
     @MainActor
     func testCreateHelperShortcuts() throws {
         let env = ProcessInfo.processInfo.environment
+        if let names = env["HEALTHSYNC_DC_SHORTCUTS_DELETE"] {
+            for name in names.split(separator: ";").map(String.init) { try deleteShortcuts(named: name) }
+            return
+        }
         guard let spec = env["HEALTHSYNC_DC_SHORTCUTS"] else {
             throw XCTSkip("Run through scripts/device-checks/healthsync_device_checks.py")
         }
@@ -28,10 +32,20 @@ final class DeviceCheckShortcutsUITests: XCTestCase {
             if tab.waitForExistence(timeout: 5) { tab.tap() }
             return true
         }
-        if shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
-            .waitForExistence(timeout: 3) {
-            note("\(name): already exists")
-            return
+        let existing = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+        if existing.waitForExistence(timeout: 3) {
+            guard ProcessInfo.processInfo.environment["HEALTHSYNC_DC_SHORTCUTS_REPLACE"] == "1" else {
+                note("\(name): already exists")
+                return
+            }
+            try step("delete existing \(name)") {
+                existing.press(forDuration: 1.5)
+                snapshot("context-menu")
+                guard tapFirst(["Delete"], in: shortcuts) else { return false }
+                _ = tapFirst(["Delete Shortcut", "Delete"], in: shortcuts)
+                sleep(1)
+                return true
+            }
         }
         try step("new shortcut") {
             let button = shortcuts.buttons["main.button.newshortcut"]
@@ -60,6 +74,7 @@ final class DeviceCheckShortcutsUITests: XCTestCase {
             }
             return false
         }
+        if action == "Log Health Sample" { try configureLogSteps() }
         try step("rename to \(name)") {
             let title = shortcuts.buttons.matching(NSPredicate(format: "label ENDSWITH ', Actions Menu'")).firstMatch
             guard title.waitForExistence(timeout: 5) else { return false }
@@ -87,6 +102,88 @@ final class DeviceCheckShortcutsUITests: XCTestCase {
                 .waitForExistence(timeout: 5)
         }
         note("\(name): created with \(action)")
+    }
+
+    /// Deletes every shortcut whose name equals `name` or starts with "`name` " (Shortcuts' numbered copies).
+    private func deleteShortcuts(named name: String) throws {
+        shortcuts.terminate()
+        shortcuts.launch()
+        let tab = shortcuts.tabBars.buttons["Shortcuts"]
+        if tab.waitForExistence(timeout: 5) { tab.tap() }
+        var deleted = 0
+        for _ in 0..<10 {
+            let match = shortcuts.cells.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + " ")).firstMatch
+            guard match.waitForExistence(timeout: 3) else { break }
+            match.press(forDuration: 1.5)
+            guard tapFirst(["Delete"], in: shortcuts) else { break }
+            _ = tapFirst(["Delete Shortcut", "Delete"], in: shortcuts)
+            deleted += 1
+            sleep(1)
+        }
+        note("Deleted \(deleted) shortcut(s) named \(name)")
+    }
+
+    /// Log Health Sample → Type: Steps, Value: 13 (date defaults to now).
+    private func configureLogSteps() throws {
+        try step("choose sample type") {
+            let row = shortcuts.otherElements.matching(NSPredicate(format: "identifier ENDSWITH 'WFQuantitySampleType'")).firstMatch
+            guard row.waitForExistence(timeout: 5) else { return false }
+            let choose = row.buttons.firstMatch
+            (choose.exists ? choose : row).tap()
+            sleep(2)
+            snapshot("type-picker")
+            // The picker is a long alphabetical list; scroll until the exact "Steps" row is tappable.
+            let cell = shortcuts.cells.containing(NSPredicate(format: "label == 'Steps'")).firstMatch
+            let list = shortcuts.tables.firstMatch.exists ? shortcuts.tables.firstMatch : shortcuts.collectionViews.firstMatch
+            for _ in 0..<60 {
+                // Rows under the floating search bar report hittable but the tap lands on the bar.
+                if cell.exists, cell.frame.minY > 160, cell.frame.maxY < 620 {
+                    cell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    sleep(1)
+                    return !shortcuts.navigationBars["What type of health sample are you logging?"].exists
+                }
+                if cell.exists, cell.frame.maxY >= 620, cell.frame.minY < 1000 {
+                    list.swipeUp(velocity: 200)
+                } else if cell.exists, cell.frame.minY <= 160, cell.frame.minY > -400 {
+                    list.swipeDown(velocity: 200)
+                } else {
+                    list.swipeUp(velocity: .default)
+                }
+            }
+            return false
+        }
+        snapshot("after-type")
+        let allowAccess = shortcuts.buttons["Allow Access"]
+        if allowAccess.waitForExistence(timeout: 3) {
+            try step("allow Shortcuts to write Steps") {
+                allowAccess.tap()
+                sleep(2)
+                snapshot("health-sheet")
+                // HealthKit sheet: "Turn On All" (or the Steps switch), then "Allow".
+                var acted = false
+                for _ in 0..<15 {
+                    if tapFirst(["Turn On All", "Turn On All Categories"], in: shortcuts) { acted = true; continue }
+                    let allow = shortcuts.navigationBars.buttons["Allow"]
+                    if allow.exists, allow.isEnabled { allow.tap(); sleep(2); return true }
+                    if tapFirst(["Allow"], in: shortcuts) { sleep(2); return true }
+                    sleep(1)
+                }
+                return acted && !allowAccess.exists
+            }
+            snapshot("after-allow")
+        }
+        try step("enter value") {
+            let row = shortcuts.otherElements.matching(NSPredicate(format: "identifier ENDSWITH 'WFQuantitySampleQuantity'")).firstMatch
+            guard row.waitForExistence(timeout: 5) else { return false }
+            row.tap()
+            sleep(1)
+            let field = [row.textFields.firstMatch, shortcuts.textFields.firstMatch].first { $0.exists }
+            guard let field else { return false }
+            field.typeText("13")
+            snapshot("value")
+            _ = tapFirst(["Done"], in: shortcuts)
+            return true
+        }
     }
 
     // MARK: Helpers

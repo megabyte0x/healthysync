@@ -643,7 +643,9 @@ def check_meg82(s: Session) -> None:
         s.pause("Set Settings > Display & Brightness > Auto-Lock to Never on the test iPhone, plug it into power, "
                 "keep Low Power Mode off and Background App Refresh on for HealthSync.")
 
-    if s.args.timer_seconds:
+    if s.args.background_only:
+        pass
+    elif s.args.timer_seconds:
         meg82_fast_foreground(s, s.args.timer_seconds)
     else:
         meg82_foreground(s, fg_minutes)
@@ -765,6 +767,7 @@ def main() -> int:
     parser.add_argument("--manual-consent", action="store_true", help="Tap consent prompts yourself")
     parser.add_argument("--no-shortcuts", action="store_true", help="The helper shortcuts are not set up")
     parser.add_argument("--skip-lock-test", action="store_true")
+    parser.add_argument("--background-only", action="store_true", help="MEG-82: run only the background window")
     parser.add_argument("--log-steps-shortcut", action="store_true",
                         help=f"MEG-82: a “{SHORTCUT_LOG_STEPS}” shortcut (Log Health Sample → Steps) exists for fresh background data")
     parser.add_argument("--foreground-minutes", type=int, default=65)
