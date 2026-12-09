@@ -24,6 +24,12 @@ Choose a storage destination during onboarding. For local testing, use the [pers
 - The first launch after the credential-binding upgrade discards older pending batches whose approved credentials cannot be established. Existing custom backends require re-entering the token and choosing **Save and Test** once. Changing a destination or its upload token discards its pending queue, even at the same URL. HealthKit data, saved categories and local anchors are kept. Use an explicit backfill for any missing records you intend to send to the confirmed destination.
 - New installs use hourly best-effort background sync. After confirming storage and completing Apple Health setup, use **Keep Screen On & Sync** on the Dashboard to start the first import. HealthKit observers, `BGAppRefreshTask`, and in-app checks can start subsequent syncs. Settings saves the background frequency as soon as you choose it. **Off** cancels scheduled app refreshes and HealthKit background delivery; **Sync when I open the app** remains an independent option. iOS decides when to wake the app; hourly is not a guaranteed upload interval. **Background Wake Diagnostics** distinguishes a refresh request, an actual wake, and an upload. Verify background delivery on an iPhone, not the simulator.
 
+### Apple Shortcuts
+
+- **Sync Now** opens HealthSync and runs an incremental sync.
+- **Sync Now in Background** runs the same incremental sync without opening HealthSync if iOS runs the action. Finish initial import and save your destination and credentials first. The iPhone must be unlocked; iOS may ask you to unlock or may not run the automation at all. HealthKit may deny protected reads if the device locks before they finish. A schedule or a Shortcuts trigger is not a delivery guarantee.
+- **Get Last Sync Status** returns the time and result of the most recent recorded finished sync, across all sync sources. It does not start a sync or return health records, credentials, addresses or error details. It also requires an unlocked iPhone.
+
 ### Historical sync
 
 **Daily summaries** is the default. **Original blood oxygen & HRV** exports individual blood oxygen and HRV samples with their IDs, timestamps, units, source, and metadata. Other quantity metrics still use HealthKit daily sums or averages. Blood oxygen records are discrete readings, not continuous monitoring.
@@ -31,6 +37,29 @@ Choose a storage destination during onboarding. For local testing, use the [pers
 Both modes process up to 30 days at a time. Original samples are read in pages of up to 100 records and each page is queued and uploaded before reading the next. In original mode, workouts and category samples are selected by start time and retain their full end time. Sleep still uses overlap queries. Tap **Keep Screen On & Sync** and leave HealthSync open. The progress bar stays visible across tabs, and your iPhone resumes normal Auto-Lock when the sync finishes, is stopped, or HealthSync leaves the foreground.
 
 Backfill does not delete previously uploaded daily summaries. When reading data, distinguish original samples from daily records with both a `healthkit:aggregate:` ID and `metadata.aggregation`; do not add the two together.
+
+## Shortcuts: daily statistics
+
+**Get Daily Health Statistics** returns a fresh JSON snapshot of steps, active energy,
+and resting energy for the selected local days. Start and exclusive end must be midnight
+in the supplied IANA time zone; an empty time zone uses the device's current zone.
+For today's result, select today's midnight through tomorrow's midnight. The snapshot
+excludes records ending after the read starts when the requested period hasn't ended.
+It reports the start and completion of the read and doesn't claim the current day or
+available data is complete. Daily intervals still show their full calendar boundaries.
+
+The action uses merged HealthKit cumulative statistics. It preserves fractional counts,
+includes samples overlapping day boundaries, and does not add individual device samples.
+Existing read permission is required. Empty categories remain empty rather than becoming
+zero; HealthKit does not reveal whether read access was denied. Device-lock errors propagate.
+It does not upload data, modify settings, advance anchors, or touch the pending queue.
+
+The JSON format is `healthysync.daily-statistics.v1`, with `captured_at`,
+`read_completed_at`, `data_through` (the earlier of the requested end and read start),
+`timezone`, `period.from`, `period.to`, and `metrics`.
+Each metric has its existing identifier, `aggregation: healthkit_cumulative_sum`, and
+`samples` containing `value`, `unit`, `source`, `start_at`, and `end_at`.
+Shortcuts can pass this JSON to the user's chosen destination.
 
 ## Tests
 

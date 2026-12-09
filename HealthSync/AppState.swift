@@ -247,11 +247,13 @@ struct SyncDiagnosticCompletion: Equatable {
 }
 
 enum SyncNowOutcome: Equatable {
+    case deviceLocked
     case healthDataUnavailable
     case permissionsRequired
     case healthTypesRequired
     case initialImportRequired
     case alreadyRunning
+    case interrupted
     case completed
     case noNewData
     case uploadsPending(Int)
@@ -259,6 +261,8 @@ enum SyncNowOutcome: Equatable {
 
     var dialogMessage: String {
         switch self {
+        case .deviceLocked:
+            "Unlock your iPhone and run Sync Now again; sync requires access to protected data."
         case .healthDataUnavailable:
             "Apple Health isn't available on this device. Use a device that supports HealthKit."
         case .permissionsRequired:
@@ -269,6 +273,8 @@ enum SyncNowOutcome: Equatable {
             "Open HealthSync and finish the initial import before using Sync Now."
         case .alreadyRunning:
             "A sync is already running. Try Sync Now again after it finishes."
+        case .interrupted:
+            "Sync was stopped before it completed."
         case .completed:
             "Sync completed. The configured destination acknowledged all submitted uploads."
         case .noNewData:
@@ -372,6 +378,7 @@ final class AppState: ObservableObject {
     private let apiSession: URLSession
     private let incrementalSyncReader: (any HealthKitSyncReading)?
     private let healthDataAvailable: () -> Bool
+    private let protectedDataAvailable: @MainActor () -> Bool
     private let setIdleTimerDisabled: @MainActor (Bool) -> Void
     private var scenePhase: ScenePhase = .inactive
     private var keepsScreenAwake = false
@@ -388,6 +395,7 @@ final class AppState: ObservableObject {
         storeURL: URL? = nil, keychain: any TokenProviding = KeychainStore(), apiSession: URLSession = .shared,
         incrementalSyncReader: (any HealthKitSyncReading)? = nil,
         healthDataAvailable: @escaping () -> Bool = { HKHealthStore.isHealthDataAvailable() },
+        protectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
         setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 },
         waitForPeriodicSync: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
@@ -396,6 +404,7 @@ final class AppState: ObservableObject {
         self.apiSession = apiSession
         self.incrementalSyncReader = incrementalSyncReader
         self.healthDataAvailable = healthDataAvailable
+        self.protectedDataAvailable = protectedDataAvailable
         self.setIdleTimerDisabled = setIdleTimerDisabled
         self.waitForPeriodicSync = waitForPeriodicSync
     }
@@ -1125,8 +1134,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    func syncNow() async -> SyncNowOutcome {
+    func syncNow(requiresReadableHealthData: Bool = false) async -> SyncNowOutcome {
+        guard protectedDataAvailable() else { return .deviceLocked }
         await bootstrap()
+        guard protectedDataAvailable() else { return .deviceLocked }
         guard let store else {
             return .failed("HealthSync couldn't open its local sync data. Open the app and try again.")
         }
@@ -1141,14 +1152,26 @@ final class AppState: ObservableObject {
         // Claim the existing busy operation before any asynchronous preflight so two
         // Shortcuts can't share a result or queue a second foreground sync.
         var outcome: SyncNowOutcome?
+        var diagnostic: SyncDiagnosticEntry?
         let operation = await runBusy(stoppable: true) { [self] in
+            diagnostic = await beginSyncDiagnostic(source: .shortcut, appState: diagnosticsAppState)
             do {
+                guard protectedDataAvailable() else {
+                    outcome = .deviceLocked
+                    return
+                }
                 let configuration = try await uploadConfiguration()
                 guard !needsInitialImport else {
                     outcome = .initialImportRequired
                     return
                 }
-                let result = try await syncIncrementalThrowing(configuration: configuration)
+                guard protectedDataAvailable() else {
+                    outcome = .deviceLocked
+                    return
+                }
+                let result = try await syncIncrementalThrowing(
+                    configuration: configuration, requiresReadableHealthData: requiresReadableHealthData
+                )
                 let pendingCount = try await store.pendingUploadCount(destination: configuration.destination)
                 if pendingCount > 0 {
                     outcome = .uploadsPending(pendingCount)
@@ -1164,12 +1187,37 @@ final class AppState: ObservableObject {
                 throw error
             }
         }
+        let result: SyncNowOutcome
         switch operation {
-        case .interrupted: return .failed("Sync was stopped before it completed.")
-        case .skipped: return .failed("Sync couldn't start. Try again.")
+        case .interrupted: result = .interrupted
+        case .skipped: result = .failed("Sync couldn't start. Try again.")
         case .completed, .failed:
-            return outcome ?? .failed("Sync finished without a confirmed result. Try again.")
+            result = outcome ?? .failed("Sync finished without a confirmed result. Try again.")
         }
+        if let diagnostic {
+            let diagnosticOutcome: SyncDiagnosticOutcome = switch result {
+            case .completed: .completed
+            case .noNewData: .noData
+            case .interrupted: .interrupted
+            case .uploadsPending: .pending
+            default: .failed
+            }
+            await finishSyncDiagnostic(diagnostic, outcome: diagnosticOutcome)
+        }
+        return result
+    }
+
+    func lastSyncStatus() async throws -> LastSyncStatus? {
+        guard protectedDataAvailable() else { throw LastSyncStatusError.deviceLocked }
+        let status: LastSyncStatus?
+        do {
+            let localStore = try store ?? SQLiteLocalStore(url: storeURL)
+            status = try await localStore.latestFinishedSync()
+        } catch {
+            throw LastSyncStatusError.unavailable
+        }
+        guard protectedDataAvailable() else { throw LastSyncStatusError.deviceLocked }
+        return status
     }
 
     /// Cancels the current sync or backfill and waits for it to end. Already queued batches
@@ -1344,7 +1392,8 @@ final class AppState: ObservableObject {
 
     private func syncIncrementalThrowing(
         configuration providedConfiguration: UploadConfiguration? = nil,
-        isInitialImport: Bool = false, onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
+        isInitialImport: Bool = false, requiresReadableHealthData: Bool = false,
+        onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
     ) async throws -> IncrementalSyncResult {
         guard let incrementalSyncRunner else { throw APIClientError.invalidResponse }
         try Task.checkCancellation()
@@ -1363,6 +1412,7 @@ final class AppState: ObservableObject {
                 appVersion: configuration.workoutRouteCapabilityVersion
             ),
             isInitialImport: isInitialImport,
+            requiresReadableHealthData: requiresReadableHealthData,
             onProgress: onProgress
         )
         await refresh()

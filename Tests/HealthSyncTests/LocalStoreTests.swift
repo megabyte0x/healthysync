@@ -622,6 +622,51 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertFalse(entry.isBackgroundWake)
     }
 
+    func testLastFinishedSyncSurvivesDiagnosticPruningAndIgnoresSkips() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let finished = start.addingTimeInterval(30)
+        let failure = SyncDiagnosticEntry(
+            occurredAt: start, finishedAt: finished, source: .manual, appState: .foreground,
+            outcome: .failed, detail: "https://private.example no details should be copied"
+        )
+        try await store.saveSyncDiagnostic(failure)
+        let olderCompletion = SyncDiagnosticEntry(
+            occurredAt: start.addingTimeInterval(1), finishedAt: start.addingTimeInterval(20),
+            source: .shortcut, appState: .background, outcome: .completed
+        )
+        try await store.saveSyncDiagnostic(olderCompletion)
+        for offset in 31...55 {
+            let date = start.addingTimeInterval(Double(offset))
+            try await store.saveSyncDiagnostic(SyncDiagnosticEntry(
+                occurredAt: date, finishedAt: date, source: .periodicTimer, appState: .background, outcome: .skipped
+            ))
+        }
+
+        let reopened = try SQLiteLocalStore(url: url)
+        let statuses = try await reopened.recentSyncDiagnostics()
+        let lastFinished = try await reopened.latestFinishedSync()
+        XCTAssertFalse(statuses.contains { $0.id == failure.id })
+        XCTAssertEqual(lastFinished, LastSyncStatus(entry: failure))
+        XCTAssertFalse(LastSyncStatusIntent.statusMessage(for: lastFinished).contains("private.example"))
+    }
+
+    func testLastFinishedSyncRecordsInterruptedRunOnRecovery() async throws {
+        let store = try SQLiteLocalStore(url: temporaryDatabaseURL())
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        try await store.saveSyncDiagnostic(SyncDiagnosticEntry(
+            occurredAt: start, source: .shortcut, appState: .background
+        ))
+        let before = try await store.latestFinishedSync()
+        XCTAssertNil(before)
+        let recoveredAt = start.addingTimeInterval(15)
+        try await store.markUnfinishedSyncDiagnosticsInterrupted(at: recoveredAt)
+        let lastFinished = try await store.latestFinishedSync()
+        XCTAssertEqual(lastFinished?.outcome, .interrupted)
+        XCTAssertEqual(lastFinished?.finishedAt, recoveredAt)
+    }
+
     func testOnlyBackgroundWakeSourcesCountAsBackgroundWake() {
         let occurredAt = Date(timeIntervalSince1970: 1_700_000_000)
         let backgroundRefresh = SyncDiagnosticEntry(
@@ -630,7 +675,7 @@ final class LocalStoreTests: XCTestCase {
         )
         XCTAssertTrue(backgroundRefresh.isBackgroundWake)
 
-        for source in [SyncDiagnosticSource.appOpen, .manual, .periodicTimer] {
+        for source in [SyncDiagnosticSource.appOpen, .manual, .shortcut, .periodicTimer] {
             let entry = SyncDiagnosticEntry(
                 occurredAt: occurredAt, kind: .sync, source: source,
                 appState: .background, outcome: .completed

@@ -1,9 +1,14 @@
 import AppIntents
+import Foundation
 
 struct SyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now"
     static var description = IntentDescription("Open HealthSync and run an incremental Apple Health sync. Unlock your iPhone first.")
     static var openAppWhenRun = true
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    #endif
 
     func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
         let outcome = await AppState.shared.syncNow()
@@ -15,10 +20,63 @@ struct SyncNowIntent: AppIntent {
         switch outcome {
         case .completed, .noNewData:
             return outcome.dialogMessage
-        case .healthDataUnavailable, .permissionsRequired, .healthTypesRequired, .initialImportRequired,
-             .alreadyRunning, .uploadsPending, .failed:
+        case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
+             .initialImportRequired, .alreadyRunning, .interrupted, .uploadsPending, .failed:
             throw SyncNowIntentFailure(message: outcome.dialogMessage)
         }
+    }
+}
+
+struct BackgroundSyncNowIntent: AppIntent {
+    static var title: LocalizedStringResource = "Sync Now in Background"
+    static var description = IntentDescription("Run an incremental sync without opening HealthSync when iOS allows it. Requires an unlocked iPhone and completed HealthSync setup.")
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+    #endif
+
+    func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
+        let outcome = await AppState.shared.syncNow(requiresReadableHealthData: true)
+        let message = try SyncNowIntent.successMessage(for: outcome)
+        return .result(value: message, dialog: IntentDialog(stringLiteral: message))
+    }
+}
+
+struct LastSyncStatusIntent: AppIntent {
+    static var title: LocalizedStringResource = "Get Last Sync Status"
+    static var description = IntentDescription("Get the timestamp and result of the most recent recorded sync. Does not start a sync.")
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+    #endif
+
+    func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
+        let message = Self.statusMessage(for: try await AppState.shared.lastSyncStatus())
+        return .result(value: message, dialog: IntentDialog(stringLiteral: message))
+    }
+
+    static func statusMessage(for status: LastSyncStatus?) -> String {
+        guard let status else { return "No finished sync has been recorded yet." }
+        let date = status.finishedAt.formatted(date: .abbreviated, time: .standard)
+        return "\(status.outcome.label) — \(date)"
+    }
+}
+
+enum LastSyncStatusError: LocalizedError, CustomLocalizedStringResourceConvertible {
+    case deviceLocked
+    case unavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .deviceLocked: "Unlock your iPhone to read the last sync status."
+        case .unavailable: "HealthSync couldn't read the last sync status. Open the app and try again."
+        }
+    }
+
+    var localizedStringResource: LocalizedStringResource {
+        LocalizedStringResource(stringLiteral: errorDescription ?? "")
     }
 }
 
@@ -38,6 +96,18 @@ struct HealthSyncAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Sync Now",
             systemImageName: "arrow.triangle.2.circlepath"
+        )
+        AppShortcut(
+            intent: BackgroundSyncNowIntent(),
+            phrases: ["Sync in the background with \(.applicationName)"],
+            shortTitle: "Sync Now in Background",
+            systemImageName: "arrow.clockwise"
+        )
+        AppShortcut(
+            intent: LastSyncStatusIntent(),
+            phrases: ["Get the last sync status from \(.applicationName)"],
+            shortTitle: "Get Last Sync Status",
+            systemImageName: "clock"
         )
     }
 }
