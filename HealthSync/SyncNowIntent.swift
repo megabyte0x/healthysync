@@ -3,7 +3,7 @@ import Foundation
 
 struct SyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now"
-    static var description = IntentDescription("Open HealthSync and run an incremental Apple Health sync. Unlock your iPhone first.")
+    static var description = IntentDescription("Open HealthSync and sync new health data. Unlock your device first.")
     static var openAppWhenRun = true
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
@@ -29,7 +29,7 @@ struct SyncNowIntent: AppIntent {
 
 struct BackgroundSyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now in Background"
-    static var description = IntentDescription("Run an incremental sync without opening HealthSync when iOS allows it. Requires an unlocked iPhone and completed HealthSync setup.")
+    static var description = IntentDescription("Sync new health data in the background when available. Unlock your device and complete HealthSync setup first.")
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
