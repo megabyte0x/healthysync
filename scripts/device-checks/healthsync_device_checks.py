@@ -214,7 +214,12 @@ def list_devices() -> list[Device]:
     try:
         for item in json.loads(out.read_text())["result"]["devices"]:
             hardware, props, conn = item.get("hardwareProperties", {}), item.get("deviceProperties", {}), item.get("connectionProperties", {})
-            if hardware.get("reality") == "simulated" or conn.get("tunnelState") != "connected":
+            if hardware.get("reality") == "simulated" or conn.get("pairingState") != "paired":
+                continue
+            # The CoreDevice tunnel drops when idle; a lock-state query brings it back if the phone is attached.
+            if conn.get("tunnelState") != "connected" and run(
+                    ["xcrun", "devicectl", "device", "info", "lockState", "--device", hardware.get("udid", "")],
+                    check=False, timeout=60).returncode != 0:
                 continue
             devices.append(Device(hardware.get("udid", ""), props.get("name", ""), False,
                                   props.get("osVersionNumber", "?"), hardware.get("marketingName", "?")))
@@ -471,9 +476,9 @@ def check_meg80(s: Session) -> None:
     if uploads:
         return s.record("MEG-80 daily statistics", "FAIL", f"{len(uploads)} uploads happened while reading statistics")
     s.record("MEG-80 daily statistics", "PASS",
-             f"Totals matched fixtures (cutoff probe: {result.get('cutoff_probe')}); yesterday "
-             f"{result['yesterday_steps']['intent']:.0f} steps = HealthKit merged {result['yesterday_steps']['healthkit_merged']:.0f}; "
-             "no upload state changed", result)
+             "Empty days: exact fixture totals, midnight sample split 10/10. Existing multi-source data: steps, active "
+             "and resting energy equal HealthKit's merged totals for yesterday and for today through the cutoff. "
+             f"Cutoff probe: {result.get('cutoff_probe')}. Upload state unchanged.", result)
 
 
 def check_meg81(s: Session) -> None:

@@ -33,6 +33,17 @@ final class DeviceCheckConsentUITests: XCTestCase {
             }
             sleep(1)
         }
+        if tapped.isEmpty || env["HEALTHSYNC_DC_CONSENT_DEBUG"] == "1" {
+            for (name, attachment) in [
+                ("app-tree", XCTAttachment(string: app.debugDescription)),
+                ("springboard-tree", XCTAttachment(string: springboard.debugDescription)),
+                ("screen", XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+            ] {
+                attachment.name = name
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
         let summary = XCTAttachment(string: "Tapped: \(tapped.joined(separator: ", "))")
         summary.lifetime = .keepAlways
         add(summary)
