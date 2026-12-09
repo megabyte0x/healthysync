@@ -42,6 +42,7 @@
 		11000000000000000000001C /* SyncNowIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011B /* SyncNowIntent.swift */; };
 		DC0000000000000000000001 /* DeviceCheckHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000002 /* DeviceCheckHooks.swift */; };
 		DC0000000000000000000003 /* DeviceCheckConsentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000004 /* DeviceCheckConsentUITests.swift */; };
+		DC0000000000000000000005 /* DeviceCheckShortcutsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000006 /* DeviceCheckShortcutsUITests.swift */; };
 		11000000000000000000001D /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011C /* AppIntents.framework */; };
 /* End PBXBuildFile section */
 
@@ -103,6 +104,7 @@
 		11000000000000000000011B /* SyncNowIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncNowIntent.swift; sourceTree = "<group>"; };
 		DC0000000000000000000002 /* DeviceCheckHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCheckHooks.swift; sourceTree = "<group>"; };
 		DC0000000000000000000004 /* DeviceCheckConsentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCheckConsentUITests.swift; sourceTree = "<group>"; };
+		DC0000000000000000000006 /* DeviceCheckShortcutsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCheckShortcutsUITests.swift; sourceTree = "<group>"; };
 		11000000000000000000011C /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
@@ -199,6 +201,7 @@
 			children = (
 				310000000000000000000002 /* SyncDiagnosticsUITests.swift */,
 				DC0000000000000000000004 /* DeviceCheckConsentUITests.swift */,
+				DC0000000000000000000006 /* DeviceCheckShortcutsUITests.swift */,
 			);
 			path = HealthSyncUITests;
 			sourceTree = "<group>";
@@ -428,6 +431,7 @@
 			files = (
 				310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */,
 				DC0000000000000000000003 /* DeviceCheckConsentUITests.swift in Sources */,
+				DC0000000000000000000005 /* DeviceCheckShortcutsUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

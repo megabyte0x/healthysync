@@ -102,6 +102,9 @@ enum DeviceCheckHooks {
         let routes = env["HEALTHSYNC_DC_ROUTES"] == "1"
         let syncOnOpen = env["HEALTHSYNC_DC_SYNC_ON_OPEN"] == "1"
 
+        if let shortcutURL = env["HEALTHSYNC_DC_SHORTCUT_URL"] {
+            UserDefaults.standard.set(shortcutURL, forKey: intentReportURLKey)
+        }
         appState.lastError = nil
         // The same entry point as Settings > Use my backend: it sends one zero-record connection test.
         guard await appState.useOwnBackend(backendURL: url, tokenDraft: token) else {
@@ -470,6 +473,22 @@ enum DeviceCheckHooks {
 
     private static func iso(_ date: Date) -> String {
         ISO8601DateFormatter().string(from: date)
+    }
+
+    private static let intentReportURLKey = "HealthSyncDeviceCheckIntentReportURL"
+
+    /// Shortcuts runs App Intents without the script's launch environment, so `configure` stores where
+    /// intent outcomes go. Reports the outcome text and whether HealthSync was in the foreground.
+    static func reportIntent(_ intent: String, message: String) async {
+        guard let url = UserDefaults.standard.string(forKey: intentReportURLKey) else { return }
+        let appState: String = switch UIApplication.shared.applicationState {
+        case .active: "foreground"
+        case .inactive: "inactive"
+        case .background: "background"
+        @unknown default: "unknown"
+        }
+        await post(["intent": intent, "message": message, "app_state": appState, "at": iso(Date())],
+                   env: ["HEALTHSYNC_DC_RESULT_URL": url])
     }
 
     /// Sends the sanitized result to the device-check receiver on the Mac, when one is configured.

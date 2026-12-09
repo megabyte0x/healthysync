@@ -325,7 +325,8 @@ class Session:
 
     def app_env(self, extra: dict | None = None) -> dict[str, str]:
         env = {"HEALTHSYNC_DC_BACKEND_URL": self.base_url, "HEALTHSYNC_DC_TOKEN": self.token,
-               "HEALTHSYNC_DC_RESULT_URL": f"{self.base_url}/dc/result/{self.nonce}"}
+               "HEALTHSYNC_DC_RESULT_URL": f"{self.base_url}/dc/result/{self.nonce}",
+               "HEALTHSYNC_DC_SHORTCUT_URL": f"{self.base_url}/dc/shortcut/{self.nonce}"}
         env.update({k: str(v) for k, v in (extra or {}).items()})
         return env
 
@@ -481,6 +482,35 @@ def check_meg80(s: Session) -> None:
              f"Cutoff probe: {result.get('cutoff_probe')}. Upload state unchanged.", result)
 
 
+def setup_shortcuts(s: Session) -> None:
+    """Creates the single-action helper shortcuts by driving the Shortcuts app (DeviceCheckShortcutsUITests)."""
+    spec = f"{SHORTCUT_BACKGROUND_SYNC}=Sync Now in Background;{SHORTCUT_LAST_STATUS}=Get Last Sync Status"
+    xctestrun = next(s.products.glob("*.xctestrun"), None)
+    if not xctestrun:
+        raise CheckError("No .xctestrun found; run without --skip-build first")
+    result_path = s.run_dir / "shortcuts-setup.xcresult"
+    shutil.rmtree(result_path, ignore_errors=True)
+    shutil.rmtree(s.run_dir / "shortcuts-setup-attachments", ignore_errors=True)
+    env = dict(os.environ, TEST_RUNNER_HEALTHSYNC_DC_SHORTCUTS=spec,
+               TEST_RUNNER_HEALTHSYNC_DC_SHORTCUTS_DEBUG=os.environ.get("HEALTHSYNC_DC_SHORTCUTS_DEBUG", "0"))
+    log("Creating helper shortcuts in the Shortcuts app…")
+    result = run(["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination",
+                  s.device.destination(), "-only-testing:HealthSyncUITests/DeviceCheckShortcutsUITests",
+                  "-resultBundlePath", str(result_path)], env=env, check=False, timeout=900)
+    (s.run_dir / "shortcuts-setup.log").write_text(result.stdout or "")
+    if result.returncode != 0 or env["TEST_RUNNER_HEALTHSYNC_DC_SHORTCUTS_DEBUG"] == "1":
+        run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(result_path),
+             "--output-path", str(s.run_dir / "shortcuts-setup-attachments")], check=False)
+    if result.returncode != 0:
+        failure = next((line for line in (result.stdout or "").splitlines() if "failed at step" in line), "see log")
+        raise CheckError(f"Could not create the helper shortcuts: {failure.strip()}")
+
+
+def intent_reports(s: Session, since: datetime, intent: str) -> list[dict]:
+    return [e.data for e in s.receiver.snapshot(since, "shortcut")
+            if isinstance(e.data, dict) and e.data.get("intent") == intent]
+
+
 def check_meg81(s: Session) -> None:
     name = "MEG-81 Shortcuts background sync + last status"
     s.configure(types="step_count", extra_actions=["initial-import", "seed-step-sample"])
@@ -492,37 +522,45 @@ def check_meg81(s: Session) -> None:
         ok = bool(s.uploads(started))
         return s.record(name, "INCONCLUSIVE", "Shortcuts not exercised (--no-shortcuts or simulator); in-process "
                         f"Sync Now in Background {'uploaded' if ok else 'did not upload'} the synthetic sample")
+    setup_shortcuts(s)
+    s.device.background_app()
+    time.sleep(2)
+
     started = now()
-    s.run_shortcut(SHORTCUT_BACKGROUND_SYNC, with_result_url=True)
-    s.wait_for(lambda: s.receiver.snapshot(started, "shortcut"), 120)
-    shortcut = s.receiver.snapshot(started, "shortcut")
+    s.run_shortcut(SHORTCUT_BACKGROUND_SYNC)
+    s.wait_for(lambda: intent_reports(s, started, "sync-now-in-background"), 120)
+    s.wait_for(lambda: s.uploads(started), 30)
+    sync_reports = intent_reports(s, started, "sync-now-in-background")
     uploads = s.uploads(started)
+
     status_started = now()
-    s.run_shortcut(SHORTCUT_LAST_STATUS, with_result_url=True)
-    s.wait_for(lambda: s.receiver.snapshot(status_started, "shortcut"), 60)
-    status_reply = s.receiver.snapshot(status_started, "shortcut")
+    s.run_shortcut(SHORTCUT_LAST_STATUS)
+    s.wait_for(lambda: intent_reports(s, status_started, "get-last-sync-status"), 60)
+    status_reports = intent_reports(s, status_started, "get-last-sync-status")
     state = s.report_state()
-    shortcut_runs = [d for d in diagnostics_since(state, started) if d["source"] == "shortcut"]
-    details = {"background_sync_reply": shortcut[0].data if shortcut else None,
-               "last_status_reply": status_reply[0].data if status_reply else None,
+    shortcut_runs = [d for d in diagnostics_since(state, started) if d["source"] == "shortcut" and d["kind"] == "sync"]
+    details = {"sync_now_in_background": sync_reports[:1], "get_last_sync_status": status_reports[:1],
                "app_last_status": state.get("last_sync_status_message"),
-               "uploads": [e.counts for e in uploads], "shortcut_diagnostics": shortcut_runs}
+               "uploads": [e.counts for e in uploads], "shortcut_diagnostics": shortcut_runs[:3]}
     problems = []
-    if not shortcut:
-        problems.append(f"no reply from “{SHORTCUT_BACKGROUND_SYNC}” (is the shortcut set up?)")
+    if not sync_reports:
+        problems.append(f"“{SHORTCUT_BACKGROUND_SYNC}” did not run the intent")
+    elif sync_reports[0].get("app_state") == "foreground":
+        problems.append("Sync Now in Background brought HealthSync to the foreground")
     if not uploads:
         problems.append("no synthetic record reached the receiver")
     if not shortcut_runs or shortcut_runs[0]["outcome"] != "completed":
         problems.append("no completed shortcut sync in diagnostics")
-    elif shortcut_runs[0]["app_state"] == "foreground":
-        problems.append("the app was brought to the foreground")
-    reply = json.dumps(status_reply[0].data) if status_reply else ""
-    if not status_reply or (state.get("last_sync_status_message") or "~") not in reply:
-        problems.append("Get Last Sync Status did not return the app's last finished sync")
+    if not status_reports:
+        problems.append(f"“{SHORTCUT_LAST_STATUS}” did not run the intent")
+    elif status_reports[0].get("message") != state.get("last_sync_status_message"):
+        problems.append("Get Last Sync Status differed from the app's last finished sync")
     if problems:
         s.record(name, "FAIL", "; ".join(problems), details)
     else:
-        s.record(name, "PASS", "Background shortcut uploaded without opening the app; last status matched", details)
+        s.record(name, "PASS", f"Shortcuts ran Sync Now in Background with HealthSync in the "
+                 f"{sync_reports[0].get('app_state')}: {len(uploads)} upload(s), diagnostics 'completed'. "
+                 "Get Last Sync Status matched the app.", details)
     if not s.args.skip_lock_test:
         lock_test(s)
 
@@ -534,8 +572,8 @@ def lock_test(s: Session) -> None:
     if not s.pause("Lock the iPhone (side button) and wait 20 seconds."):
         return s.record(name, "INCONCLUSIVE", "Needs an operator to lock the phone")
     locked_at = now()
-    s.pause("Without unlocking, run “Sync Now in Background” from the Lock Screen: say “Hey Siri, sync in the "
-            "background with HealthSync”. Do NOT authenticate yet.")
+    s.pause(f"Without unlocking, run “{SHORTCUT_BACKGROUND_SYNC}”: say “Hey Siri, {SHORTCUT_BACKGROUND_SYNC}” "
+            "(or “Hey Siri, sync in the background with HealthSync”). Do NOT authenticate yet.")
     time.sleep(10)
     asked = s.confirm("Did iOS ask you to unlock / authenticate instead of syncing?")
     leaked = s.uploads(locked_at)
@@ -605,6 +643,45 @@ def check_meg82(s: Session) -> None:
         s.pause("Set Settings > Display & Brightness > Auto-Lock to Never on the test iPhone, plug it into power, "
                 "keep Low Power Mode off and Background App Refresh on for HealthSync.")
 
+    if s.args.timer_seconds:
+        meg82_fast_foreground(s, s.args.timer_seconds)
+    else:
+        meg82_foreground(s, fg_minutes)
+    meg82_background(s, bg_minutes)
+
+
+def meg82_fast_foreground(s: Session, interval: int) -> None:
+    """The PR #37 regression: scene transitions must not postpone the in-app timer. Uses a shortened,
+    device-check-only interval and toggles the app to the background more often than that interval."""
+    name = "MEG-82 in-app timer survives scene transitions (fast)"
+    opened = now()
+    s.actions(["seed-step-sample"], {"HEALTHSYNC_DC_TIMER_SECONDS": str(interval)}, timeout=300)
+    window = interval * 3 + 30
+    transitions = 0
+    log(f"Timer at {interval}s; toggling HealthSync to the background every {interval // 3}s for {window}s…")
+    while (now() - opened).total_seconds() < window:
+        time.sleep(max(5, interval // 3 - 5))
+        s.device.background_app()
+        time.sleep(5)
+        s.device.launch(BUNDLE_ID, terminate=False)
+        transitions += 2
+    state = s.report_state()
+    timer_runs = [d for d in diagnostics_since(state, opened) if d["source"] == "periodicTimer" and d["kind"] == "sync"]
+    uploads = s.uploads(opened)
+    details = {"interval_seconds": interval, "window_seconds": window, "scene_transitions": transitions,
+               "timer_runs": [{"at": d["occurred_at"], "outcome": d["outcome"], "app_state": d["app_state"]} for d in timer_runs],
+               "automatic_uploads": len(uploads), "note": "Interval shortened for the device check; 1-hour cadence not observed"}
+    if len(timer_runs) >= 2 and uploads:
+        s.record(name, "PASS", f"Timer ran {len(timer_runs)}× across {transitions} scene transitions; "
+                 f"{len(uploads)} automatic upload(s) with no user action. (Shortened interval: logic, not the 1 h cadence.)", details)
+    elif timer_runs:
+        s.record(name, "FAIL" if not uploads else "INCONCLUSIVE",
+                 f"Timer ran only {len(timer_runs)}× in {window}s; uploads {len(uploads)}", details)
+    else:
+        s.record(name, "FAIL", f"Timer never ran across {transitions} scene transitions in {window}s", details)
+
+
+def meg82_foreground(s: Session, fg_minutes: int) -> None:
     # Leave the app open: an in-app automatic sync must run without the user doing anything.
     name = "MEG-82 hourly sync with the app left open"
     opened = now()
@@ -625,12 +702,15 @@ def check_meg82(s: Session) -> None:
     else:
         s.record(name, "FAIL", "No automatic upload while the app stayed open", details)
 
+
+
+def meg82_background(s: Session, bg_minutes: int) -> None:
     # Background: new synthetic data arrives from another app while HealthSync is suspended.
     name = "MEG-82 hourly sync in the background"
     s.actions(["report-state"])
     s.device.background_app()
     backgrounded = now()
-    use_shortcut = not (s.args.no_shortcuts or s.device.simulator)
+    use_shortcut = s.args.log_steps_shortcut and not s.device.simulator
     log(f"HealthSync is in the background; observing for {bg_minutes} minutes…")
     next_log = backgrounded
     end = backgrounded + timedelta(minutes=bg_minutes)
@@ -685,8 +765,12 @@ def main() -> int:
     parser.add_argument("--manual-consent", action="store_true", help="Tap consent prompts yourself")
     parser.add_argument("--no-shortcuts", action="store_true", help="The helper shortcuts are not set up")
     parser.add_argument("--skip-lock-test", action="store_true")
+    parser.add_argument("--log-steps-shortcut", action="store_true",
+                        help=f"MEG-82: a “{SHORTCUT_LOG_STEPS}” shortcut (Log Health Sample → Steps) exists for fresh background data")
     parser.add_argument("--foreground-minutes", type=int, default=65)
     parser.add_argument("--background-minutes", type=int, default=180)
+    parser.add_argument("--timer-seconds", type=int,
+                        help="MEG-82 fast mode: shorten the in-app timer (device-check builds only) and test scene transitions")
     parser.add_argument("--yes", action="store_true", help="Answer yes to confirmations (synthetic-only device)")
     args = parser.parse_args()
 

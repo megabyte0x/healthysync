@@ -38,6 +38,9 @@ struct BackgroundSyncNowIntent: AppIntent {
 
     func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
         let outcome = await AppState.shared.syncNow(requiresReadableHealthData: true)
+        #if HEALTHSYNC_DEVICE_CHECKS
+        await DeviceCheckHooks.reportIntent("sync-now-in-background", message: outcome.dialogMessage)
+        #endif
         let message = try SyncNowIntent.successMessage(for: outcome)
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
     }
@@ -54,6 +57,9 @@ struct LastSyncStatusIntent: AppIntent {
 
     func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
         let message = Self.statusMessage(for: try await AppState.shared.lastSyncStatus())
+        #if HEALTHSYNC_DEVICE_CHECKS
+        await DeviceCheckHooks.reportIntent("get-last-sync-status", message: message)
+        #endif
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
     }
 

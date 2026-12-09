@@ -7,7 +7,7 @@
 | `meg80` | MEG-80 | **Get Daily Health Statistics** returns HealthKit's merged day totals. It excludes samples that end after the read cutoff, splits samples that cross midnight, and leaves upload state unchanged. |
 | `meg81` | MEG-81 | Running **Sync Now in Background** from Shortcuts uploads without opening the app, and **Get Last Sync Status** returns the last finished sync. On a locked iPhone, iOS requires authentication and HealthSync sends nothing (guided step). |
 | `meg84` | MEG-84 | With routes off, the export has one workout and no route. With routes on, it sends one route with 4 synthetic points. Cleanup removes the fixture. |
-| `meg82` | MEG-82 | With the app left open, the hourly in-app timer runs and automatic upload works. With the app in the background, iOS wakes it and fresh samples upload. |
+| `meg82` | MEG-82 | With the app left open, the hourly in-app timer runs and automatic upload works. With the app in the background, iOS wakes it and fresh samples upload. `--timer-seconds 120` is a fast mode: it shortens the timer (device-check builds only) and toggles the app between background and foreground to verify that scene transitions no longer postpone the timer. |
 | `all` | all | Build, install, setup, then `meg80`, `meg81`, `meg84`, `meg82` (about 4–5 hours), then cleanup. |
 
 The script builds a **device-check variant**: Release configuration plus the Swift condition
@@ -27,18 +27,13 @@ accepts only private-network peers, requires a per-run 32-byte token, and logs *
 
 1. **Auto-Lock → Never**, plug in power, Low Power Mode off, Background App Refresh on.
 2. Siri enabled (only for the locked-device step of `meg81`).
-3. In the Shortcuts app, create three shortcuts with these exact names. HealthSync's actions appear
-   after the first install of the device-check build.
-   - **HealthSync DC Log Steps**: *Log Health Sample* → Steps, value 13, date Current Date.
-   - **HealthSync DC Background Sync**: *Sync Now in Background* (HealthSync), then *Get Contents of URL*
-     with URL = *Shortcut Input*, Method POST, Request Body JSON with key `result` = the *Sync Now in
-     Background* output.
-   - **HealthSync DC Last Status**: *Get Last Sync Status* (HealthSync), then *Get Contents of URL*
-     with URL = *Shortcut Input*, Method POST, JSON key `status` = the *Last Sync Status* output.
-
-   On the first run, Shortcuts asks to allow the connection to this Mac: choose **Always Allow**.
-   Without these shortcuts, pass `--no-shortcuts`. MEG-81 is then INCONCLUSIVE, and MEG-82's
-   background run has no fresh data.
+3. Nothing to create by hand: `meg81` builds the two helper shortcuts (**HealthSync DC Background Sync**
+   → *Sync Now in Background*, **HealthSync DC Last Status** → *Get Last Sync Status*) by driving the
+   Shortcuts app with `DeviceCheckShortcutsUITests`, and skips any that already exist. In device-check
+   builds the two intents report their outcome and HealthSync's foreground/background state to the receiver.
+   Set `HEALTHSYNC_DC_SHORTCUTS_DEBUG=1` to save the Shortcuts element tree and screenshots per step.
+4. Optional, for fresh data during MEG-82's background window: a **HealthSync DC Log Steps** shortcut
+   (*Log Health Sample* → Steps), then pass `--log-steps-shortcut`.
 
 ## Usage
 

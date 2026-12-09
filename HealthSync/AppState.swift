@@ -328,7 +328,19 @@ enum SyncNowOutcome: Equatable {
 
 @MainActor
 final class AppState: ObservableObject {
+    #if HEALTHSYNC_DEVICE_CHECKS
+    // Device checks only: HEALTHSYNC_DC_TIMER_SECONDS shortens the in-app automatic sync interval so the
+    // scene-transition behavior can be observed in minutes. Shipping builds never compile this.
+    static let shared = AppState(waitForPeriodicSync: { duration in
+        if let seconds = ProcessInfo.processInfo.environment["HEALTHSYNC_DC_TIMER_SECONDS"].flatMap(Double.init) {
+            try await Task.sleep(for: .seconds(seconds))
+        } else {
+            try await Task.sleep(for: duration)
+        }
+    })
+    #else
     static let shared = AppState()
+    #endif
     @Published var shouldShowOnboarding = true
     @Published var settings = AppSettings.default
     @Published var status = SyncStatus.empty
