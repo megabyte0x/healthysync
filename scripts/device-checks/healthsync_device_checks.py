@@ -522,7 +522,8 @@ def check_meg81(s: Session) -> None:
         ok = bool(s.uploads(started))
         return s.record(name, "INCONCLUSIVE", "Shortcuts not exercised (--no-shortcuts or simulator); in-process "
                         f"Sync Now in Background {'uploaded' if ok else 'did not upload'} the synthetic sample")
-    setup_shortcuts(s)
+    if not s.args.reuse_shortcuts:
+        setup_shortcuts(s)
     s.device.background_app()
     time.sleep(2)
 
@@ -767,6 +768,8 @@ def main() -> int:
     parser.add_argument("--manual-consent", action="store_true", help="Tap consent prompts yourself")
     parser.add_argument("--no-shortcuts", action="store_true", help="The helper shortcuts are not set up")
     parser.add_argument("--skip-lock-test", action="store_true")
+    parser.add_argument("--reuse-shortcuts", action="store_true",
+                        help="MEG-81: use the helper shortcuts already on the iPhone instead of creating them")
     parser.add_argument("--background-only", action="store_true", help="MEG-82: run only the background window")
     parser.add_argument("--log-steps-shortcut", action="store_true",
                         help=f"MEG-82: a “{SHORTCUT_LOG_STEPS}” shortcut (Log Health Sample → Steps) exists for fresh background data")
