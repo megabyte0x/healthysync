@@ -11,6 +11,9 @@ final class HealthSyncAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         Task { await appState.bootstrap() }
+        #if HEALTHSYNC_DEVICE_CHECKS
+        DeviceCheckHooks.runIfRequested(appState)
+        #endif
         return true
     }
 }

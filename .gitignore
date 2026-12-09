@@ -25,3 +25,4 @@ web/*.tsbuildinfo
 supabase/.temp/
 cloudflare/.dev.vars*
 cloudflare/worker-configuration.d.ts
+.build/
