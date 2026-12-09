@@ -175,6 +175,15 @@ class Device:
     def destination(self) -> str:
         return f"id={self.udid}"
 
+    def passcode_required(self) -> bool | None:
+        """True while the iPhone is locked, from CoreDevice; None if it could not be read."""
+        result = run(["xcrun", "devicectl", "device", "info", "lockState", "--device", self.udid],
+                     check=False, timeout=30)
+        for line in (result.stdout or "").splitlines():
+            if "passcodeRequired:" in line:
+                return line.split(":", 1)[1].strip().lower() == "true"
+        return None
+
     def install(self, app: Path) -> None:
         if self.simulator:
             run(["xcrun", "simctl", "boot", self.udid], check=False)
@@ -572,15 +581,35 @@ def lock_test(s: Session) -> None:
     s.device.background_app()
     if not s.pause("Lock the iPhone (side button) and wait 20 seconds."):
         return s.record(name, "INCONCLUSIVE", "Needs an operator to lock the phone")
+    if s.device.passcode_required() is not True:
+        return s.record(name, "INCONCLUSIVE", "The iPhone does not report itself as locked")
     locked_at = now()
+    # Sample the real lock state, so an upload counts as "while locked" only if the phone said so at the time.
+    samples: list[tuple[datetime, bool | None]] = []
+    stop = threading.Event()
+
+    def sample() -> None:
+        while not stop.is_set():
+            samples.append((now(), s.device.passcode_required()))
+            stop.wait(2)
+
+    sampler = threading.Thread(target=sample, daemon=True)
+    sampler.start()
+
+    def locked_at_time(at: datetime) -> bool:
+        before = [state for when, state in samples if when <= at]
+        return bool(before) and before[-1] is True
+
     s.pause(f"Without unlocking, run “{SHORTCUT_BACKGROUND_SYNC}”: say “Hey Siri, {SHORTCUT_BACKGROUND_SYNC}” "
             "(or “Hey Siri, sync in the background with HealthSync”). Do NOT authenticate yet.")
     time.sleep(10)
     asked = s.confirm("Did iOS ask you to unlock / authenticate instead of syncing?")
-    leaked = s.uploads(locked_at)
     s.pause("Now authenticate (Face ID / passcode) so the action can run, then wait for it to finish.")
     s.wait_for(lambda: s.uploads(locked_at), 90)
-    after = s.uploads(locked_at)
+    stop.set()
+    sampler.join(timeout=35)
+    leaked = [e for e in s.uploads(locked_at) if locked_at_time(e.at)]
+    after = [e for e in s.uploads(locked_at) if not locked_at_time(e.at)]
     details = {"asked_to_unlock": asked, "uploads_while_locked": len(leaked), "uploads_after_unlock": len(after)}
     if leaked:
         s.record(name, "FAIL", "HealthSync uploaded while the iPhone was locked", details)
