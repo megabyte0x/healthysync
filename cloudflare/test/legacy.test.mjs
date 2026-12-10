@@ -1,3 +1,7 @@
+// Goal: prove that the legacy Supabase endpoint forwards requests to the hosted API exactly,
+// cannot be steered to another host, and fails closed with a generic 503 without leaking data.
+// Method: compile the Deno function with esbuild, run it in a sandbox with a fake fetch and
+// recorded timers, and inspect what reaches upstream and what the client receives.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -6,7 +10,8 @@ import { runInNewContext } from 'node:vm';
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url));
 const { transform } = require('esbuild');
-const source = await readFile(new URL('../../supabase/functions/healthsync/index.ts', import.meta.url), 'utf8');
+const sourceUrl = new URL('../../supabase/functions/healthsync/index.ts', import.meta.url);
+const source = await readFile(sourceUrl, 'utf8');
 const script = (await transform(source, { loader: 'ts', format: 'cjs' })).code;
 
 function bridge(upstream, { deadline } = {}) {
@@ -16,7 +21,9 @@ function bridge(upstream, { deadline } = {}) {
         Request, Response, Headers, URL, ReadableStream, AbortController, Error,
         fetch: upstream,
         Deno: { serve(handler) { handle = handler; } },
-        console: Object.fromEntries(['error', 'warn', 'info', 'log'].map(level => [level, (...args) => logs.push(args)])),
+        console: Object.fromEntries(['error', 'warn', 'info', 'log'].map(level => {
+            return [level, (...args) => logs.push(args)];
+        })),
         setTimeout(fn, delay) {
             delays.push(delay);
             const timer = setTimeout(() => { timers.delete(timer); fn(); }, deadline ?? delay);
@@ -32,18 +39,32 @@ function request(path, init = {}) {
     return new Request('https://legacy.example' + path, { ...init, duplex: 'half' });
 }
 
-test('forwards exact bytes, headers, methods and queries for both prefixes and direct paths', async () => {
-    for (const path of ['/functions/v1/healthsync/api/apple-health/sync', '/healthsync/api/apple-health/sync', '/api/apple-health/sync']) {
+test('forwards exact bytes, headers, methods and queries ' +
+    'for both prefixes and direct paths', async () => {
+    const paths = [
+        '/functions/v1/healthsync/api/apple-health/sync',
+        '/healthsync/api/apple-health/sync',
+        '/api/apple-health/sync',
+    ];
+    for (const path of paths) {
         for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
             const bytes = new Uint8Array([0, 255, 13, 10, 123, 32, 125]);
             const incoming = request(path + '?type=a%2Fb&x=1&x=2&empty=', {
                 method, body: bytes,
-                headers: { Authorization: 'Bearer synthetic-token', 'Content-Type': 'application/octet-stream', 'X-App-Version': 'synthetic', 'X-Device-ID': 'synthetic-device' },
+                headers: {
+                    Authorization: 'Bearer synthetic-token',
+                    'Content-Type': 'application/octet-stream',
+                    'X-App-Version': 'synthetic',
+                    'X-Device-ID': 'synthetic-device',
+                },
             });
             let calls = 0;
             const proxy = bridge(async (url, init) => {
                 calls++;
-                assert.equal(String(url), 'https://api.healthysync.app/api/apple-health/sync?type=a%2Fb&x=1&x=2&empty=');
+                assert.equal(
+                    String(url),
+                    'https://api.healthysync.app/api/apple-health/sync?type=a%2Fb&x=1&x=2&empty=',
+                );
                 assert.equal(init.method, method);
                 assert.equal(init.redirect, 'manual');
                 assert.equal(init.body, incoming.body);
@@ -53,7 +74,15 @@ test('forwards exact bytes, headers, methods and queries for both prefixes and d
                 assert.equal(forwarded.headers.get('x-app-version'), 'synthetic');
                 assert.equal(forwarded.headers.get('x-device-id'), 'synthetic-device');
                 assert.deepEqual(new Uint8Array(await forwarded.arrayBuffer()), bytes);
-                return new Response('{"detail":"synthetic conflict"}', { status: 409, statusText: 'Conflict', headers: { 'Content-Type': 'application/json', 'X-Request-ID': 'synthetic-id', 'Retry-After': '5' } });
+                return new Response('{"detail":"synthetic conflict"}', {
+                    status: 409,
+                    statusText: 'Conflict',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Request-ID': 'synthetic-id',
+                        'Retry-After': '5',
+                    },
+                });
             });
             const response = await proxy.handle(incoming);
             assert.equal(response.status, 409);
@@ -70,7 +99,8 @@ test('forwards exact bytes, headers, methods and queries for both prefixes and d
     }
 });
 
-test('strips only complete prefix segments and cannot change the fixed upstream origin', async () => {
+test('strips only complete prefix segments ' +
+    'and cannot change the fixed upstream origin', async () => {
     const cases = [
         ['/healthsync', '/'], ['/functions/v1/healthsync/', '/'],
         ['/healthsync-extra/api/agent/metrics', '/healthsync-extra/api/agent/metrics'],
@@ -93,7 +123,8 @@ test('strips only complete prefix segments and cannot change the fixed upstream 
             assert.equal(init.body, undefined);
             return new Response(null, { status: 204 });
         });
-        assert.equal((await proxy.handle(request(path + '?target=https%3A%2F%2Fevil.example'))).status, 204);
+        const query = '?target=https%3A%2F%2Fevil.example';
+        assert.equal((await proxy.handle(request(path + query))).status, 204);
         assert.equal(calls, 1);
         assert.equal(proxy.timers.size, 0);
     }
@@ -101,13 +132,18 @@ test('strips only complete prefix segments and cannot change the fixed upstream 
 
 test('answers CORS preflight without contacting upstream', async () => {
     const proxy = bridge(() => { assert.fail('Preflight reached upstream'); });
-    const response = await proxy.handle(request('/healthsync/api/apple-health/sync', { method: 'OPTIONS' }));
+    const preflight = request('/healthsync/api/apple-health/sync', { method: 'OPTIONS' });
+    const response = await proxy.handle(preflight);
     assert.equal(response.status, 204);
     assert.equal(await response.text(), '');
     assert.equal(response.headers.get('access-control-allow-origin'), '*');
     assert.match(response.headers.get('access-control-allow-methods'), /POST/);
-    for (const header of ['authorization', 'x-client-info', 'apikey', 'content-type', 'x-app-version', 'x-device-id'])
-        assert(response.headers.get('access-control-allow-headers').split(/,\s*/).includes(header));
+    const allowed = response.headers.get('access-control-allow-headers').split(/,\s*/);
+    const headers = [
+        'authorization', 'x-client-info', 'apikey', 'content-type', 'x-app-version', 'x-device-id',
+    ];
+    for (const header of headers)
+        assert(allowed.includes(header));
     assert.equal(proxy.timers.size, 0);
 });
 
@@ -117,9 +153,18 @@ test('passes redirects and JSON errors through once without following or replayi
         const proxy = bridge(async (_url, init) => {
             calls++;
             assert.equal(init.redirect, 'manual');
-            return new Response('{"detail":"synthetic upstream"}', { status, headers: { Location: 'https://other.example', 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', ...(status === 429 ? { 'Retry-After': '60' } : {}) } });
+            return new Response('{"detail":"synthetic upstream"}', { status, headers: {
+                Location: 'https://other.example',
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': '*',
+                ...(status === 429 ? { 'Retry-After': '60' } : {}),
+            } });
         });
-        const response = await proxy.handle(request('/healthsync/api/hosted/workspaces/reset', { method: 'POST', body: '{}' }));
+        const reset = request('/healthsync/api/hosted/workspaces/reset', {
+            method: 'POST',
+            body: '{}',
+        });
+        const response = await proxy.handle(reset);
         assert.equal(response.status, status);
         assert.equal(response.headers.get('location'), 'https://other.example');
         assert.equal(response.headers.get('Retry-After'), status === 429 ? '60' : null);
@@ -129,25 +174,50 @@ test('passes redirects and JSON errors through once without following or replayi
     }
 });
 
-test('removes hop-by-hop headers and decoded response encoding/length while preserving end-to-end headers', async () => {
+test('removes hop-by-hop headers and decoded response encoding/length ' +
+    'while preserving end-to-end headers', async () => {
     const proxy = bridge(async (_url, init) => {
-        for (const header of ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host', 'x-connection-private'])
+        const removed = [
+            'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
+            'trailer', 'transfer-encoding', 'upgrade', 'host', 'x-connection-private',
+        ];
+        for (const header of removed)
             assert.equal(init.headers.get(header), null, header);
         assert.equal(init.headers.get('authorization'), 'Bearer synthetic-token');
         assert.equal(init.headers.get('accept-encoding'), 'identity');
         return new Response('decoded synthetic body', { headers: {
-            Connection: 'keep-alive, x-upstream-private', 'Keep-Alive': 'timeout=5', 'X-Upstream-Private': 'remove',
-            'Transfer-Encoding': 'chunked', 'Content-Encoding': 'gzip', 'Content-Length': '10', 'Content-Type': 'application/json',
-            ETag: '"synthetic-etag"', Vary: 'Accept-Encoding', 'Access-Control-Expose-Headers': 'X-Request-ID',
+            Connection: 'keep-alive, x-upstream-private',
+            'Keep-Alive': 'timeout=5',
+            'X-Upstream-Private': 'remove',
+            'Transfer-Encoding': 'chunked',
+            'Content-Encoding': 'gzip',
+            'Content-Length': '10',
+            'Content-Type': 'application/json',
+            ETag: '"synthetic-etag"',
+            Vary: 'Accept-Encoding',
+            'Access-Control-Expose-Headers': 'X-Request-ID',
         } });
     });
     const response = await proxy.handle(request('/healthsync/health', { headers: {
-        Connection: 'keep-alive, x-connection-private', 'Keep-Alive': 'timeout=5', 'X-Connection-Private': 'remove',
-        'Proxy-Authenticate': 'remove', 'Proxy-Authorization': 'remove', TE: 'trailers', Trailer: 'x-synthetic',
-        'Transfer-Encoding': 'chunked', Upgrade: 'websocket', Host: 'evil.example', Authorization: 'Bearer synthetic-token', 'Accept-Encoding': 'gzip',
+        Connection: 'keep-alive, x-connection-private',
+        'Keep-Alive': 'timeout=5',
+        'X-Connection-Private': 'remove',
+        'Proxy-Authenticate': 'remove',
+        'Proxy-Authorization': 'remove',
+        TE: 'trailers',
+        Trailer: 'x-synthetic',
+        'Transfer-Encoding': 'chunked',
+        Upgrade: 'websocket',
+        Host: 'evil.example',
+        Authorization: 'Bearer synthetic-token',
+        'Accept-Encoding': 'gzip',
     } }));
     assert.equal(await response.text(), 'decoded synthetic body');
-    for (const header of ['connection', 'keep-alive', 'x-upstream-private', 'transfer-encoding', 'content-encoding', 'content-length'])
+    const stripped = [
+        'connection', 'keep-alive', 'x-upstream-private', 'transfer-encoding', 'content-encoding',
+        'content-length',
+    ];
+    for (const header of stripped)
         assert.equal(response.headers.get(header), null, header);
     assert.equal(response.headers.get('etag'), '"synthetic-etag"');
     assert.equal(response.headers.get('vary'), 'Accept-Encoding');
@@ -156,7 +226,9 @@ test('removes hop-by-hop headers and decoded response encoding/length while pres
 
 test('streams response before completion and keeps its deadline until body finishes', async () => {
     let output;
-    const proxy = bridge(async () => new Response(new ReadableStream({ start(controller) { output = controller; } })));
+    const proxy = bridge(async () => new Response(new ReadableStream({
+        start(controller) { output = controller; },
+    })));
     const response = await proxy.handle(request('/api/agent/health-data'));
     assert.equal(proxy.timers.size, 1);
     assert.deepEqual(proxy.delays, [60_000]);
@@ -171,23 +243,35 @@ test('streams response before completion and keeps its deadline until body finis
     assert.equal(proxy.timers.size, 0);
 });
 
-test('connection errors and timeouts return generic retryable 503 without logging or replay', async () => {
+test('connection errors and timeouts return generic retryable 503 ' +
+    'without logging or replay', async () => {
     for (const timeout of [false, true]) {
         let calls = 0, signal;
         const proxy = bridge(async (_url, init) => {
             calls++;
             signal = init.signal;
             if (!timeout) throw new Error('PRIVATE synthetic-token private-health-value');
-            return await new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('PRIVATE synthetic-token private-health-value')), { once: true }));
+            return await new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () => {
+                    reject(new Error('PRIVATE synthetic-token private-health-value'));
+                }, { once: true });
+            });
         }, { deadline: 10 });
-        const response = await proxy.handle(request('/api/apple-health/sync?private=private-health-value', { method: 'POST', body: 'private-health-value', headers: { Authorization: 'Bearer synthetic-token' } }));
+        const path = '/api/apple-health/sync?private=private-health-value';
+        const response = await proxy.handle(request(path, {
+            method: 'POST',
+            body: 'private-health-value',
+            headers: { Authorization: 'Bearer synthetic-token' },
+        }));
         assert.equal(response.status, 503);
         assert.equal(response.headers.get('retry-after'), '5');
         assert.equal(response.headers.get('access-control-allow-origin'), '*');
         assert.equal(response.headers.get('cache-control'), 'no-store');
         const text = await response.text();
         assert.deepEqual(JSON.parse(text), { detail: 'Hosted service temporarily unavailable' });
-        assert(!text.includes('PRIVATE') && !text.includes('synthetic-token') && !text.includes('private-health-value'));
+        assert(!text.includes('PRIVATE'));
+        assert(!text.includes('synthetic-token'));
+        assert(!text.includes('private-health-value'));
         assert.equal(calls, 1);
         if (timeout) assert.equal(signal.aborted, true);
         assert.equal(proxy.timers.size, 0);
@@ -195,7 +279,8 @@ test('connection errors and timeouts return generic retryable 503 without loggin
     }
 });
 
-test('body timeout aborts and cancels upstream without leaking errors after headers are sent', async () => {
+test('body timeout aborts and cancels upstream ' +
+    'without leaking errors after headers are sent', async () => {
     let cancelled = false, signal;
     const proxy = bridge(async (_url, init) => {
         signal = init.signal;
@@ -214,12 +299,15 @@ test('upstream body failures terminate the stream with a generic error and no re
     let output, calls = 0;
     const proxy = bridge(async () => {
         calls++;
-        return new Response(new ReadableStream({ start(controller) { output = controller; } }), { status: 206 });
+        const body = new ReadableStream({ start(controller) { output = controller; } });
+        return new Response(body, { status: 206 });
     });
     const response = await proxy.handle(request('/api/agent/metrics'));
     assert.equal(response.status, 206);
     output.error(new Error('PRIVATE synthetic-token private-health-value'));
-    await assert.rejects(response.text(), error => error.message === 'Hosted service temporarily unavailable');
+    await assert.rejects(response.text(), error => {
+        return error.message === 'Hosted service temporarily unavailable';
+    });
     assert.equal(calls, 1);
     assert.equal(proxy.timers.size, 0);
     assert.deepEqual(proxy.logs, []);
@@ -229,7 +317,12 @@ test('an already aborted request never reaches upstream', async () => {
     const client = new AbortController();
     client.abort(new Error('PRIVATE synthetic-token'));
     const proxy = bridge(() => assert.fail('Aborted request reached upstream'));
-    const response = await proxy.handle(request('/api/hosted/workspaces', { method: 'POST', body: '{}', signal: client.signal }));
+    const aborted = request('/api/hosted/workspaces', {
+        method: 'POST',
+        body: '{}',
+        signal: client.signal,
+    });
+    const response = await proxy.handle(aborted);
     assert.equal(response.status, 503);
     assert.deepEqual(await response.json(), { detail: 'Hosted service temporarily unavailable' });
     assert.equal(proxy.timers.size, 0);
@@ -244,7 +337,8 @@ test('downstream cancellation and client abort release the upstream body and tim
             signal = init.signal;
             return new Response(new ReadableStream({ cancel() { cancelled = true; } }));
         });
-        const response = await proxy.handle(request('/api/agent/health-data', { signal: client.signal }));
+        const health = request('/api/agent/health-data', { signal: client.signal });
+        const response = await proxy.handle(health);
         if (clientAbort) {
             client.abort(new Error('PRIVATE synthetic-token'));
             await assert.rejects(response.text(), /Hosted service temporarily unavailable/);
@@ -262,7 +356,10 @@ test('HEAD keeps status and headers without a response body or live timer', asyn
     const proxy = bridge(async (_url, init) => {
         assert.equal(init.method, 'HEAD');
         assert.equal(init.body, undefined);
-        return new Response(null, { status: 200, headers: { 'Content-Type': 'application/json', 'X-Request-ID': 'synthetic' } });
+        return new Response(null, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'X-Request-ID': 'synthetic' },
+        });
     });
     const response = await proxy.handle(request('/healthsync/health', { method: 'HEAD' }));
     assert.equal(response.status, 200);

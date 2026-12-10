@@ -1,4 +1,12 @@
-import { Store, HttpError, capacity, now, record, type Auth, type Kind, type Row, type Table } from './store';
+import { assert } from './assert';
+import {
+    Store, HttpError, capacity, now, record, type Auth, type Kind, type Row, type Table,
+} from './store';
+
+// The hosted HealthSync API. Every route answers JSON with the same CORS headers, and every
+// failure becomes a JSON { detail } body: an HttpError keeps its status and message, while any
+// other error, including an AssertionError, becomes a 500 that leaks no state.
+
 type WorkerEnv = {
     DB: D1Database;
     PROVISION_LIMITER: RateLimit;
@@ -7,143 +15,364 @@ type WorkerEnv = {
     HOSTED_PUBLIC_BASE_URL?: string;
     MIGRATION_STATE?: string;
 };
-const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-app-version, x-device-id', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
+
+// What every authenticated route needs once the service is known to be ready.
+type Service = {
+    request: Request;
+    env: WorkerEnv;
+    store: Store;
+    secret: string;
+    base: string;
+};
+
+// The route that a request reached, kept outside the handler so that failures can log it.
+type RequestState = { route: string };
+
+const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers':
+        'authorization, x-client-info, apikey, content-type, x-app-version, x-device-id',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+};
+
+const baseUrlDefault = 'https://api.healthysync.app';
+const agentEndpointPath = '/api/agent/health-data';
+const agentPaths = [
+    '/api/agent/health-data',
+    '/api/agent/metrics',
+    '/api/agent/workouts',
+    '/api/agent/syncs',
+];
+const agentSchemaVersion = 2;
+// Tokens carry 32 random bytes, which is 43 characters of unpadded base64url.
+const tokenRandomBytes = 32;
+const tokenRandomLength = 43;
+// A SHA-256 HMAC is 32 bytes, which is 64 hexadecimal characters.
+const tokenHashLength = 64;
+const retryAfterUnavailableSeconds = '5';
+const retryAfterLimitedSeconds = '60';
+const serviceNotReadyMessage = 'Service is not ready';
+const routeNotFound = Symbol('route not found');
+
 const encoder = new TextEncoder();
-function serialize(payload: unknown) {
-    const body = JSON.stringify(payload), bytes = encoder.encode(body).length;
-    if (bytes > capacity.responseBytes)
-        throw new HttpError(503, 'Result capacity exceeded; narrow the requested range');
-    return { body, bytes };
-}
-function respond({ body }: { body: string }, status = 200) {
-    return new Response(body, { status, headers: { ...cors, 'Content-Type': 'application/json', ...(status === 503 ? { 'Retry-After': '5' } : status === 429 ? { 'Retry-After': '60' } : {}) } });
-}
-const json = (payload: unknown, status = 200) => respond(serialize(payload), status);
-async function jsonBody(request: Request): Promise<Row> {
-    const reader = request.body?.getReader();
-    const parts: Uint8Array[] = [];
-    let bytes = 0;
-    if (reader)
-        try {
-            while (true) {
-                const result = await reader.read();
-                if (result.done)
-                    break;
-                bytes += result.value.byteLength;
-                if (bytes > capacity.requestBytes) {
-                    await reader.cancel();
-                    throw new HttpError(413, 'Request body too large');
-                }
-                parts.push(result.value);
-            }
-        }
-        finally {
-            reader.releaseLock();
-        }
-    const input = await new Blob(parts).arrayBuffer();
-    let payload: unknown;
-    try {
-        payload = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(input));
-    }
-    catch {
-        throw new HttpError(400, 'Invalid JSON body');
-    }
-    if (!record(payload))
-        throw new HttpError(400, 'Expected JSON object');
-    return payload;
-}
-function randomToken(prefix: string) { return prefix + '_' + crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true }); }
-async function tokenHash(token: string, secret: string) { const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); return new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(token))).toHex(); }
-async function admit(limiter: RateLimit | undefined, key: string) {
-    if (!limiter)
-        throw new HttpError(503, 'Service is not ready');
-    if (!(await limiter.limit({ key })).success)
-        throw new HttpError(429, 'Too many requests');
-}
+
 export default {
     async fetch(request: Request, env: WorkerEnv): Promise<Response> {
-        if (request.method === 'OPTIONS')
+        if (request.method === 'OPTIONS') {
             return new Response(null, { status: 204, headers: cors });
-        const store = new Store(env.DB);
-        let route = 'unknown';
-        try {
-            const url = new URL(request.url), path = url.pathname;
-            if (path === '/health' && request.method === 'GET') {
-                route = 'health';
-                let database = false;
-                try {
-                    await store.health();
-                    database = true;
-                }
-                catch { }
-                const active = env.MIGRATION_STATE === 'active', ready = database && active && !!env.TOKEN_HASH_SECRET && !!env.PROVISION_LIMITER && !!env.TOKEN_LIMITER;
-                return json({ ok: ready, ready, database, migration_state: active ? 'active' : 'locked' }, ready ? 200 : 503);
-            }
-            if (env.MIGRATION_STATE !== 'active')
-                throw new HttpError(503, 'Migration in progress; retry later');
-            if (!env.TOKEN_HASH_SECRET)
-                throw new HttpError(503, 'Service is not ready');
-            const secret = env.TOKEN_HASH_SECRET, base = (env.HOSTED_PUBLIC_BASE_URL ?? 'https://api.healthysync.app').replace(/\/$/, '');
-            const authenticate = async (kind: Kind) => {
-                const authorization = request.headers.get('Authorization') ?? '', token = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
-                if (!token)
-                    throw new HttpError(401, 'Missing bearer token');
-                const hash = await tokenHash(token, secret);
-                await admit(env.TOKEN_LIMITER, hash);
-                return store.authenticate(hash, kind);
-            };
-            const create = async (payload: Row, oldAuth?: Auth) => {
-                const at = now(), workspace_id = randomToken('wk'), ingest_token = randomToken('hs_ingest'), agent_token = randomToken('hs_agent');
-                const tokens = await Promise.all(([['ingest', ingest_token], ['agent_read', agent_token]] as const).map(async ([kind, token]) => ({ id: randomToken('tok'), workspace_id, kind, token_hash: await tokenHash(token, secret), created_at: at })));
-                await store.provision({ id: workspace_id, created_at: at, label: typeof payload.label === 'string' ? payload.label : null }, tokens, oldAuth);
-                return { workspace_id, backend_url: base, ingest_token, agent_endpoint: base + '/api/agent/health-data', agent_token };
-            };
-            let result: unknown;
-            if (path === '/api/hosted/workspaces' && request.method === 'POST') {
-                route = 'provision';
-                await admit(env.PROVISION_LIMITER, request.headers.get('CF-Connecting-IP') || 'unknown');
-                result = await create(await jsonBody(request));
-            }
-            else if (path === '/api/hosted/workspaces/reset' && request.method === 'POST') {
-                route = 'reset';
-                const auth = await authenticate('ingest');
-                result = await create(await jsonBody(request), auth);
-            }
-            else if (path === '/api/hosted/agent-token' && request.method === 'POST') {
-                route = 'rotate';
-                const auth = await authenticate('ingest'), agent_token = randomToken('hs_agent');
-                await store.rotate(auth, { id: randomToken('tok'), workspace_id: auth.workspaceId, kind: 'agent_read', token_hash: await tokenHash(agent_token, secret), created_at: now() });
-                result = { workspace_id: auth.workspaceId, agent_endpoint: base + '/api/agent/health-data', agent_token };
-            }
-            else if (path === '/api/apple-health/sync' && request.method === 'POST') {
-                route = 'ingest';
-                const auth = await authenticate('ingest');
-                result = await store.ingest(auth, await jsonBody(request), request.headers.get('X-App-Version'));
-            }
-            else if (request.method === 'GET' && ['/api/agent/health-data', '/api/agent/metrics', '/api/agent/workouts', '/api/agent/syncs'].includes(path)) {
-                route = path.split('/').at(-1)!;
-                const auth = await authenticate('agent_read');
-                if (route === 'health-data') {
-                    const summaries = await store.summaries(auth, url);
-                    const metrics = await store.list('health_metrics', auth, url), workouts = await store.list('health_workouts', auth, url), syncs = await store.list('sync_batches', auth, url);
-                    result = { agent_schema_version: 2, workspace_id: auth.workspaceId, range: { from: url.searchParams.get('from'), to: url.searchParams.get('to') }, page: { ...metrics.page, has_more: metrics.page.has_more || workouts.page.has_more || syncs.page.has_more }, catalog: await store.catalog(auth), metrics: metrics.items, workouts: workouts.items, syncs: syncs.items, ...summaries };
-                }
-                else {
-                    const table: Table = route === 'metrics' ? 'health_metrics' : route === 'workouts' ? 'health_workouts' : 'sync_batches';
-                    result = { workspace_id: auth.workspaceId, ...await store.list(table, auth, url) };
-                }
-                await store.recheck(auth);
-            }
-            else
-                return json({ detail: 'Not found' }, 404);
-            const serialized = serialize(result), response = respond(serialized);
-            console.info('healthsync_capacity', { route, ...store.finish(serialized.bytes) });
-            return response;
         }
-        catch (error) {
+        const store = new Store(env.DB);
+        const state: RequestState = { route: 'unknown' };
+        try {
+            return await fetchRoute(request, env, store, state);
+        } catch (error) {
             const status = error instanceof HttpError ? error.status : 500;
-            console.error('healthsync_request_failed', { route, status });
-            return json({ detail: error instanceof HttpError ? error.message : 'Internal server error' }, status);
+            console.error('healthsync_request_failed', { route: state.route, status });
+            const detail = error instanceof HttpError ? error.message : 'Internal server error';
+            return json({ detail }, status);
         }
     },
 };
+
+async function fetchRoute(
+    request: Request,
+    env: WorkerEnv,
+    store: Store,
+    state: RequestState,
+): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === '/health') {
+        if (request.method === 'GET') {
+            state.route = 'health';
+            return health(env, store);
+        }
+    }
+    const service = serviceReady(request, env, store);
+    const result = await routeResult(service, url, state);
+    if (result === routeNotFound) {
+        return json({ detail: 'Not found' }, 404);
+    }
+    assert(state.route !== 'unknown', 'A found route names itself before it runs');
+    const serialized = serialize(result);
+    const response = respond(serialized);
+    console.info('healthsync_capacity', { route: state.route, ...store.finish(serialized.bytes) });
+    return response;
+}
+
+async function health(env: WorkerEnv, store: Store): Promise<Response> {
+    let database = false;
+    try {
+        await store.health();
+        database = true;
+    } catch {
+        // Health reports a database failure as not ready; the error itself stays private.
+    }
+    const active = env.MIGRATION_STATE === 'active';
+    const ready = database && active && healthConfigured(env);
+    assert(typeof ready === 'boolean', 'Readiness is reported as a boolean');
+    const body = { ok: ready, ready, database, migration_state: active ? 'active' : 'locked' };
+    return json(body, ready ? 200 : 503);
+}
+
+function healthConfigured(env: WorkerEnv): boolean {
+    if (!env.TOKEN_HASH_SECRET) {
+        return false;
+    }
+    if (!env.PROVISION_LIMITER) {
+        return false;
+    }
+    return !!env.TOKEN_LIMITER;
+}
+
+// Every route except health waits for the migration and the token secret.
+function serviceReady(request: Request, env: WorkerEnv, store: Store): Service {
+    if (env.MIGRATION_STATE !== 'active') {
+        throw new HttpError(503, 'Migration in progress; retry later');
+    }
+    if (!env.TOKEN_HASH_SECRET) {
+        throw new HttpError(503, serviceNotReadyMessage);
+    }
+    const base = (env.HOSTED_PUBLIC_BASE_URL ?? baseUrlDefault).replace(/\/$/, '');
+    return { request, env, store, secret: env.TOKEN_HASH_SECRET, base };
+}
+
+async function routeResult(service: Service, url: URL, state: RequestState) {
+    const { request, env, store } = service;
+    const path = url.pathname;
+    if (request.method === 'POST') {
+        if (path === '/api/hosted/workspaces') {
+            state.route = 'provision';
+            const address = request.headers.get('CF-Connecting-IP') || 'unknown';
+            await admit(env.PROVISION_LIMITER, address);
+            return create(service, await jsonBody(request));
+        }
+        if (path === '/api/hosted/workspaces/reset') {
+            state.route = 'reset';
+            const auth = await authenticate(service, 'ingest');
+            return create(service, await jsonBody(request), auth);
+        }
+        if (path === '/api/hosted/agent-token') {
+            state.route = 'rotate';
+            return rotate(service);
+        }
+        if (path === '/api/apple-health/sync') {
+            state.route = 'ingest';
+            const auth = await authenticate(service, 'ingest');
+            const appVersion = request.headers.get('X-App-Version');
+            return store.ingest(auth, await jsonBody(request), appVersion);
+        }
+    }
+    if (request.method === 'GET') {
+        if (agentPaths.includes(path)) {
+            state.route = path.split('/').at(-1)!;
+            return agent(service, url, state.route);
+        }
+    }
+    return routeNotFound;
+}
+
+async function rotate(service: Service) {
+    const auth = await authenticate(service, 'ingest');
+    const agent_token = randomToken('hs_agent');
+    await service.store.rotate(auth, {
+        id: randomToken('tok'),
+        workspace_id: auth.workspaceId,
+        kind: 'agent_read',
+        token_hash: await tokenHash(agent_token, service.secret),
+        created_at: now(),
+    });
+    return {
+        workspace_id: auth.workspaceId,
+        agent_endpoint: service.base + agentEndpointPath,
+        agent_token,
+    };
+}
+
+async function agent(service: Service, url: URL, route: string) {
+    const { store } = service;
+    const auth = await authenticate(service, 'agent_read');
+    let result: Row;
+    if (route === 'health-data') {
+        result = await agentHealthData(store, auth, url);
+    } else {
+        let table: Table = 'sync_batches';
+        if (route === 'metrics') {
+            table = 'health_metrics';
+        } else if (route === 'workouts') {
+            table = 'health_workouts';
+        } else {
+            assert(route === 'syncs', 'Agent routes are health data, metrics, workouts or syncs');
+        }
+        result = { workspace_id: auth.workspaceId, ...await store.list(table, auth, url) };
+    }
+    // Reading may take several batches; the token must still be valid once all of them ran.
+    await store.recheck(auth);
+    return result;
+}
+
+// The query order matters: summaries, then each list, then the catalog.
+async function agentHealthData(store: Store, auth: Auth, url: URL) {
+    const summaries = await store.summaries(auth, url);
+    const metrics = await store.list('health_metrics', auth, url);
+    const workouts = await store.list('health_workouts', auth, url);
+    const syncs = await store.list('sync_batches', auth, url);
+    const has_more = metrics.page.has_more || workouts.page.has_more || syncs.page.has_more;
+    return {
+        agent_schema_version: agentSchemaVersion,
+        workspace_id: auth.workspaceId,
+        range: { from: url.searchParams.get('from'), to: url.searchParams.get('to') },
+        page: { ...metrics.page, has_more },
+        catalog: await store.catalog(auth),
+        metrics: metrics.items,
+        workouts: workouts.items,
+        syncs: syncs.items,
+        ...summaries,
+    };
+}
+
+async function authenticate(service: Service, kind: Kind): Promise<Auth> {
+    const authorization = service.request.headers.get('Authorization') ?? '';
+    const token = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+    if (!token) {
+        throw new HttpError(401, 'Missing bearer token');
+    }
+    const hash = await tokenHash(token, service.secret);
+    await admit(service.env.TOKEN_LIMITER, hash);
+    const auth = await service.store.authenticate(hash, kind);
+    assert(auth.hash === hash, 'Authentication keeps the token hash');
+    return auth;
+}
+
+// Creates a workspace with fresh tokens. A reset replaces the authenticated workspace.
+async function create(service: Service, payload: Row, oldAuth?: Auth) {
+    const at = now();
+    const workspace_id = randomToken('wk');
+    const ingest_token = randomToken('hs_ingest');
+    const agent_token = randomToken('hs_agent');
+    const kinds = [['ingest', ingest_token], ['agent_read', agent_token]] as const;
+    const tokens = await Promise.all(kinds.map(async ([kind, token]) => ({
+        id: randomToken('tok'),
+        workspace_id,
+        kind,
+        token_hash: await tokenHash(token, service.secret),
+        created_at: at,
+    })));
+    assert(tokens.length === kinds.length, 'Each token kind is provisioned');
+    const label = typeof payload.label === 'string' ? payload.label : null;
+    await service.store.provision({ id: workspace_id, created_at: at, label }, tokens, oldAuth);
+    return {
+        workspace_id,
+        backend_url: service.base,
+        ingest_token,
+        agent_endpoint: service.base + agentEndpointPath,
+        agent_token,
+    };
+}
+
+function serialize(payload: unknown) {
+    const body = JSON.stringify(payload);
+    const bytes = encoder.encode(body).length;
+    if (bytes > capacity.responseBytes) {
+        throw new HttpError(503, 'Result capacity exceeded; narrow the requested range');
+    }
+    return { body, bytes };
+}
+
+function respond({ body }: { body: string }, status = 200) {
+    assert(Number.isInteger(status), 'A status is an integer');
+    assert(status >= 200, 'A status is a success or an error');
+    assert(status <= 599, 'A status is a success or an error');
+    const headers: Record<string, string> = { ...cors, 'Content-Type': 'application/json' };
+    if (status === 503) {
+        headers['Retry-After'] = retryAfterUnavailableSeconds;
+    } else if (status === 429) {
+        headers['Retry-After'] = retryAfterLimitedSeconds;
+    }
+    return new Response(body, { status, headers });
+}
+
+function json(payload: unknown, status = 200) {
+    return respond(serialize(payload), status);
+}
+
+// Reads at most capacity.requestBytes, so that a client cannot make the Worker buffer more.
+async function jsonBody(request: Request): Promise<Row> {
+    const parts = await jsonBodyBytes(request);
+    const input = await new Blob(parts).arrayBuffer();
+    assert(input.byteLength <= capacity.requestBytes, 'The body was read within capacity');
+    let payload: unknown;
+    try {
+        const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+        payload = JSON.parse(decoder.decode(input));
+    } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+    }
+    if (!record(payload)) {
+        throw new HttpError(400, 'Expected JSON object');
+    }
+    return payload;
+}
+
+async function jsonBodyBytes(request: Request): Promise<Uint8Array[]> {
+    const parts: Uint8Array[] = [];
+    const reader = request.body?.getReader();
+    if (!reader) {
+        return parts;
+    }
+    let bytes = 0;
+    // Every chunk that is not empty adds a byte, so this many reads exceed the byte capacity.
+    const readsMax = capacity.requestBytes + 1;
+    try {
+        for (let reads = 0; reads <= readsMax; reads++) {
+            const result = await reader.read();
+            if (result.done) {
+                assert(bytes <= capacity.requestBytes, 'A complete body fits the capacity');
+                return parts;
+            }
+            bytes += result.value.byteLength;
+            if (bytes > capacity.requestBytes) {
+                break;
+            }
+            parts.push(result.value);
+        }
+        await reader.cancel();
+        throw new HttpError(413, 'Request body too large');
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+function randomToken(prefix: string) {
+    assert(prefix.length > 0, 'A token has a prefix');
+    const random = crypto.getRandomValues(new Uint8Array(tokenRandomBytes));
+    const token = prefix + '_' + random.toBase64({ alphabet: 'base64url', omitPadding: true });
+    assert(token.length === prefix.length + 1 + tokenRandomLength, 'A token has 32 random bytes');
+    return token;
+}
+
+// Persisted hashes must stay byte-identical to HMAC-SHA256 hex, or migrated tokens stop working.
+async function tokenHash(token: string, secret: string) {
+    assert(token.length > 0, 'Only a present token is hashed');
+    const key = await crypto.subtle.importKey(
+        'raw',
+        encoder.encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign'],
+    );
+    const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(token));
+    const hash = new Uint8Array(signature).toHex();
+    assert(hash.length === tokenHashLength, 'A token hash is a SHA-256 digest in hexadecimal');
+    return hash;
+}
+
+async function admit(limiter: RateLimit | undefined, key: string) {
+    assert(key.length > 0, 'A rate limit key is never empty');
+    if (!limiter) {
+        throw new HttpError(503, serviceNotReadyMessage);
+    }
+    const outcome = await limiter.limit({ key });
+    if (!outcome.success) {
+        throw new HttpError(429, 'Too many requests');
+    }
+}
