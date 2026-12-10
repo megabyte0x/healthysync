@@ -1,8 +1,26 @@
+"""SQLAlchemy models of the HealthSync backend schema.
+
+Table and column names are a contract with existing databases and with the Alembic revisions in
+`alembic/versions`, so they never change here without a new revision. The models declare no
+`relationship()`, so writers flush parent rows before they add the rows that reference them.
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, String, text
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    JSON,
+    String,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -107,7 +125,10 @@ class SyncBatchRecord(Base):
     workouts_count: Mapped[int] = mapped_column(Integer, nullable=False)
 
     __table_args__ = (
-        CheckConstraint("date_range_end >= date_range_start", name="ck_sync_batches_date_range_order"),
+        CheckConstraint(
+            "date_range_end >= date_range_start",
+            name="ck_sync_batches_date_range_order",
+        ),
         CheckConstraint("metrics_count >= 0", name="ck_sync_batches_metrics_count_nonnegative"),
         CheckConstraint("workouts_count >= 0", name="ck_sync_batches_workouts_count_nonnegative"),
         Index("ix_sync_batches_device_received", "device_id", "received_at"),
@@ -218,7 +239,12 @@ class HealthWorkoutRecord(Base):
         ),
         Index("ix_health_workouts_device_activity_start", "device_id", "activity_type", "start_at"),
         Index("ix_health_workouts_device_start", "device_id", "start_at"),
-        Index("ix_health_workouts_workspace_activity_start", "workspace_id", "activity_type", "start_at"),
+        Index(
+            "ix_health_workouts_workspace_activity_start",
+            "workspace_id",
+            "activity_type",
+            "start_at",
+        ),
     )
 
 
@@ -278,10 +304,22 @@ class HealthWorkoutRoutePartRecord(Base):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
-        CheckConstraint("part >= 1 AND part <= parts", name="ck_health_workout_route_parts_part_range"),
-        CheckConstraint("parts >= 1", name="ck_health_workout_route_parts_parts_positive"),
+        CheckConstraint(
+            "part >= 1 AND part <= parts",
+            name="ck_health_workout_route_parts_part_range",
+        ),
+        CheckConstraint(
+            "parts >= 1",
+            name="ck_health_workout_route_parts_parts_positive",
+        ),
         CheckConstraint("end_at >= start_at", name="ck_health_workout_route_parts_time_order"),
-        Index("ix_health_workout_route_parts_received", "workspace_id", "device_id", "route_id", "export_id"),
+        Index(
+            "ix_health_workout_route_parts_received",
+            "workspace_id",
+            "device_id",
+            "route_id",
+            "export_id",
+        ),
     )
 
 
