@@ -103,11 +103,17 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         assert(databaseURL.isFileURL, "The local database must be a file")
         // These flags are the ones `sqlite3_open` uses, spelled out so that they cannot change.
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
-        if sqlite3_open_v2(databaseURL.path, &db, flags, nil) != SQLITE_OK {
-            throw SQLiteStoreError.openFailed(Self.message(from: db))
+        // Open into a local, so that the assertion below does not read the actor's state from a
+        // nonisolated initializer. The store keeps the handle even when the open fails, because
+        // SQLite returns one that deinit must still close.
+        var connection: OpaquePointer?
+        let openStatus = sqlite3_open_v2(databaseURL.path, &connection, flags, nil)
+        db = connection
+        if openStatus != SQLITE_OK {
+            throw SQLiteStoreError.openFailed(Self.message(from: connection))
         }
-        assert(db != nil, "A successful open returns a connection")
-        try Self.migrate(db: db)
+        assert(connection != nil, "A successful open returns a connection")
+        try Self.migrate(db: connection)
     }
 
     deinit {

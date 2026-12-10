@@ -139,7 +139,7 @@ final class LocalStoreTests: XCTestCase {
             workouts: [],
             deletions: []
         )
-        try await reopened.stageHistoryImportPage(
+        _ = try await reopened.stageHistoryImportPage(
             nextPage,
             destination: destination,
             scopeKey: scope,
