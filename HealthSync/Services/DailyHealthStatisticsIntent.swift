@@ -184,7 +184,7 @@ struct DailyHealthStatisticsExport: Encodable {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         // These are the defaults, stated so that a change of defaults cannot change the output.
         encoder.outputFormatting = []
-        encoder.nonConformingFloatStrategy = .throw
+        encoder.nonConformingFloatEncodingStrategy = .throw
         return String(decoding: try encoder.encode(self), as: UTF8.self)
     }
 }
