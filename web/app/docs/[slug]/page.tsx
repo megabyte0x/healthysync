@@ -1,18 +1,26 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { findGuide, guides, type DocBlock } from "@/lib/docs";
+import { assert, AssertionError } from "@/lib/assert";
+import { findGuide, guides, type DocBlock, type Guide } from "@/lib/docs";
 import { absoluteUrl, ORGANIZATION_ID } from "@/lib/site";
 
 type Props = { params: Promise<{ slug: string }> };
 
 export function generateStaticParams() {
-  return guides.map(({ slug }) => ({ slug }));
+  const params = guides.map(({ slug }) => ({ slug }));
+  assert(params.length === guides.length, "every guide must get a static page");
+  return params;
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
+  // The slug comes from the URL, so an unknown one is a 404, not an assertion.
   const guide = findGuide(slug);
-  if (!guide) notFound();
+  if (!guide) {
+    notFound();
+  }
+  assert(guide.slug === slug, "the metadata must describe the requested guide");
+
   return {
     title: guide.title,
     description: guide.description,
@@ -24,42 +32,31 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-function Block({ block }: { block: DocBlock }) {
-  switch (block.kind) {
-    case "paragraph": return <p>{block.text}</p>;
-    case "list": return <ul>{block.items.map((item) => <li key={item}>{item}</li>)}</ul>;
-    case "code": return <pre tabIndex={0} aria-label={`${block.language} example`}><code>{block.text}</code></pre>;
-    case "link": return <p><a href={block.href}>{block.label} →</a></p>;
-  }
-}
-
 export default async function GuidePage({ params }: Props) {
   const { slug } = await params;
+  // The slug comes from the URL, so an unknown one is a 404, not an assertion.
   const guide = findGuide(slug);
-  if (!guide) notFound();
-  const nextGuide = guides[guides.indexOf(guide) + 1];
+  if (!guide) {
+    notFound();
+  }
+  const guideIndex = guides.indexOf(guide);
+  assert(guideIndex >= 0, "a found guide must be one of the published guides");
+  const nextGuide = guides[guideIndex + 1];
+
   return (
     <article>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify({
-          "@context": "https://schema.org",
-          "@type": "TechArticle",
-          "@id": absoluteUrl(`/docs/${slug}#article`),
-          url: absoluteUrl(`/docs/${slug}`),
-          headline: guide.title,
-          description: guide.description,
-          inLanguage: "en",
-          publisher: { "@id": ORGANIZATION_ID },
-          mainEntityOfPage: absoluteUrl(`/docs/${slug}`)
-        }).replace(/</g, "\\u003c") }}
+        dangerouslySetInnerHTML={{ __html: guideStructuredDataJson(guide) }}
       />
       <p className="resource-kicker">Documentation</p>
       <h1>{guide.title}</h1>
       <p className="docs-lede">{guide.description}</p>
       <a className="docs-markdown" href={`/docs/${slug}/index.md`}>Read as Markdown</a>
       <nav className="docs-toc" aria-label="On this page">
-        {guide.sections.map((section) => <a key={section.id} href={`#${section.id}`}>{section.title}</a>)}
+        {guide.sections.map((section) => (
+          <a key={section.id} href={`#${section.id}`}>{section.title}</a>
+        ))}
       </nav>
       {guide.sections.map((section) => (
         <section className="docs-section" key={section.id} aria-labelledby={section.id}>
@@ -69,8 +66,60 @@ export default async function GuidePage({ params }: Props) {
       ))}
       <footer className="docs-footer">
         <a href="/docs">← All documentation</a>
-        {nextGuide ? <a href={`/docs/${nextGuide.slug}`}>{nextGuide.title} →</a> : <a href="/support">Get support →</a>}
+        <GuideFooterNext nextGuide={nextGuide} />
       </footer>
     </article>
   );
+}
+
+function GuideFooterNext({ nextGuide }: { nextGuide: Guide | undefined }) {
+  if (nextGuide) {
+    return <a href={`/docs/${nextGuide.slug}`}>{nextGuide.title} →</a>;
+  } else {
+    return <a href="/support">Get support →</a>;
+  }
+}
+
+function Block({ block }: { block: DocBlock }) {
+  switch (block.kind) {
+    case "paragraph": {
+      return <p>{block.text}</p>;
+    }
+    case "list": {
+      assert(block.items.length > 0, "a list block must have at least one item");
+      return <ul>{block.items.map((item) => <li key={item}>{item}</li>)}</ul>;
+    }
+    case "code": {
+      return (
+        <pre tabIndex={0} aria-label={`${block.language} example`}>
+          <code>{block.text}</code>
+        </pre>
+      );
+    }
+    case "link": {
+      return <p><a href={block.href}>{block.label} →</a></p>;
+    }
+    default: {
+      const unknown: never = block;
+      throw new AssertionError(`unknown doc block: ${JSON.stringify(unknown)}`);
+    }
+  }
+}
+
+// The JSON is embedded in a script element, so `<` is escaped to keep a title such as
+// "</script>" from closing the element early.
+function guideStructuredDataJson(guide: Guide) {
+  const json = JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "@id": absoluteUrl(`/docs/${guide.slug}#article`),
+    url: absoluteUrl(`/docs/${guide.slug}`),
+    headline: guide.title,
+    description: guide.description,
+    inLanguage: "en",
+    publisher: { "@id": ORGANIZATION_ID },
+    mainEntityOfPage: absoluteUrl(`/docs/${guide.slug}`)
+  }).replace(/</g, "\\u003c");
+  assert(!json.includes("<"), "embedded structured data must not contain a raw '<'");
+  return json;
 }

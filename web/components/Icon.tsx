@@ -1,3 +1,12 @@
+import { assert } from "@/lib/assert";
+
+// Long SVG path data is joined from short pieces so that each source line stays readable. The
+// pieces split between commands, so the joined string is exactly the original path.
+const heartPath = [
+  "M20.4 7.8c0 4.8-8.4 9.6-8.4 9.6S3.6 12.6 3.6 7.8",
+  "A4.1 4.1 0 0 1 10.8 5l1.2 1.3L13.2 5a4.1 4.1 0 0 1 7.2 2.8Z"
+].join("");
+
 const paths: Record<string, React.ReactNode> = {
   check: <path d="m6.8 12.4 3.2 3.2 7.2-7.2" />,
   steps: (
@@ -8,9 +17,7 @@ const paths: Record<string, React.ReactNode> = {
       <path d="m12.4 14.2 3.2 4" />
     </>
   ),
-  heart: (
-    <path d="M20.4 7.8c0 4.8-8.4 9.6-8.4 9.6S3.6 12.6 3.6 7.8A4.1 4.1 0 0 1 10.8 5l1.2 1.3L13.2 5a4.1 4.1 0 0 1 7.2 2.8Z" />
-  ),
+  heart: <path d={heartPath} />,
   sleep: <path d="M18.4 15.5A7.6 7.6 0 0 1 8.5 5.6 7.9 7.9 0 1 0 18.4 15.5Z" />,
   lock: (
     <>
@@ -106,7 +113,12 @@ const paths: Record<string, React.ReactNode> = {
   arrow: <path d="m9 18 6-6-6-6" />
 };
 
+// An unknown name falls back to the arrow rather than failing the build, because an icon is
+// decoration: every svg is aria-hidden and the text beside it carries the meaning.
 export function Icon({ name }: { name: string }) {
+  assert(name.length > 0, "an icon name must not be empty");
+  assert("arrow" in paths, "the fallback arrow icon must exist");
+
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24">
       {paths[name] ?? paths.arrow}

@@ -1,9 +1,16 @@
 import type { Metadata } from "next";
+import { assert } from "@/lib/assert";
 import { guides } from "@/lib/docs";
+
+// The guide number is rendered as a single zero-padded digit ("01" to "09"), so the overview can
+// list at most nine guides before the numbering would need another format.
+const guideNumberMax = 9;
 
 export const metadata: Metadata = {
   title: "Documentation",
-  description: "Set up HealthSync, run your own server, and connect an agent to your private Apple Health data.",
+  description:
+    "Set up HealthSync, run your own server, and connect an agent to your private Apple Health " +
+    "data.",
   alternates: { canonical: "/docs", types: { "text/markdown": "/docs/index.md" } },
   openGraph: {
     title: "HealthSync documentation",
@@ -13,6 +20,9 @@ export const metadata: Metadata = {
 };
 
 export default function DocsPage() {
+  assert(guides.length > 0, "the documentation overview must list at least one guide");
+  assert(guides.length <= guideNumberMax, "guide numbers are formatted as a single digit");
+
   return (
     <>
       <p className="resource-kicker">Documentation</p>
