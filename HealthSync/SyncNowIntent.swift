@@ -1,9 +1,14 @@
 import AppIntents
 import Foundation
 
+// App Intents titles, descriptions and phrases are extracted at build time and were reviewed for
+// the App Store, so each stays one unchanged string literal, even where a line runs long.
+
 struct SyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now"
-    static var description = IntentDescription("Open HealthSync and sync new health data. Unlock your device first.")
+    static var description = IntentDescription(
+        "Open HealthSync and sync new health data. Unlock your device first."
+    )
     static var openAppWhenRun = true
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
@@ -19,7 +24,9 @@ struct SyncNowIntent: AppIntent {
     static func successMessage(for outcome: SyncNowOutcome) throws -> String {
         switch outcome {
         case .completed, .noNewData:
-            return outcome.dialogMessage
+            let message = outcome.dialogMessage
+            assert(!message.isEmpty, "A successful outcome must explain itself.")
+            return message
         case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
              .initialImportRequired, .alreadyRunning, .interrupted, .uploadsPending, .failed:
             throw SyncNowIntentFailure(message: outcome.dialogMessage)
@@ -29,8 +36,15 @@ struct SyncNowIntent: AppIntent {
 
 struct BackgroundSyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now in Background"
-    static var description = IntentDescription("Sync new health data in the background when available. Unlock your device and complete HealthSync setup first.")
-    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    static var description = IntentDescription(
+        """
+        Sync new health data in the background when available. \
+        Unlock your device and complete HealthSync setup first.
+        """
+    )
+    static var authenticationPolicy: IntentAuthenticationPolicy {
+        .requiresLocalDeviceAuthentication
+    }
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
@@ -39,7 +53,9 @@ struct BackgroundSyncNowIntent: AppIntent {
     func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
         let outcome = await AppState.shared.syncNow(requiresReadableHealthData: true)
         #if HEALTHSYNC_DEVICE_CHECKS
-        await DeviceCheckHooks.reportIntent("sync-now-in-background", message: outcome.dialogMessage)
+        await DeviceCheckHooks.reportIntent(
+            "sync-now-in-background", message: outcome.dialogMessage
+        )
         #endif
         let message = try SyncNowIntent.successMessage(for: outcome)
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
@@ -48,8 +64,12 @@ struct BackgroundSyncNowIntent: AppIntent {
 
 struct LastSyncStatusIntent: AppIntent {
     static var title: LocalizedStringResource = "Get Last Sync Status"
-    static var description = IntentDescription("Get the timestamp and result of the most recent recorded sync. Does not start a sync.")
-    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    static var description = IntentDescription(
+        "Get the timestamp and result of the most recent recorded sync. Does not start a sync."
+    )
+    static var authenticationPolicy: IntentAuthenticationPolicy {
+        .requiresLocalDeviceAuthentication
+    }
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
@@ -76,8 +96,10 @@ enum LastSyncStatusError: LocalizedError, CustomLocalizedStringResourceConvertib
 
     var errorDescription: String? {
         switch self {
-        case .deviceLocked: "Unlock your iPhone to read the last sync status."
-        case .unavailable: "HealthSync couldn't read the last sync status. Open the app and try again."
+        case .deviceLocked:
+            "Unlock your iPhone to read the last sync status."
+        case .unavailable:
+            "HealthSync couldn't read the last sync status. Open the app and try again."
         }
     }
 
@@ -89,7 +111,9 @@ enum LastSyncStatusError: LocalizedError, CustomLocalizedStringResourceConvertib
 private struct SyncNowIntentFailure: LocalizedError, CustomLocalizedStringResourceConvertible {
     let message: String
     var errorDescription: String? { message }
-    var localizedStringResource: LocalizedStringResource { LocalizedStringResource(stringLiteral: message) }
+    var localizedStringResource: LocalizedStringResource {
+        LocalizedStringResource(stringLiteral: message)
+    }
 }
 
 struct HealthSyncAppShortcuts: AppShortcutsProvider {

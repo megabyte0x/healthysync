@@ -267,16 +267,19 @@ enum HealthDataType: String, CaseIterable, Codable, Identifiable, Equatable {
         switch self {
         case .workouts:
             .workout
-        case .appleStandHour, .environmentalAudioExposureEvent, .headphoneAudioExposureEvent, .highHeartRateEvent,
-             .irregularHeartRhythmEvent, .lowCardioFitnessEvent, .lowHeartRateEvent, .mindfulSession,
-             .appleWalkingSteadinessEvent, .handwashingEvent, .toothbrushingEvent, .bleedingAfterPregnancy,
-             .bleedingDuringPregnancy, .cervicalMucusQuality, .contraceptive, .infrequentMenstrualCycles,
-             .intermenstrualBleeding, .irregularMenstrualCycles, .lactation, .menstrualFlow, .ovulationTestResult,
-             .persistentIntermenstrualBleeding, .pregnancy, .pregnancyTestResult, .progesteroneTestResult,
-             .prolongedMenstrualPeriods, .sexualActivity, .sleepApneaEvent, .sleepAnalysis, .abdominalCramps,
-             .acne, .appetiteChanges, .bladderIncontinence, .bloating, .breastPain, .chestTightnessOrPain,
-             .chills, .constipation, .coughing, .diarrhea, .dizziness, .drySkin, .fainting, .fatigue, .fever,
-             .generalizedBodyAche, .hairLoss, .headache, .heartburn, .hotFlashes, .lossOfSmell, .lossOfTaste,
+        case .appleStandHour, .environmentalAudioExposureEvent, .headphoneAudioExposureEvent,
+             .highHeartRateEvent, .irregularHeartRhythmEvent, .lowCardioFitnessEvent,
+             .lowHeartRateEvent, .mindfulSession, .appleWalkingSteadinessEvent, .handwashingEvent,
+             .toothbrushingEvent, .bleedingAfterPregnancy, .bleedingDuringPregnancy,
+             .cervicalMucusQuality, .contraceptive, .infrequentMenstrualCycles,
+             .intermenstrualBleeding, .irregularMenstrualCycles, .lactation, .menstrualFlow,
+             .ovulationTestResult, .persistentIntermenstrualBleeding, .pregnancy,
+             .pregnancyTestResult, .progesteroneTestResult, .prolongedMenstrualPeriods,
+             .sexualActivity, .sleepApneaEvent, .sleepAnalysis, .abdominalCramps, .acne,
+             .appetiteChanges, .bladderIncontinence, .bloating, .breastPain, .chestTightnessOrPain,
+             .chills, .constipation, .coughing, .diarrhea, .dizziness, .drySkin, .fainting,
+             .fatigue, .fever, .generalizedBodyAche, .hairLoss, .headache, .heartburn,
+             .hotFlashes, .lossOfSmell, .lossOfTaste,
              .lowerBackPain, .memoryLapse, .moodChanges, .nausea, .nightSweats, .pelvicPain,
              .rapidPoundingOrFlutteringHeartbeat, .runnyNose, .shortnessOfBreath, .sinusCongestion,
              .skippedHeartbeat, .sleepChanges, .soreThroat, .vaginalDryness, .vomiting, .wheezing:
@@ -297,9 +300,16 @@ enum HealthDataType: String, CaseIterable, Codable, Identifiable, Equatable {
         }
     }
 
+    /// The unit in which HealthSync reads a quantity type. Category and workout types have none.
     var preferredSampleUnit: HealthSampleUnit? {
         guard kind == .quantity else { return nil }
+        // The two halves are one switch split for length, checked in the original case order.
+        let unit = preferredBodyAndActivitySampleUnit ?? preferredMeasurementSampleUnit
+        assert(unit != nil, "Every quantity type has a preferred unit.")
+        return unit
+    }
 
+    private var preferredBodyAndActivitySampleUnit: HealthSampleUnit? {
         switch self {
         case .heartRate, .heartRateRecoveryOneMinute, .restingHeartRate, .walkingHeartRateAverage,
              .cyclingCadence, .respiratoryRate:
@@ -312,33 +322,44 @@ enum HealthDataType: String, CaseIterable, Codable, Identifiable, Equatable {
             return .kilocalorie
         case .bodyMass, .leanBodyMass:
             return .kilogram
-        case .dietaryBiotin, .dietaryCaffeine, .dietaryCalcium, .dietaryCarbohydrates, .dietaryChloride,
-             .dietaryCholesterol, .dietaryChromium, .dietaryCopper, .dietaryFatMonounsaturated,
-             .dietaryFatPolyunsaturated, .dietaryFatSaturated, .dietaryFat, .dietaryFiber, .dietaryFolate,
-             .dietaryIodine, .dietaryIron, .dietaryMagnesium, .dietaryManganese, .dietaryMolybdenum,
-             .dietaryNiacin, .dietaryPantothenicAcid, .dietaryPhosphorus, .dietaryPotassium, .dietaryProtein,
+        case .dietaryBiotin, .dietaryCaffeine, .dietaryCalcium, .dietaryCarbohydrates,
+             .dietaryChloride, .dietaryCholesterol, .dietaryChromium, .dietaryCopper,
+             .dietaryFatMonounsaturated, .dietaryFatPolyunsaturated, .dietaryFatSaturated,
+             .dietaryFat, .dietaryFiber, .dietaryFolate, .dietaryIodine, .dietaryIron,
+             .dietaryMagnesium, .dietaryManganese, .dietaryMolybdenum, .dietaryNiacin,
+             .dietaryPantothenicAcid, .dietaryPhosphorus, .dietaryPotassium, .dietaryProtein,
              .dietaryRiboflavin, .dietarySelenium, .dietarySodium, .dietarySugar, .dietaryThiamin,
-             .dietaryVitaminA, .dietaryVitaminB12, .dietaryVitaminB6, .dietaryVitaminC, .dietaryVitaminD,
-             .dietaryVitaminE, .dietaryVitaminK, .dietaryZinc:
+             .dietaryVitaminA, .dietaryVitaminB12, .dietaryVitaminB6, .dietaryVitaminC,
+             .dietaryVitaminD, .dietaryVitaminE, .dietaryVitaminK, .dietaryZinc:
             return .gram
-        case .bodyFatPercentage, .atrialFibrillationBurden, .peripheralPerfusionIndex, .appleWalkingSteadiness,
-             .walkingAsymmetryPercentage, .walkingDoubleSupportPercentage, .bloodAlcoholContent, .oxygenSaturation:
+        case .bodyFatPercentage, .atrialFibrillationBurden, .peripheralPerfusionIndex,
+             .appleWalkingSteadiness, .walkingAsymmetryPercentage, .walkingDoubleSupportPercentage,
+             .bloodAlcoholContent, .oxygenSaturation:
             return .percent
         case .water:
             return .milliliter
+        default:
+            return nil
+        }
+    }
+
+    private var preferredMeasurementSampleUnit: HealthSampleUnit? {
+        switch self {
         case .height, .waistCircumference, .distanceCrossCountrySkiing, .distanceCycling,
-             .distanceDownhillSnowSports, .distancePaddleSports, .distanceRowing, .distanceSkatingSports,
-             .distanceSwimming, .distanceWalkingRunning, .distanceWheelchair, .underwaterDepth,
-             .runningStrideLength, .sixMinuteWalkTestDistance, .walkingStepLength:
+             .distanceDownhillSnowSports, .distancePaddleSports, .distanceRowing,
+             .distanceSkatingSports, .distanceSwimming, .distanceWalkingRunning,
+             .distanceWheelchair, .underwaterDepth, .runningStrideLength,
+             .sixMinuteWalkTestDistance, .walkingStepLength:
             return .meter
         case .runningVerticalOscillation:
             return .centimeter
-        case .crossCountrySkiingSpeed, .cyclingSpeed, .paddleSportsSpeed, .rowingSpeed, .runningSpeed,
-             .stairAscentSpeed, .stairDescentSpeed, .walkingSpeed:
+        case .crossCountrySkiingSpeed, .cyclingSpeed, .paddleSportsSpeed, .rowingSpeed,
+             .runningSpeed, .stairAscentSpeed, .stairDescentSpeed, .walkingSpeed:
             return .meterPerSecond
         case .cyclingFunctionalThresholdPower, .cyclingPower, .runningPower:
             return .watt
-        case .appleSleepingWristTemperature, .waterTemperature, .basalBodyTemperature, .bodyTemperature:
+        case .appleSleepingWristTemperature, .waterTemperature, .basalBodyTemperature,
+             .bodyTemperature:
             return .degreeCelsius
         case .electrodermalActivity:
             return .siemens
@@ -360,9 +381,9 @@ enum HealthDataType: String, CaseIterable, Codable, Identifiable, Equatable {
             return .kilocaloriePerKilogramHour
         case .estimatedWorkoutEffortScore, .workoutEffortScore:
             return .appleEffortScore
-        case .stepCount, .bodyMassIndex, .flightsClimbed, .nikeFuel, .pushCount, .swimmingStrokeCount,
-             .appleSleepingBreathingDisturbances, .inhalerUsage, .numberOfAlcoholicBeverages,
-             .numberOfTimesFallen, .uvExposure:
+        case .stepCount, .bodyMassIndex, .flightsClimbed, .nikeFuel, .pushCount,
+             .swimmingStrokeCount, .appleSleepingBreathingDisturbances, .inhalerUsage,
+             .numberOfAlcoholicBeverages, .numberOfTimesFallen, .uvExposure:
             return .count
         default:
             return nil
@@ -470,13 +491,14 @@ enum HealthMetricCategory: String, CaseIterable, Identifiable, Equatable {
              .basalBodyTemperature, .bodyTemperature:
             return .bodyMeasurements
         case .activeEnergy, .appleExerciseTime, .appleMoveTime, .appleStandTime, .basalEnergy,
-             .crossCountrySkiingSpeed, .cyclingCadence, .cyclingFunctionalThresholdPower, .cyclingPower,
-             .cyclingSpeed, .distanceCrossCountrySkiing, .distanceCycling, .distanceDownhillSnowSports,
-             .distancePaddleSports, .distanceRowing, .distanceSkatingSports, .distanceSwimming,
-             .distanceWalkingRunning, .distanceWheelchair, .estimatedWorkoutEffortScore, .flightsClimbed,
-             .nikeFuel, .paddleSportsSpeed, .physicalEffort, .pushCount, .rowingSpeed, .runningPower,
-             .runningSpeed, .stepCount, .swimmingStrokeCount, .underwaterDepth, .workoutEffortScore,
-             .workouts:
+             .crossCountrySkiingSpeed, .cyclingCadence, .cyclingFunctionalThresholdPower,
+             .cyclingPower, .cyclingSpeed, .distanceCrossCountrySkiing, .distanceCycling,
+             .distanceDownhillSnowSports, .distancePaddleSports, .distanceRowing,
+             .distanceSkatingSports, .distanceSwimming, .distanceWalkingRunning,
+             .distanceWheelchair, .estimatedWorkoutEffortScore, .flightsClimbed,
+             .nikeFuel, .paddleSportsSpeed, .physicalEffort, .pushCount, .rowingSpeed,
+             .runningPower, .runningSpeed, .stepCount, .swimmingStrokeCount, .underwaterDepth,
+             .workoutEffortScore, .workouts:
             return .activity
         case .atrialFibrillationBurden, .heartRate, .heartRateRecoveryOneMinute, .restingHeartRate,
              .hrvSDNN, .peripheralPerfusionIndex, .vo2Max, .walkingHeartRateAverage,
@@ -501,10 +523,11 @@ enum HealthMetricCategory: String, CaseIterable, Identifiable, Equatable {
             return .respiratory
         case .mindfulSession, .nightSweats, .sleepAnalysis, .sleepChanges:
             return .sleepMindfulness
-        case .bleedingAfterPregnancy, .bleedingDuringPregnancy, .cervicalMucusQuality, .contraceptive,
-             .infrequentMenstrualCycles, .intermenstrualBleeding, .irregularMenstrualCycles, .lactation,
-             .menstrualFlow, .ovulationTestResult, .persistentIntermenstrualBleeding, .pregnancy,
-             .pregnancyTestResult, .progesteroneTestResult, .prolongedMenstrualPeriods, .sexualActivity,
+        case .bleedingAfterPregnancy, .bleedingDuringPregnancy, .cervicalMucusQuality,
+             .contraceptive, .infrequentMenstrualCycles, .intermenstrualBleeding,
+             .irregularMenstrualCycles, .lactation, .menstrualFlow, .ovulationTestResult,
+             .persistentIntermenstrualBleeding, .pregnancy, .pregnancyTestResult,
+             .progesteroneTestResult, .prolongedMenstrualPeriods, .sexualActivity,
              .vaginalDryness:
             return .reproductiveHealth
         default:
@@ -705,7 +728,7 @@ enum NormalizationError: LocalizedError, Equatable {
 
 struct HealthNormalizer {
     func metrics(from samples: [HealthQuantitySampleDTO]) throws -> [HealthMetric] {
-        try samples.map { sample in
+        let metrics: [HealthMetric] = try samples.map { sample in
             let converted = try convert(value: sample.value, unit: sample.unit, type: sample.type)
             return HealthMetric(
                 id: sample.stableIDOverride ?? stableID(for: sample.uuid),
@@ -719,10 +742,12 @@ struct HealthNormalizer {
                 metadata: sample.metadata
             )
         }
+        assert(metrics.count == samples.count, "One metric for each quantity sample.")
+        return metrics
     }
 
     func sleepMetrics(from samples: [HealthSleepSampleDTO]) -> [HealthMetric] {
-        samples.map { sample in
+        let metrics: [HealthMetric] = samples.map { sample in
             var metadata = sample.metadata
             metadata["sleep_stage"] = sample.stage
             return HealthMetric(
@@ -737,14 +762,17 @@ struct HealthNormalizer {
                 metadata: metadata
             )
         }
+        assert(metrics.count == samples.count, "One metric for each sleep sample.")
+        return metrics
     }
 
     func categoryMetrics(from samples: [HealthCategorySampleDTO]) -> [HealthMetric] {
-        samples.map { sample in
+        let metrics: [HealthMetric] = samples.map { sample in
             var metadata = sample.metadata
             metadata["category_value"] = String(sample.value)
             metadata["category_label"] = sample.valueLabel
 
+            // Sleep keeps its duration contract, so that sleep from either path reads the same.
             if sample.type == .sleepAnalysis {
                 metadata["sleep_stage"] = sample.valueLabel
                 return HealthMetric(
@@ -772,10 +800,12 @@ struct HealthNormalizer {
                 metadata: metadata
             )
         }
+        assert(metrics.count == samples.count, "One metric for each category sample.")
+        return metrics
     }
 
     func workouts(from samples: [HealthWorkoutSampleDTO]) -> [HealthWorkout] {
-        samples.map { sample in
+        let workouts: [HealthWorkout] = samples.map { sample in
             HealthWorkout(
                 id: stableID(for: sample.uuid),
                 activityType: sample.activityType,
@@ -790,6 +820,8 @@ struct HealthNormalizer {
                 metadata: sample.metadata
             )
         }
+        assert(workouts.count == samples.count, "One workout for each workout sample.")
+        return workouts
     }
 
     func payload(
@@ -803,7 +835,14 @@ struct HealthNormalizer {
         deletions: [HealthRecordDeletion] = [],
         generatedAt: Date = Date()
     ) throws -> SyncPayload {
-        SyncPayload(
+        let quantityMetrics = try metrics(from: quantitySamples)
+        let allMetrics = quantityMetrics + sleepMetrics(from: sleepSamples)
+            + categoryMetrics(from: categorySamples)
+        assert(
+            allMetrics.count == quantitySamples.count + sleepSamples.count + categorySamples.count,
+            "The payload holds one metric for each sample."
+        )
+        return SyncPayload(
             deviceID: deviceID,
             exportID: UUID(),
             generatedAt: generatedAt,
@@ -811,7 +850,7 @@ struct HealthNormalizer {
             source: "ios-healthkit",
             schemaVersion: 2,
             dateRange: dateRange,
-            metrics: try metrics(from: quantitySamples) + sleepMetrics(from: sleepSamples) + categoryMetrics(from: categorySamples),
+            metrics: allMetrics,
             workouts: workouts(from: workoutSamples),
             deletions: deletions
         )
@@ -821,62 +860,70 @@ struct HealthNormalizer {
         "healthkit:\(uuid.uuidString)"
     }
 
-    private func convert(value: Double, unit: HealthSampleUnit, type: HealthDataType) throws -> (value: Double, unit: String) {
+    private func convert(
+        value: Double, unit: HealthSampleUnit, type: HealthDataType
+    ) throws -> (value: Double, unit: String) {
         if let preferredUnit = type.preferredSampleUnit, unit == preferredUnit {
             return (value, unit.backendUnit)
         }
+        let converted = try convertFromOtherUnit(value: value, unit: unit, type: type)
+        // Every conversion lands in the type's preferred unit, whatever unit it came from.
+        assert(
+            converted.unit == type.preferredSampleUnit?.backendUnit,
+            "A converted value uses the preferred unit of its type."
+        )
+        return converted
+    }
 
+    private func convertFromOtherUnit(
+        value: Double, unit: HealthSampleUnit, type: HealthDataType
+    ) throws -> (value: Double, unit: String) {
+        let unsupported = NormalizationError.unsupportedUnit(type: type, unit: unit)
         switch type {
         case .stepCount:
-            guard unit == .count else { throw NormalizationError.unsupportedUnit(type: type, unit: unit) }
+            guard unit == .count else { throw unsupported }
             return (value, unit.backendUnit)
-        case .heartRate, .restingHeartRate:
+        case .heartRate, .restingHeartRate, .respiratoryRate:
             switch unit {
             case .countPerMinute: return (value, HealthSampleUnit.countPerMinute.backendUnit)
             case .countPerSecond: return (value * 60, HealthSampleUnit.countPerMinute.backendUnit)
-            default: throw NormalizationError.unsupportedUnit(type: type, unit: unit)
-            }
-        case .respiratoryRate:
-            switch unit {
-            case .countPerMinute: return (value, HealthSampleUnit.countPerMinute.backendUnit)
-            case .countPerSecond: return (value * 60, HealthSampleUnit.countPerMinute.backendUnit)
-            default: throw NormalizationError.unsupportedUnit(type: type, unit: unit)
+            default: throw unsupported
             }
         case .hrvSDNN:
             switch unit {
             case .millisecond: return (value, HealthSampleUnit.millisecond.backendUnit)
             case .second: return (value * 1_000, HealthSampleUnit.millisecond.backendUnit)
-            default: throw NormalizationError.unsupportedUnit(type: type, unit: unit)
+            default: throw unsupported
             }
         case .activeEnergy, .basalEnergy, .dietaryEnergy:
             switch unit {
             case .kilocalorie: return (value, HealthSampleUnit.kilocalorie.backendUnit)
             case .kilojoule: return (value / 4.184, HealthSampleUnit.kilocalorie.backendUnit)
             case .joule: return (value / 4_184, HealthSampleUnit.kilocalorie.backendUnit)
-            default: throw NormalizationError.unsupportedUnit(type: type, unit: unit)
+            default: throw unsupported
             }
         case .bodyMass:
-            guard unit == .kilogram else { throw NormalizationError.unsupportedUnit(type: type, unit: unit) }
+            guard unit == .kilogram else { throw unsupported }
             return (value, HealthSampleUnit.kilogram.backendUnit)
         case .bodyFatPercentage:
             switch unit {
             case .percent: return (value, HealthSampleUnit.percent.backendUnit)
             case .fraction: return (value * 100, HealthSampleUnit.percent.backendUnit)
-            default: throw NormalizationError.unsupportedUnit(type: type, unit: unit)
+            default: throw unsupported
             }
         case .dietaryProtein, .dietaryCarbohydrates, .dietaryFat:
-            guard unit == .gram else { throw NormalizationError.unsupportedUnit(type: type, unit: unit) }
+            guard unit == .gram else { throw unsupported }
             return (value, HealthSampleUnit.gram.backendUnit)
         case .water:
             switch unit {
             case .milliliter: return (value, HealthSampleUnit.milliliter.backendUnit)
             case .liter: return (value * 1_000, HealthSampleUnit.milliliter.backendUnit)
-            default: throw NormalizationError.unsupportedUnit(type: type, unit: unit)
+            default: throw unsupported
             }
-        case _ where type.kind != .quantity:
-            throw NormalizationError.unsupportedUnit(type: type, unit: unit)
         default:
-            throw NormalizationError.unsupportedUnit(type: type, unit: unit)
+            // Category and workout types have no unit to convert, and every other quantity
+            // type is accepted only in its preferred unit, which the caller has checked.
+            throw unsupported
         }
     }
 }

@@ -11,7 +11,12 @@ struct SupportDevelopmentPrompt: Equatable {
 
     static let current = SupportDevelopmentPrompt(
         paymentMethodLabel: "ZEC",
-        zcashAddress: "u1cyxqx2za9c7g2h7tjz0nn7rdf5fgykmqgw4eke7fvfa9pd7lynjkqfeq4hzd3tkys4pvku5xnmmwclm77jv9ljkhdefrvzc6pgehc63rcnmylqlxt0fmz55t6wdp6dyk5w2hzx06hs93xun5smexvwn04ju4ppy54gx477ftequajh0t"
+        // The address is one unbroken string; the literal only wraps it for line length.
+        zcashAddress: """
+            u1cyxqx2za9c7g2h7tjz0nn7rdf5fgykmqgw4eke7fvfa9pd7lynjkqfeq4hzd3t\
+            kys4pvku5xnmmwclm77jv9ljkhdefrvzc6pgehc63rcnmylqlxt0fmz55t6wdp6d\
+            yk5w2hzx06hs93xun5smexvwn04ju4ppy54gx477ftequajh0t
+            """
     )
 }
 
@@ -197,14 +202,24 @@ struct SettingsView: View {
     @State private var backendURLDraft: String?
     @State private var tokenDraft = ""
 
-    private var displayedStorageMode: StorageMode? { storageModeDraft ?? appState.settings.storageMode }
+    /// The diagnostics card shows only the newest entries; older ones stay in the store.
+    private static let diagnosticHistoryCountMax = 6
+
+    private var displayedStorageMode: StorageMode? {
+        storageModeDraft ?? appState.settings.storageMode
+    }
 
     private var backendURLField: Binding<String> {
-        Binding(get: { backendURLDraft ?? appState.settings.backendURL }, set: { backendURLDraft = $0 })
+        Binding(
+            get: { backendURLDraft ?? appState.settings.backendURL },
+            set: { backendURLDraft = $0 }
+        )
     }
 
     private var destinationControlsDisabled: Bool {
-        appState.isSavingSettings || appState.isTestingConnection || (appState.isBusy && !appState.canStopSync)
+        appState.isSavingSettings
+            || appState.isTestingConnection
+            || (appState.isBusy && !appState.canStopSync)
     }
 
     var body: some View {
@@ -213,53 +228,13 @@ struct SettingsView: View {
                 HealthSyncTheme.backgroundGradient
                     .ignoresSafeArea()
 
-                ScrollView {
-                    VStack(spacing: 16) {
-                        settingsHeader
-                        overviewCard
-                        storageDestinationCard
-                        manualBackendCard
-                        appleHealthCard
-                        agentAccessCard
-                        healthDataCard
-                        syncControlsCard
-                        diagnosticsCard
-
-                        Color.clear
-                            .frame(height: 96)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(16)
-                    .safeAreaPadding(.bottom, 32)
-                }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if let feedback = appState.backendFeedback {
-                        SettingsInfoBanner(
-                            text: feedback.message,
-                            systemImage: feedback.kind.systemImage,
-                            color: feedback.kind.color
-                        )
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(feedback.message)
-                        .accessibilityIdentifier("backend-feedback")
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.bar)
-                    }
-                }
+                settingsScrollView
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isSupportPromptPresented = true
-                    } label: {
-                        Image(systemName: "heart.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(HealthSyncTheme.primaryRed)
-                    }
-                    .accessibilityIdentifier("support-development-button")
+                    supportButton
                 }
             }
             .sheet(isPresented: $isSupportPromptPresented) {
@@ -283,9 +258,66 @@ struct SettingsView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This deletes the current hosted workspace data when the saved token is still valid, then creates a new hosted workspace and fresh agent token. Pending uploads on this iPhone will also be discarded.")
+                Text("""
+                    This deletes the current hosted workspace data when the saved token is \
+                    still valid, then creates a new hosted workspace and fresh agent token. \
+                    Pending uploads on this iPhone will also be discarded.
+                    """)
             }
         }
+    }
+
+    private var settingsScrollView: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                settingsHeader
+                overviewCard
+                storageDestinationCard
+                manualBackendCard
+                appleHealthCard
+                agentAccessCard
+                healthDataCard
+                syncControlsCard
+                diagnosticsCard
+
+                Color.clear
+                    .frame(height: 96)
+                    .accessibilityHidden(true)
+            }
+            .padding(16)
+            .safeAreaPadding(.bottom, 32)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            backendFeedbackBanner
+        }
+    }
+
+    @ViewBuilder
+    private var backendFeedbackBanner: some View {
+        if let feedback = appState.backendFeedback {
+            SettingsInfoBanner(
+                text: feedback.message,
+                systemImage: feedback.kind.systemImage,
+                color: feedback.kind.color
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(feedback.message)
+            .accessibilityIdentifier("backend-feedback")
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+
+    private var supportButton: some View {
+        Button {
+            isSupportPromptPresented = true
+        } label: {
+            Image(systemName: "heart.circle.fill")
+                .font(.title3)
+                .foregroundStyle(HealthSyncTheme.primaryRed)
+        }
+        .accessibilityIdentifier("support-development-button")
     }
 
     private var settingsHeader: some View {
@@ -336,7 +368,9 @@ struct SettingsView: View {
                 title: "Credentials",
                 value: overviewPresentation.tokenLabel,
                 systemImage: appState.hasStoredToken ? "key.fill" : "key.slash.fill",
-                color: appState.hasStoredToken ? HealthSyncTheme.successGreen : HealthSyncTheme.warningOrange
+                color: appState.hasStoredToken
+                    ? HealthSyncTheme.successGreen
+                    : HealthSyncTheme.warningOrange
             )
         }
     }
@@ -360,8 +394,7 @@ struct SettingsView: View {
 
             if displayedStorageMode != appState.settings.storageMode {
                 SettingsInfoBanner(
-                    text: appState.settings.storageMode.map { "Not active yet. Uploads still use \($0.label)." }
-                        ?? "Not active yet. No health data is uploaded.",
+                    text: pendingStorageModeText,
                     systemImage: "info.circle",
                     color: .secondary
                 )
@@ -374,6 +407,12 @@ struct SettingsView: View {
         }
     }
 
+    /// Explains that a drafted storage mode does not change where uploads go until it is saved.
+    private var pendingStorageModeText: String {
+        appState.settings.storageMode.map { "Not active yet. Uploads still use \($0.label)." }
+            ?? "Not active yet. No health data is uploaded."
+    }
+
     @ViewBuilder
     private var manualBackendCard: some View {
         if displayedStorageMode?.showsManualBackendSettings == true {
@@ -383,51 +422,78 @@ struct SettingsView: View {
                 systemImage: "link",
                 color: HealthSyncTheme.primaryBlue
             ) {
-                SettingsInputRow(
-                    title: "Backend URL",
-                    systemImage: "link",
-                    color: HealthSyncTheme.primaryBlue
-                ) {
-                    TextField("https://api.example.com", text: backendURLField)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .disabled(destinationControlsDisabled)
-                }
-
-                SettingsInputRow(
-                    title: "Auth Token",
-                    systemImage: "key.fill",
-                    color: HealthSyncTheme.warningOrange
-                ) {
-                    SecureField(appState.hasCustomToken && backendURLField.wrappedValue == appState.settings.backendURL
-                                ? "New token (optional)" : "Token for this backend", text: $tokenDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(destinationControlsDisabled)
-                }
+                manualBackendFields
 
                 HStack(spacing: 10) {
                     Button {
                         Task {
-                            if await appState.useOwnBackend(backendURL: backendURLField.wrappedValue, tokenDraft: tokenDraft) {
+                            let accepted = await appState.useOwnBackend(
+                                backendURL: backendURLField.wrappedValue,
+                                tokenDraft: tokenDraft
+                            )
+                            if accepted {
                                 backendURLDraft = nil
                                 tokenDraft = ""
                             }
                         }
                     } label: {
-                        Label(appState.isSavingSettings ? "Saving…" : "Save and Test", systemImage: "square.and.arrow.down")
+                        Label(
+                            appState.isSavingSettings ? "Saving…" : "Save and Test",
+                            systemImage: "square.and.arrow.down"
+                        )
                     }
-                    .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
+                    .buttonStyle(SettingsActionButtonStyle(
+                        color: HealthSyncTheme.primaryBlue,
+                        filled: true
+                    ))
                     .disabled(destinationControlsDisabled)
 
-                    testConnectionButton("Test", backendURL: backendURLField.wrappedValue, tokenDraft: tokenDraft)
+                    testConnectionButton(
+                        "Test",
+                        backendURL: backendURLField.wrappedValue,
+                        tokenDraft: tokenDraft
+                    )
                 }
             }
         }
     }
 
-    private func testConnectionButton(_ title: String, backendURL: String? = nil, tokenDraft: String = "") -> some View {
+    @ViewBuilder
+    private var manualBackendFields: some View {
+        SettingsInputRow(
+            title: "Backend URL",
+            systemImage: "link",
+            color: HealthSyncTheme.primaryBlue
+        ) {
+            TextField("https://api.example.com", text: backendURLField)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .disabled(destinationControlsDisabled)
+        }
+
+        SettingsInputRow(
+            title: "Auth Token",
+            systemImage: "key.fill",
+            color: HealthSyncTheme.warningOrange
+        ) {
+            SecureField(
+                appState.hasCustomToken
+                    && backendURLField.wrappedValue == appState.settings.backendURL
+                    ? "New token (optional)" : "Token for this backend",
+                text: $tokenDraft
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .disabled(destinationControlsDisabled)
+        }
+    }
+
+    private func testConnectionButton(
+        _ title: String,
+        backendURL: String? = nil,
+        tokenDraft: String = ""
+    ) -> some View {
         Button {
             Task { await appState.testConnection(backendURL: backendURL, tokenDraft: tokenDraft) }
         } label: {
@@ -474,10 +540,16 @@ struct SettingsView: View {
             Button {
                 Task { await appState.connectAppleHealth() }
             } label: {
-                Label(presentation.approvalButtonTitle, systemImage: presentation.approvalButtonSystemImage)
+                Label(
+                    presentation.approvalButtonTitle,
+                    systemImage: presentation.approvalButtonSystemImage
+                )
             }
             .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryRed, filled: true))
-            .disabled(presentation.isApprovalButtonDisabled || appState.settings.selectedTypes.isEmpty)
+            .disabled(
+                presentation.isApprovalButtonDisabled
+                    || appState.settings.selectedTypes.isEmpty
+            )
             .accessibilityIdentifier("request-apple-health-approval-button")
 
             if presentation.showsSettingsButton {
@@ -502,46 +574,70 @@ struct SettingsView: View {
                 systemImage: "key.viewfinder",
                 color: HealthSyncTheme.successGreen
             ) {
-                Text("If your agent uses an old HealthSync URL, replace it with the endpoint below. Keep the same token; refreshing creates a new one.")
+                Text("""
+                    If your agent uses an old HealthSync URL, replace it with the endpoint \
+                    below. Keep the same token; refreshing creates a new one.
+                    """)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                if !hostedWorkspaceID.isEmpty {
-                    SettingsCopyBlock(title: "Workspace ID", value: hostedWorkspaceID)
-                    Button {
-                        copyToPasteboard(hostedWorkspaceID)
-                    } label: {
-                        Label("Copy workspace ID", systemImage: "number")
-                    }
-                    .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: false))
-                }
 
-                if !hostedAgentEndpoint.isEmpty {
-                    SettingsCopyBlock(title: "Endpoint URL", value: hostedAgentEndpoint, lineLimit: 4)
-                    Button {
-                        copyToPasteboard(hostedAgentEndpoint)
-                    } label: {
-                        Label("Copy agent endpoint", systemImage: "doc.on.doc")
-                    }
-                    .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: false))
-                }
-
-                if !appState.hostedAgentToken.isEmpty {
-                    Button {
-                        copyToPasteboard(appState.hostedAgentToken)
-                    } label: {
-                        Label("Copy read-only agent token", systemImage: "key")
-                    }
-                    .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: false))
-                }
+                agentAccessCopyButtons
 
                 Button {
                     Task { await appState.refreshHostedAgentToken() }
                 } label: {
-                    Label("Refresh read-only agent token", systemImage: "arrow.triangle.2.circlepath")
+                    Label(
+                        "Refresh read-only agent token",
+                        systemImage: "arrow.triangle.2.circlepath"
+                    )
                 }
-                .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.successGreen, filled: true))
+                .buttonStyle(SettingsActionButtonStyle(
+                    color: HealthSyncTheme.successGreen,
+                    filled: true
+                ))
                 .disabled(appState.isBusy || !appState.hasStoredToken)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var agentAccessCopyButtons: some View {
+        if !hostedWorkspaceID.isEmpty {
+            SettingsCopyBlock(title: "Workspace ID", value: hostedWorkspaceID)
+            Button {
+                copyToPasteboard(hostedWorkspaceID)
+            } label: {
+                Label("Copy workspace ID", systemImage: "number")
+            }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: false
+            ))
+        }
+
+        if !hostedAgentEndpoint.isEmpty {
+            SettingsCopyBlock(title: "Endpoint URL", value: hostedAgentEndpoint, lineLimit: 4)
+            Button {
+                copyToPasteboard(hostedAgentEndpoint)
+            } label: {
+                Label("Copy agent endpoint", systemImage: "doc.on.doc")
+            }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: false
+            ))
+        }
+
+        if !appState.hostedAgentToken.isEmpty {
+            Button {
+                copyToPasteboard(appState.hostedAgentToken)
+            } label: {
+                Label("Copy read-only agent token", systemImage: "key")
+            }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: false
+            ))
         }
     }
 
@@ -552,92 +648,138 @@ struct SettingsView: View {
             systemImage: "checklist",
             color: HealthSyncTheme.primaryBlue
         ) {
-            let categories = HealthMetricCategory.allCases
-            let selectedTypes = appState.settings.selectedTypes
+            healthDataPresetButtons
 
-            HStack(spacing: 8) {
-                Button {
-                    appState.settings.selectedTypes = HealthDataPreset.everything.types
-                } label: {
-                    Label("All", systemImage: "checkmark.circle")
-                }
-                .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: false))
-                .disabled(selectedTypes == HealthDataPreset.everything.types)
-                .accessibilityLabel("Select all health data")
-                .accessibilityIdentifier("health-data-select-all-button")
-
-                Button {
-                    appState.settings.selectedTypes = []
-                } label: {
-                    Label("None", systemImage: "xmark.circle")
-                }
-                .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: false))
-                .disabled(selectedTypes.isEmpty)
-                .accessibilityLabel("Select no health data")
-                .accessibilityIdentifier("health-data-select-none-button")
-
-                Button {
-                    appState.settings.selectedTypes = HealthDataPreset.core.types
-                } label: {
-                    Label("Core", systemImage: "arrow.counterclockwise")
-                }
-                .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
-                .disabled(selectedTypes == HealthDataPreset.core.types)
-                .accessibilityLabel("Reset to core health data")
-                .accessibilityIdentifier("health-data-reset-core-button")
-            }
-
-            Text("Core: \(HealthDataPreset.core.summary.lowercased()). After changing types here or in a category, tap Save selection to keep them and allow Health access for new types.")
+            Text("""
+                Core: \(HealthDataPreset.core.summary.lowercased()). \
+                After changing types here or in a category, tap Save selection to keep them \
+                and allow Health access for new types.
+                """)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if selectedTypes.contains(.workouts) {
-                if appState.settings.storageMode == .customBackend {
-                    Toggle("Include workout GPS routes", isOn: $appState.settings.includeWorkoutRoutes)
-                        .font(.subheadline.weight(.semibold))
-                    Text("Routes can reveal home and frequently visited places. They are off by default and are read and uploaded only when enabled to a custom backend.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("Workout GPS routes are not supported with hosted HealthSync storage. Switch to a custom backend to enable route access. Routes won't be requested or sent while hosted storage is selected.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            healthDataWorkoutRoutes
 
-            Button {
-                Task { await appState.connectAppleHealth() }
-            } label: {
-                Label("Save selection", systemImage: "square.and.arrow.down")
-            }
-            .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
-            .disabled((appState.isBusy && !appState.canStopSync)
-                || (selectedTypes.isEmpty && !appState.settings.hasRequestedHealthPermissions))
-            .accessibilityIdentifier("health-data-save-selection-button")
+            healthDataSaveButton
 
             SettingsDivider()
 
-            VStack(spacing: 0) {
-                ForEach(categories.indices, id: \.self) { index in
-                    let category = categories[index]
+            healthDataCategoryList
+        }
+    }
 
-                    NavigationLink {
-                        HealthMetricCategoryView(category: category)
-                    } label: {
-                        HealthMetricCategoryRow(
-                            category: category,
-                            selectedCount: category.selectedCount(from: appState.settings.selectedTypes),
-                            totalCount: category.types.count
-                        )
-                    }
-                    .buttonStyle(.plain)
+    private var healthDataPresetButtons: some View {
+        let selectedTypes = appState.settings.selectedTypes
 
-                    if index < categories.count - 1 {
-                        SettingsDivider()
-                    }
+        return HStack(spacing: 8) {
+            Button {
+                appState.settings.selectedTypes = HealthDataPreset.everything.types
+            } label: {
+                Label("All", systemImage: "checkmark.circle")
+            }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: false
+            ))
+            .disabled(selectedTypes == HealthDataPreset.everything.types)
+            .accessibilityLabel("Select all health data")
+            .accessibilityIdentifier("health-data-select-all-button")
+
+            Button {
+                appState.settings.selectedTypes = []
+            } label: {
+                Label("None", systemImage: "xmark.circle")
+            }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: false
+            ))
+            .disabled(selectedTypes.isEmpty)
+            .accessibilityLabel("Select no health data")
+            .accessibilityIdentifier("health-data-select-none-button")
+
+            Button {
+                appState.settings.selectedTypes = HealthDataPreset.core.types
+            } label: {
+                Label("Core", systemImage: "arrow.counterclockwise")
+            }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: true
+            ))
+            .disabled(selectedTypes == HealthDataPreset.core.types)
+            .accessibilityLabel("Reset to core health data")
+            .accessibilityIdentifier("health-data-reset-core-button")
+        }
+    }
+
+    @ViewBuilder
+    private var healthDataWorkoutRoutes: some View {
+        if appState.settings.selectedTypes.contains(.workouts) {
+            if appState.settings.storageMode == .customBackend {
+                Toggle(
+                    "Include workout GPS routes",
+                    isOn: $appState.settings.includeWorkoutRoutes
+                )
+                .font(.subheadline.weight(.semibold))
+                Text("""
+                    Routes can reveal home and frequently visited places. \
+                    They are off by default and are read and uploaded only when enabled \
+                    to a custom backend.
+                    """)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("""
+                    Workout GPS routes are not supported with hosted HealthSync storage. \
+                    Switch to a custom backend to enable route access. \
+                    Routes won't be requested or sent while hosted storage is selected.
+                    """)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var healthDataSaveButton: some View {
+        let selectedTypes = appState.settings.selectedTypes
+
+        return Button {
+            Task { await appState.connectAppleHealth() }
+        } label: {
+            Label("Save selection", systemImage: "square.and.arrow.down")
+        }
+        .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
+        .disabled((appState.isBusy && !appState.canStopSync)
+            || (selectedTypes.isEmpty && !appState.settings.hasRequestedHealthPermissions))
+        .accessibilityIdentifier("health-data-save-selection-button")
+    }
+
+    private var healthDataCategoryList: some View {
+        let categories = HealthMetricCategory.allCases
+
+        return VStack(spacing: 0) {
+            ForEach(categories.indices, id: \.self) { index in
+                let category = categories[index]
+
+                NavigationLink {
+                    HealthMetricCategoryView(category: category)
+                } label: {
+                    HealthMetricCategoryRow(
+                        category: category,
+                        selectedCount: category.selectedCount(
+                            from: appState.settings.selectedTypes
+                        ),
+                        totalCount: category.types.count
+                    )
+                }
+                .buttonStyle(.plain)
+
+                if index < categories.count - 1 {
+                    SettingsDivider()
                 }
             }
         }
@@ -650,37 +792,12 @@ struct SettingsView: View {
             systemImage: "arrow.triangle.2.circlepath.circle.fill",
             color: HealthSyncTheme.successGreen
         ) {
-            SettingsPickerRow(
-                title: "Background Sync",
-                detail: appState.settings.syncFrequency.label,
-                systemImage: "clock.arrow.circlepath",
-                color: HealthSyncTheme.successGreen
-            ) {
-                Menu {
-                    ForEach(SyncFrequency.allCases) { frequency in
-                        Button {
-                            Task { await appState.setSyncFrequency(frequency) }
-                        } label: {
-                            HStack {
-                                Text(frequency.label)
-                                if appState.settings.syncFrequency == frequency {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
-                        .background(Color.primary.opacity(0.05))
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                }
-                .disabled(appState.isSavingSettings)
-            }
+            syncFrequencyRow
 
-            Text("iOS decides when to run in the background. Hourly and daily are not guaranteed upload intervals.")
+            Text("""
+                iOS decides when to run in the background. \
+                Hourly and daily are not guaranteed upload intervals.
+                """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -694,116 +811,196 @@ struct SettingsView: View {
             )
             .disabled(!appState.canEditSyncOnOpen)
 
-            Text("Runs an incremental sync when HealthSync returns to the foreground, independently of background sync.")
+            Text("""
+                Runs an incremental sync when HealthSync returns to the foreground, \
+                independently of background sync.
+                """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             SettingsDivider()
 
-            Button {
-                Task { await appState.syncLast24Hours() }
-            } label: {
-                if appState.isBusy {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Syncing…")
-                    }
-                    .frame(maxWidth: .infinity)
-                } else {
-                    Label("Sync last 24 hours", systemImage: "arrow.up.doc")
-                }
-            }
-            .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
-            .disabled(appState.isBusy)
-
-            NavigationLink {
-                BackfillView()
-            } label: {
-                Label("Sync historical range", systemImage: "calendar")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryPink, filled: false))
+            manualSyncButtons
         }
     }
 
-    private var diagnosticsCard: some View {
-        let lastWake = appState.lastBackgroundWake
-        let nextRefresh: String
-        if let error = appState.backgroundScheduleError {
-            nextRefresh = "Scheduling failed: \(error)"
-        } else if let date = appState.scheduledBackgroundRefreshAt {
-            nextRefresh = "Requested for no earlier than \(date.formatted(date: .abbreviated, time: .shortened)); this is not a confirmed wake."
-        } else {
-            nextRefresh = "No future request recorded."
+    private var syncFrequencyRow: some View {
+        SettingsPickerRow(
+            title: "Background Sync",
+            detail: appState.settings.syncFrequency.label,
+            systemImage: "clock.arrow.circlepath",
+            color: HealthSyncTheme.successGreen
+        ) {
+            Menu {
+                ForEach(SyncFrequency.allCases) { frequency in
+                    Button {
+                        Task { await appState.setSyncFrequency(frequency) }
+                    } label: {
+                        HStack {
+                            Text(frequency.label)
+                            if appState.settings.syncFrequency == frequency {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .background(Color.primary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            .disabled(appState.isSavingSettings)
         }
+    }
 
-        return SettingsCard(
+    @ViewBuilder
+    private var manualSyncButtons: some View {
+        Button {
+            Task { await appState.syncLast24Hours() }
+        } label: {
+            if appState.isBusy {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Syncing…")
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                Label("Sync last 24 hours", systemImage: "arrow.up.doc")
+            }
+        }
+        .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
+        .disabled(appState.isBusy)
+
+        NavigationLink {
+            BackfillView()
+        } label: {
+            Label("Sync historical range", systemImage: "calendar")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(SettingsActionButtonStyle(
+            color: HealthSyncTheme.primaryPink,
+            filled: false
+        ))
+    }
+
+    private var diagnosticsCard: some View {
+        SettingsCard(
             title: "Background Wake Diagnostics",
             subtitle: "See when iOS woke HealthSync and what happened next.",
             systemImage: "clock.badge.checkmark",
             color: HealthSyncTheme.primaryBlue
         ) {
             if appState.isDiagnosticsFixture {
-                Text("Synthetic custom-backend simulator fixture — not a physical-device wake.")
+                Text("""
+                    Synthetic custom-backend simulator fixture — not a physical-device wake.
+                    """)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(HealthSyncTheme.primaryBlue)
                     .accessibilityIdentifier("sync-diagnostics-fixture-banner")
             }
 
-            diagnosticsValueRow(
-                "Last background wake",
-                value: lastWake.map {
-                    "\($0.source.label) · \($0.outcome.label) · \($0.occurredAt.formatted(date: .abbreviated, time: .shortened))"
-                } ?? "Never recorded",
-                detail: lastWake?.diagnosticDetail,
-                identifier: "sync-diagnostics-last-background-wake"
-            )
-            diagnosticsValueRow(
-                "Last upload attempt",
-                value: appState.status.lastAttemptedSyncAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Never recorded",
-                identifier: "sync-diagnostics-last-upload-attempt"
-            )
-            diagnosticsValueRow(
-                "Last upload success",
-                value: appState.status.lastSuccessfulSyncAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Never recorded",
-                identifier: "sync-diagnostics-last-upload-success"
-            )
-            diagnosticsValueRow(
-                "Next iOS refresh request",
-                value: nextRefresh,
-                identifier: "sync-diagnostics-next-refresh"
-            )
+            diagnosticsSummaryRows
 
             if !appState.syncDiagnostics.isEmpty {
                 SettingsDivider()
                 Text("Recent diagnostic history")
                     .font(.subheadline.weight(.semibold))
-                ForEach(Array(appState.syncDiagnostics.prefix(6).enumerated()), id: \.element.id) { index, entry in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(diagnosticTitle(for: entry))
-                            .font(.caption.weight(.semibold))
-                            .accessibilityIdentifier("sync-diagnostics-history-\(index)")
-                        Text("\(entry.outcome.label) · \(entry.occurredAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let detail = entry.diagnosticDetail {
-                            Text(detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("sync-diagnostics-detail-\(index)")
-                        }
-                    }
-                }
+                diagnosticsHistory
             }
 
             SettingsInfoBanner(
-                text: "A scheduled refresh is only a request to iOS, not proof of a wake. Diagnostics store timestamps and status only, never health values or credentials.",
+                text: """
+                    A scheduled refresh is only a request to iOS, not proof of a wake. \
+                    Diagnostics store timestamps and status only, \
+                    never health values or credentials.
+                    """,
                 systemImage: "lock.shield.fill",
                 color: HealthSyncTheme.primaryBlue
             )
+        }
+    }
+
+    @ViewBuilder
+    private var diagnosticsSummaryRows: some View {
+        diagnosticsValueRow(
+            "Last background wake",
+            value: lastBackgroundWakeDescription,
+            detail: appState.lastBackgroundWake?.diagnosticDetail,
+            identifier: "sync-diagnostics-last-background-wake"
+        )
+        diagnosticsValueRow(
+            "Last upload attempt",
+            value: appState.status.lastAttemptedSyncAt.map {
+                $0.formatted(date: .abbreviated, time: .shortened)
+            } ?? "Never recorded",
+            identifier: "sync-diagnostics-last-upload-attempt"
+        )
+        diagnosticsValueRow(
+            "Last upload success",
+            value: appState.status.lastSuccessfulSyncAt.map {
+                $0.formatted(date: .abbreviated, time: .shortened)
+            } ?? "Never recorded",
+            identifier: "sync-diagnostics-last-upload-success"
+        )
+        diagnosticsValueRow(
+            "Next iOS refresh request",
+            value: nextRefreshDescription,
+            identifier: "sync-diagnostics-next-refresh"
+        )
+    }
+
+    private var lastBackgroundWakeDescription: String {
+        appState.lastBackgroundWake.map {
+            """
+            \($0.source.label) · \($0.outcome.label) · \
+            \($0.occurredAt.formatted(date: .abbreviated, time: .shortened))
+            """
+        } ?? "Never recorded"
+    }
+
+    /// Describes the pending iOS refresh request, which iOS may honour late or never.
+    private var nextRefreshDescription: String {
+        if let error = appState.backgroundScheduleError {
+            return "Scheduling failed: \(error)"
+        } else if let date = appState.scheduledBackgroundRefreshAt {
+            return """
+                Requested for no earlier than \
+                \(date.formatted(date: .abbreviated, time: .shortened)); \
+                this is not a confirmed wake.
+                """
+        } else {
+            return "No future request recorded."
+        }
+    }
+
+    private var diagnosticsHistory: some View {
+        let entries = Array(appState.syncDiagnostics.prefix(Self.diagnosticHistoryCountMax))
+        assert(entries.count <= Self.diagnosticHistoryCountMax, "too many diagnostic entries")
+
+        return ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(diagnosticTitle(for: entry))
+                    .font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("sync-diagnostics-history-\(index)")
+                Text("""
+                    \(entry.outcome.label) · \
+                    \(entry.occurredAt.formatted(date: .abbreviated, time: .shortened))
+                    """)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let detail = entry.diagnosticDetail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("sync-diagnostics-detail-\(index)")
+                }
+            }
         }
     }
 
@@ -837,69 +1034,110 @@ struct SettingsView: View {
     }
 
     private var hostedStorageControls: some View {
-        let presentation = hostedStoragePresentation
-
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             SettingsInfoBanner(
                 text: OnboardingDestinationCopy.hosted,
                 systemImage: "lock.shield.fill",
                 color: HealthSyncTheme.primaryBlue
             )
 
-            if appState.isSavingSettings, let progressMessage = presentation.progressMessage {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(progressMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            hostedStorageStatus
 
-            if appState.settings.storageMode == .hostedHealthSync, let feedbackMessage = presentation.feedbackMessage {
-                SettingsInfoBanner(
-                    text: feedbackMessage,
-                    systemImage: presentation.feedbackKind == .error ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
-                    color: presentation.feedbackKind.color
+            hostedStorageSetupButton
+
+            hostedStorageMaintenanceButtons
+        }
+    }
+
+    @ViewBuilder
+    private var hostedStorageStatus: some View {
+        let presentation = hostedStoragePresentation
+
+        if appState.isSavingSettings, let progressMessage = presentation.progressMessage {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(progressMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        if appState.settings.storageMode == .hostedHealthSync,
+           let feedbackMessage = presentation.feedbackMessage {
+            SettingsInfoBanner(
+                text: feedbackMessage,
+                systemImage: presentation.feedbackKind == .error
+                    ? "exclamationmark.circle.fill"
+                    : "checkmark.circle.fill",
+                color: presentation.feedbackKind.color
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var hostedStorageSetupButton: some View {
+        let presentation = hostedStoragePresentation
+
+        if appState.settings.storageMode != .hostedHealthSync && appState.hasHostedIngestToken {
+            Button {
+                isUseHostedStorageConfirmationPresented = true
+            } label: {
+                Label("Use hosted storage", systemImage: "externaldrive.badge.checkmark")
+            }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: true
+            ))
+            .disabled(destinationControlsDisabled)
+            .accessibilityIdentifier("use-hosted-storage-button")
+        } else if !appState.hasHostedIngestToken || presentation.isCreateButtonDisabled {
+            Button {
+                Task { await appState.createHostedStorage() }
+            } label: {
+                Label(
+                    presentation.createButtonTitle,
+                    systemImage: presentation.createButtonSystemImage
                 )
             }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryBlue,
+                filled: true
+            ))
+            .disabled(
+                destinationControlsDisabled
+                    || presentation.isCreateButtonDisabled
+                    || appState.hasHostedIngestToken
+            )
+            .accessibilityIdentifier("create-hosted-storage-button")
+        }
+    }
 
-            if appState.settings.storageMode != .hostedHealthSync && appState.hasHostedIngestToken {
-                Button {
-                    isUseHostedStorageConfirmationPresented = true
-                } label: {
-                    Label("Use hosted storage", systemImage: "externaldrive.badge.checkmark")
-                }
-                .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
-                .disabled(destinationControlsDisabled)
-                .accessibilityIdentifier("use-hosted-storage-button")
-            } else if !appState.hasHostedIngestToken || presentation.isCreateButtonDisabled {
-                Button {
-                    Task { await appState.createHostedStorage() }
-                } label: {
-                    Label(presentation.createButtonTitle, systemImage: presentation.createButtonSystemImage)
-                }
-                .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryBlue, filled: true))
-                .disabled(destinationControlsDisabled || presentation.isCreateButtonDisabled || appState.hasHostedIngestToken)
-                .accessibilityIdentifier("create-hosted-storage-button")
-            }
+    @ViewBuilder
+    private var hostedStorageMaintenanceButtons: some View {
+        let presentation = hostedStoragePresentation
 
-            if appState.settings.storageMode == .hostedHealthSync {
-                testConnectionButton("Test hosted connection")
-                    .disabled((appState.isBusy && !appState.canStopSync) || !appState.hasHostedIngestToken)
-                    .accessibilityIdentifier("test-hosted-connection-button")
-            }
+        if appState.settings.storageMode == .hostedHealthSync {
+            testConnectionButton("Test hosted connection")
+                .disabled(
+                    (appState.isBusy && !appState.canStopSync)
+                        || !appState.hasHostedIngestToken
+                )
+                .accessibilityIdentifier("test-hosted-connection-button")
+        }
 
-            if appState.settings.storageMode == .hostedHealthSync && presentation.showsResetButton {
-                Button(role: .destructive) {
-                    isResetHostedStorageConfirmationPresented = true
-                } label: {
-                    Label(presentation.resetButtonTitle, systemImage: "arrow.triangle.2.circlepath")
-                }
-                .buttonStyle(SettingsActionButtonStyle(color: HealthSyncTheme.primaryRed, filled: false))
-                .disabled(appState.isBusy || presentation.isResetButtonDisabled)
-                .accessibilityIdentifier("reset-hosted-storage-button")
+        if appState.settings.storageMode == .hostedHealthSync && presentation.showsResetButton {
+            Button(role: .destructive) {
+                isResetHostedStorageConfirmationPresented = true
+            } label: {
+                Label(presentation.resetButtonTitle, systemImage: "arrow.triangle.2.circlepath")
             }
+            .buttonStyle(SettingsActionButtonStyle(
+                color: HealthSyncTheme.primaryRed,
+                filled: false
+            ))
+            .disabled(appState.isBusy || presentation.isResetButtonDisabled)
+            .accessibilityIdentifier("reset-hosted-storage-button")
         }
     }
 
@@ -1008,7 +1246,11 @@ struct HealthMetricCategoryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            SettingsIconBadge(systemImage: category.settingsIcon, color: category.settingsColor, size: 36)
+            SettingsIconBadge(
+                systemImage: category.settingsIcon,
+                color: category.settingsColor,
+                size: 36
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(category.title)
@@ -1073,14 +1315,20 @@ struct HealthMetricCategoryView: View {
                             } label: {
                                 Label("Select all", systemImage: "checkmark.circle")
                             }
-                            .buttonStyle(SettingsActionButtonStyle(color: category.settingsColor, filled: true))
+                            .buttonStyle(SettingsActionButtonStyle(
+                                color: category.settingsColor,
+                                filled: true
+                            ))
 
                             Button {
                                 setCategory(enabled: false)
                             } label: {
                                 Label("Clear", systemImage: "xmark.circle")
                             }
-                            .buttonStyle(SettingsActionButtonStyle(color: category.settingsColor, filled: false))
+                            .buttonStyle(SettingsActionButtonStyle(
+                                color: category.settingsColor,
+                                filled: false
+                            ))
                         }
 
                         SettingsDivider()
@@ -1128,7 +1376,11 @@ private struct HealthMetricToggleRow: View {
             set: { enabled in appState.set(type: type, enabled: enabled) }
         )) {
             HStack(spacing: 12) {
-                SettingsIconBadge(systemImage: type.settingsIcon, color: type.settingsColor, size: 34)
+                SettingsIconBadge(
+                    systemImage: type.settingsIcon,
+                    color: type.settingsColor,
+                    size: 34
+                )
 
                 Text(type.label)
                     .font(.subheadline)
@@ -1391,7 +1643,10 @@ private struct SettingsActionButtonStyle: ButtonStyle {
             )
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: configuration.isPressed)
+            .animation(
+                .spring(response: 0.25, dampingFraction: 0.8),
+                value: configuration.isPressed
+            )
     }
 }
 
@@ -1541,16 +1796,7 @@ private struct SupportDevelopmentSheet: View {
                     .ignoresSafeArea()
                 
                 VStack(spacing: 24) {
-                    // Visual Header Icon
-                    ZStack {
-                        Circle()
-                            .fill(HealthSyncTheme.primaryRed.opacity(0.1))
-                            .frame(width: 72, height: 72)
-                        Image(systemName: "heart.fill")
-                            .font(.system(size: 32, weight: .semibold))
-                            .foregroundStyle(HealthSyncTheme.primaryRed)
-                    }
-                    .padding(.top, 16)
+                    headerIcon
                     
                     Text(prompt.message)
                         .font(.body)
@@ -1558,40 +1804,7 @@ private struct SupportDevelopmentSheet: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 16)
                     
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Zcash Address")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        
-                        Button {
-                            copyZcashAddress()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(prompt.zcashAddress)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.primary)
-                                    .multilineTextAlignment(.leading)
-                                    .lineLimit(8)
-                                    .minimumScaleFactor(0.8)
-                                    .padding(12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.primary.opacity(0.04))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                
-                                HStack {
-                                    Image(systemName: didCopyAddress ? "checkmark.circle.fill" : "doc.on.doc")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text(didCopyAddress ? "Address Copied" : "Tap to Copy Wallet Address")
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .foregroundStyle(didCopyAddress ? HealthSyncTheme.successGreen : HealthSyncTheme.primaryBlue)
-                                .padding(.leading, 2)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("copy-zcash-address-button")
-                    }
-                    .healthCardStyle(padding: 16)
+                    addressCard
                     
                     Spacer()
                 }
@@ -1608,6 +1821,61 @@ private struct SupportDevelopmentSheet: View {
                 }
             }
         }
+    }
+
+    private var headerIcon: some View {
+        ZStack {
+            Circle()
+                .fill(HealthSyncTheme.primaryRed.opacity(0.1))
+                .frame(width: 72, height: 72)
+            Image(systemName: "heart.fill")
+                .font(.system(size: 32, weight: .semibold))
+                .foregroundStyle(HealthSyncTheme.primaryRed)
+        }
+        .padding(.top, 16)
+    }
+
+    private var addressCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Zcash Address")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            
+            Button {
+                copyZcashAddress()
+            } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(prompt.zcashAddress)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(8)
+                        .minimumScaleFactor(0.8)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.04))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    
+                    copyStatus
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("copy-zcash-address-button")
+        }
+        .healthCardStyle(padding: 16)
+    }
+
+    private var copyStatus: some View {
+        HStack {
+            Image(systemName: didCopyAddress ? "checkmark.circle.fill" : "doc.on.doc")
+                .font(.subheadline.weight(.semibold))
+            Text(didCopyAddress ? "Address Copied" : "Tap to Copy Wallet Address")
+                .font(.subheadline.weight(.semibold))
+        }
+        .foregroundStyle(
+            didCopyAddress ? HealthSyncTheme.successGreen : HealthSyncTheme.primaryBlue
+        )
+        .padding(.leading, 2)
     }
 
     private func copyZcashAddress() {

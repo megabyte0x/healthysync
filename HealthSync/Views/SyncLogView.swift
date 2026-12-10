@@ -14,7 +14,10 @@ struct SyncLogView: View {
                         ContentUnavailableView(
                             "No Activity Yet",
                             systemImage: "clock.arrow.circlepath",
-                            description: Text("Sync logs and connection checks will appear here after HealthSync starts uploading data.")
+                            description: Text("""
+                                Sync logs and connection checks will appear here after \
+                                HealthSync starts uploading data.
+                                """)
                         )
                         .padding(.top, 96)
                     } else {

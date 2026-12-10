@@ -41,7 +41,10 @@ enum SyncFrequency: String, CaseIterable, Codable, Identifiable {
 enum BackgroundSyncSchedule {
     static func earliestBeginDate(for frequency: SyncFrequency, now: Date = Date()) -> Date? {
         guard let interval = frequency.intervalSeconds else { return nil }
-        return now.addingTimeInterval(TimeInterval(interval))
+        assert(interval > 0, "A scheduled frequency must have a positive interval.")
+        let date = now.addingTimeInterval(TimeInterval(interval))
+        assert(date > now, "A background refresh must begin in the future.")
+        return date
     }
 }
 
@@ -69,7 +72,8 @@ enum StorageMode: String, CaseIterable, Codable, Identifiable {
 /// Quick Health data selections offered in onboarding and Settings.
 /// Fresh installs start with `core`; saved selections are never replaced by a preset.
 enum HealthDataPreset: String, CaseIterable, Identifiable {
-    /// Everyday metrics: steps, walking/running distance, workouts, sleep, weight, heart rate, active energy.
+    /// Everyday metrics: steps, walking/running distance, workouts, sleep, weight, heart rate,
+    /// active energy.
     case core
     /// Core plus every Activity type, heart fitness metrics, and body composition.
     case fitness
@@ -97,7 +101,10 @@ enum HealthDataPreset: String, CaseIterable, Identifiable {
     var types: Set<HealthDataType> {
         switch self {
         case .core:
-            [.stepCount, .distanceWalkingRunning, .workouts, .sleepAnalysis, .bodyMass, .heartRate, .activeEnergy]
+            [
+                .stepCount, .distanceWalkingRunning, .workouts, .sleepAnalysis, .bodyMass,
+                .heartRate, .activeEnergy
+            ]
         case .fitness:
             Self.core.types
                 .union(HealthMetricCategory.activity.types)
@@ -205,7 +212,8 @@ struct AppSettings: Codable, Equatable {
     }
 
     private static func migratedHostedURL(_ value: String, agent: Bool) -> String? {
-        guard let source = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let source = URLComponents(string: trimmed),
               source.scheme?.lowercased() == "https",
               source.host?.lowercased() == "dtzydnjnqkruxaacgkio.supabase.co",
               source.port == nil || source.port == 443,
@@ -261,16 +269,25 @@ struct AppSettings: Codable, Equatable {
         syncFrequency = try container.decode(SyncFrequency.self, forKey: .syncFrequency)
         syncOnOpenEnabled = try container.decodeIfPresent(Bool.self, forKey: .syncOnOpenEnabled)
             ?? (syncFrequency != .manualOnly)
-        hasRequestedHealthPermissions = try container.decode(Bool.self, forKey: .hasRequestedHealthPermissions)
-        includeWorkoutRoutes = try container.decodeIfPresent(Bool.self, forKey: .includeWorkoutRoutes) ?? false
-        workoutRouteUnsupportedDestinations = try container.decodeIfPresent([String: String].self, forKey: .workoutRouteUnsupportedDestinations) ?? [:]
-        // Settings saved before hosted storage existed have no storageMode key and always used a custom backend.
-        // Newer settings always write the key, as null until the user chooses a destination.
+        hasRequestedHealthPermissions = try container.decode(
+            Bool.self, forKey: .hasRequestedHealthPermissions
+        )
+        includeWorkoutRoutes = try container.decodeIfPresent(
+            Bool.self, forKey: .includeWorkoutRoutes
+        ) ?? false
+        workoutRouteUnsupportedDestinations = try container.decodeIfPresent(
+            [String: String].self, forKey: .workoutRouteUnsupportedDestinations
+        ) ?? [:]
+        // Settings saved before hosted storage existed have no storageMode key and always used
+        // a custom backend. Newer settings always write the key, as null until the user chooses
+        // a destination.
         storageMode = container.contains(.storageMode)
             ? try container.decodeIfPresent(StorageMode.self, forKey: .storageMode)
             : .customBackend
         hostedWorkspaceID = try container.decodeIfPresent(String.self, forKey: .hostedWorkspaceID)
-        hostedAgentEndpoint = try container.decodeIfPresent(String.self, forKey: .hostedAgentEndpoint)
+        hostedAgentEndpoint = try container.decodeIfPresent(
+            String.self, forKey: .hostedAgentEndpoint
+        )
         customTokenID = try container.decodeIfPresent(UUID.self, forKey: .customTokenID)
         hostedIngestTokenID = try container.decodeIfPresent(UUID.self, forKey: .hostedIngestTokenID)
     }
@@ -283,7 +300,9 @@ struct AppSettings: Codable, Equatable {
         try container.encode(syncOnOpenEnabled, forKey: .syncOnOpenEnabled)
         try container.encode(hasRequestedHealthPermissions, forKey: .hasRequestedHealthPermissions)
         try container.encode(includeWorkoutRoutes, forKey: .includeWorkoutRoutes)
-        try container.encode(workoutRouteUnsupportedDestinations, forKey: .workoutRouteUnsupportedDestinations)
+        try container.encode(
+            workoutRouteUnsupportedDestinations, forKey: .workoutRouteUnsupportedDestinations
+        )
         try container.encode(storageMode, forKey: .storageMode)
         try container.encodeIfPresent(hostedWorkspaceID, forKey: .hostedWorkspaceID)
         try container.encodeIfPresent(hostedAgentEndpoint, forKey: .hostedAgentEndpoint)

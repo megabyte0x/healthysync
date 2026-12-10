@@ -31,6 +31,8 @@ enum KeychainError: LocalizedError {
     }
 }
 
+/// Stores upload credentials in the Keychain as generic passwords of one service. The service
+/// and account names are part of the stored data's contract and never change.
 struct KeychainStore: TokenProviding {
     private let service = "com.megabyte0x.HealthSync"
     private let hostedIngestTokenAccount = "hostedIngestToken"
@@ -68,7 +70,10 @@ struct KeychainStore: TokenProviding {
         try saveToken(token, account: hostedAgentTokenAccount)
     }
 
+    /// Returns the stored token, or nil when the account has none. Every other Keychain status
+    /// is an operating error, such as a locked device, and is thrown.
     private func readToken(account: String) throws -> String? {
+        precondition(!account.isEmpty, "Every Keychain account name is non-empty")
         var query = baseQuery(account: account)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnData as String] = true
@@ -81,24 +86,28 @@ struct KeychainStore: TokenProviding {
         guard status == errSecSuccess else {
             throw KeychainError.unexpectedStatus(status)
         }
-        guard let data = item as? Data, let token = String(data: data, encoding: .utf8) else {
+        // The item's contents are external data: anything that is not UTF-8 text is rejected.
+        guard let data = item as? Data else {
+            throw KeychainError.invalidData
+        }
+        guard let token = String(data: data, encoding: .utf8) else {
             throw KeychainError.invalidData
         }
         return token
     }
 
+    /// Adds the token, or replaces the stored one when the account already has a token.
     private func saveToken(_ token: String, account: String) throws {
+        precondition(!account.isEmpty, "Every Keychain account name is non-empty")
         let data = Data(token.utf8)
+        assert(data.count == token.utf8.count, "The stored bytes are the token's UTF-8 bytes")
         var attributes = baseQuery(account: account)
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 
         let status = SecItemAdd(attributes as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            let updateStatus = SecItemUpdate(baseQuery(account: account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            guard updateStatus == errSecSuccess else {
-                throw KeychainError.unexpectedStatus(updateStatus)
-            }
+            try saveTokenUpdate(data, account: account)
             return
         }
         guard status == errSecSuccess else {
@@ -106,15 +115,30 @@ struct KeychainStore: TokenProviding {
         }
     }
 
+    private func saveTokenUpdate(_ data: Data, account: String) throws {
+        let query = baseQuery(account: account)
+        let changes: [String: Any] = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        guard status == errSecSuccess else {
+            throw KeychainError.unexpectedStatus(status)
+        }
+    }
+
+    /// Deletes the token. An account that has no token is already in the wanted state.
     private func deleteToken(account: String) throws {
+        precondition(!account.isEmpty, "Every Keychain account name is non-empty")
         let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
+        if status == errSecItemNotFound {
+            return
+        }
+        guard status == errSecSuccess else {
             throw KeychainError.unexpectedStatus(status)
         }
     }
 
     private func baseQuery(account: String) -> [String: Any] {
-        [
+        assert(!service.isEmpty, "The Keychain service has a name")
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account

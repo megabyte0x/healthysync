@@ -28,31 +28,13 @@ struct DashboardView: View {
     @State private var isConfirmingClearQueue = false
     @State private var isClearQueueBlocked = false
 
+    /// The dashboard previews only the newest log entries; the full list is in `SyncLogView`.
+    private static let recentActivityCountMax = 4
+
     private let columns = [
         GridItem(.flexible(), spacing: 16),
         GridItem(.flexible(), spacing: 16)
     ]
-
-    private var initialImportCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("First Apple Health Sync")
-                .font(.headline)
-            Text("Your first sync may take a while. Keep HealthSync open to keep your screen on until it finishes.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Button {
-                Task { await appState.startInitialImport() }
-            } label: {
-                Label("Keep Screen On & Sync", systemImage: "tray.and.arrow.up.fill")
-            }
-            .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
-                isBusy: appState.isBusy,
-                gradient: appState.isBusy ? HealthSyncTheme.disabledGradient : HealthSyncTheme.stepsGradient
-            ))
-            .disabled(appState.isBusy)
-        }
-        .healthCardStyle(padding: 16)
-    }
 
     var body: some View {
         NavigationStack {
@@ -63,272 +45,26 @@ struct DashboardView: View {
                 ScrollView {
                     VStack(spacing: 24) {
                         
-                        HStack {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("HealthSync")
-                                    .font(.largeTitle.weight(.bold))
-                                    .foregroundStyle(.primary)
-                                Text("Private health data sync")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            
-                            let isConnected = appState.permissionSummary == "Requested"
-                            StatusBadge(
-                                text: isConnected ? "Connected" : "Not Active",
-                                color: isConnected ? HealthSyncTheme.successGreen : .red,
-                                iconName: isConnected ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
-                            )
-                        }
-                        .padding(.horizontal, 4)
+                        header
 
-                        if appState.canStopSync && appState.foregroundSync == nil {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack(spacing: 10) {
-                                    ProgressView()
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Sync in progress")
-                                            .font(.headline)
-                                        Text("Stopping keeps unsent records in the pending queue.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                StopSyncButton()
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .healthCardStyle(padding: 16)
-                        }
+                        activeSyncCard
                         
-                        if let error = appState.status.lastError ?? appState.lastError {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .font(.title3)
-                                        .foregroundStyle(HealthSyncTheme.warningOrange)
-                                    Text("Needs Attention")
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                }
-                                
-                                Text(error)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(3)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .healthCardStyle(padding: 16)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(HealthSyncTheme.warningOrange.opacity(0.3), lineWidth: 1.5)
-                            )
-                            .transition(.opacity)
-                        }
+                        attentionCard
 
                         if let feedback = appState.actionFeedback {
                             HealthActionFeedbackBanner(feedback: feedback)
                         }
 
-                        if appState.shouldOfferInitialImport && appState.foregroundSync != .initialImport {
+                        if appState.shouldOfferInitialImport
+                            && appState.foregroundSync != .initialImport {
                             initialImportCard
                         }
                         
-                        LazyVGrid(columns: columns, spacing: 16) {
-                            MetricCard(
-                                title: "Last Success",
-                                value: appState.status.lastSuccessfulSyncAt.displayValue,
-                                icon: "checkmark.circle.fill",
-                                iconColor: HealthSyncTheme.successGreen,
-                                subtitle: appState.status.lastSuccessfulSyncAt == nil ? "No sync recorded" : "Uploaded"
-                            )
-                            
-                            MetricCard(
-                                title: "Last Attempt",
-                                value: appState.status.lastAttemptedSyncAt.displayValue,
-                                icon: "network",
-                                iconColor: HealthSyncTheme.primaryBlue,
-                                subtitle: "Connection check"
-                            )
-                            
-                            MetricCard(
-                                title: "Pending Queue",
-                                value: PendingQueueLabel.records(appState.status.pendingRecordCount),
-                                icon: "tray.and.arrow.up.fill",
-                                iconColor: appState.status.pendingUploadCount > 0 ? HealthSyncTheme.warningOrange : .secondary,
-                                subtitle: appState.status.pendingUploadCount > 0
-                                    ? "In \(PendingQueueLabel.batches(appState.status.pendingUploadCount))"
-                                    : "All uploads clear"
-                            )
-                            
-                            MetricCard(
-                                title: "Storage Destination",
-                                value: appState.settings.storageMode == .hostedHealthSync ? "Hosted"
-                                    : appState.settings.storageMode == .customBackend ? "Custom" : "Not set",
-                                icon: "server.rack",
-                                iconColor: .purple,
-                                subtitle: appState.settings.uploadDestination.map { UploadConfiguration.host(of: $0) }
-                                    ?? "Choose in Settings"
-                            )
-                        }
+                        metricsGrid
                         
-                        VStack(alignment: .leading, spacing: 16) {
-                            HStack {
-                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                                    .foregroundStyle(HealthSyncTheme.primaryBlue)
-                                Text("Sync")
-                                    .font(.headline)
-                            }
-
-                            if healthPermissionPresentation.shouldShowConnectAction {
-                                HealthPermissionActionView(
-                                    presentation: healthPermissionPresentation,
-                                    onConnect: { Task { await appState.connectAppleHealth() } }
-                                )
-                                Divider()
-                                    .padding(.vertical, 4)
-                            }
-                            
-                            // Manual Sync Button
-                            Button {
-                                Task { await appState.syncLast24Hours() }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if appState.isBusy {
-                                        ProgressView()
-                                            .tint(.white)
-                                        Text("Syncing…")
-                                    } else {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                            .font(.headline)
-                                        Text("Sync Last 24 Hours")
-                                    }
-                                }
-                            }
-                            .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
-                                isBusy: appState.isBusy,
-                                gradient: appState.isBusy ? HealthSyncTheme.disabledGradient : HealthSyncTheme.stepsGradient
-                            ))
-                            .disabled(appState.isBusy)
-
-                            if appState.status.pendingUploadCount > 0 {
-                                pendingQueueRow
-                            }
-                            
-                            Divider()
-                                .padding(.vertical, 4)
-                            
-                            // Backfill Navigation Row
-                            NavigationLink {
-                                BackfillView()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ZStack {
-                                        Circle()
-                                            .fill(HealthSyncTheme.primaryPink.opacity(0.1))
-                                            .frame(width: 38, height: 38)
-                                        Image(systemName: "calendar.badge.clock")
-                                            .foregroundStyle(HealthSyncTheme.primaryPink)
-                                    }
-                                    
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Sync historical data")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                        Text("Choose a custom date range")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .healthCardStyle(padding: 16)
+                        syncCard
                         
-                        VStack(alignment: .leading, spacing: 16) {
-                            HStack {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .foregroundStyle(HealthSyncTheme.primaryBlue)
-                                Text("Recent Activity")
-                                    .font(.headline)
-                                Spacer()
-                                if !appState.logs.isEmpty {
-                                    NavigationLink {
-                                        SyncLogView()
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Text("View All")
-                                            Image(systemName: "chevron.right")
-                                        }
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(HealthSyncTheme.primaryBlue)
-                                    }
-                                }
-                            }
-                            
-                            if appState.logs.isEmpty {
-                                HStack {
-                                    Spacer()
-                                    VStack(spacing: 8) {
-                                        Image(systemName: "clock")
-                                            .font(.title)
-                                            .foregroundStyle(.secondary)
-                                        Text("No sync logs recorded yet")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.vertical, 24)
-                            } else {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    let logsToDisplay = Array(appState.logs.prefix(4))
-                                    ForEach(0..<logsToDisplay.count, id: \.self) { index in
-                                        let log = logsToDisplay[index]
-                                        let isLast = index == logsToDisplay.count - 1
-                                        
-                                        HStack(alignment: .top, spacing: 14) {
-                                            VStack(spacing: 0) {
-                                                Circle()
-                                                    .fill(logColor(for: log.level))
-                                                    .frame(width: 10, height: 10)
-                                                    .padding(.top, 4)
-                                                
-                                                if !isLast {
-                                                    Rectangle()
-                                                        .fill(Color.primary.opacity(0.08))
-                                                        .frame(width: 2)
-                                                        .frame(minHeight: 34)
-                                                }
-                                            }
-                                            
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                HStack {
-                                                    Text(log.level.rawValue.uppercased())
-                                                        .font(.caption2.weight(.bold).monospaced())
-                                                        .foregroundStyle(logColor(for: log.level))
-                                                    Spacer()
-                                                    Text(log.createdAt.formatted(date: .omitted, time: .shortened))
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                                
-                                                Text(HealthSyncUserMessages.displayLogMessage(log.message))
-                                                    .font(.subheadline)
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(2)
-                                            }
-                                            .padding(.bottom, isLast ? 0 : 12)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .healthCardStyle(padding: 16)
+                        recentActivityCard
 
                         Color.clear
                             .frame(height: 88)
@@ -346,8 +82,366 @@ struct DashboardView: View {
             .alert("Can’t clear the pending queue", isPresented: $isClearQueueBlocked) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("A sync or another action started. Try clearing the queue again when it finishes.")
+                Text("""
+                    A sync or another action started. \
+                    Try clearing the queue again when it finishes.
+                    """)
             }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("HealthSync")
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(.primary)
+                Text("Private health data sync")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            
+            let isConnected = appState.permissionSummary == "Requested"
+            StatusBadge(
+                text: isConnected ? "Connected" : "Not Active",
+                color: isConnected ? HealthSyncTheme.successGreen : .red,
+                iconName: isConnected
+                    ? "checkmark.shield.fill"
+                    : "exclamationmark.shield.fill"
+            )
+        }
+        .padding(.horizontal, 4)
+    }
+
+    @ViewBuilder
+    private var activeSyncCard: some View {
+        if appState.canStopSync && appState.foregroundSync == nil {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sync in progress")
+                            .font(.headline)
+                        Text("Stopping keeps unsent records in the pending queue.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                StopSyncButton()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .healthCardStyle(padding: 16)
+        }
+    }
+
+    @ViewBuilder
+    private var attentionCard: some View {
+        if let error = appState.status.lastError ?? appState.lastError {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title3)
+                        .foregroundStyle(HealthSyncTheme.warningOrange)
+                    Text("Needs Attention")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                }
+                
+                Text(error)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .healthCardStyle(padding: 16)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(HealthSyncTheme.warningOrange.opacity(0.3), lineWidth: 1.5)
+            )
+            .transition(.opacity)
+        }
+    }
+
+    private var initialImportCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("First Apple Health Sync")
+                .font(.headline)
+            Text("""
+                Your first sync may take a while. \
+                Keep HealthSync open to keep your screen on until it finishes.
+                """)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button {
+                Task { await appState.startInitialImport() }
+            } label: {
+                Label("Keep Screen On & Sync", systemImage: "tray.and.arrow.up.fill")
+            }
+            .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
+                isBusy: appState.isBusy,
+                gradient: syncGradient
+            ))
+            .disabled(appState.isBusy)
+        }
+        .healthCardStyle(padding: 16)
+    }
+
+    private var metricsGrid: some View {
+        LazyVGrid(columns: columns, spacing: 16) {
+            MetricCard(
+                title: "Last Success",
+                value: appState.status.lastSuccessfulSyncAt.displayValue,
+                icon: "checkmark.circle.fill",
+                iconColor: HealthSyncTheme.successGreen,
+                subtitle: appState.status.lastSuccessfulSyncAt == nil
+                    ? "No sync recorded"
+                    : "Uploaded"
+            )
+            
+            MetricCard(
+                title: "Last Attempt",
+                value: appState.status.lastAttemptedSyncAt.displayValue,
+                icon: "network",
+                iconColor: HealthSyncTheme.primaryBlue,
+                subtitle: "Connection check"
+            )
+            
+            MetricCard(
+                title: "Pending Queue",
+                value: PendingQueueLabel.records(appState.status.pendingRecordCount),
+                icon: "tray.and.arrow.up.fill",
+                iconColor: pendingQueueIconColor,
+                subtitle: pendingQueueSubtitle
+            )
+            
+            MetricCard(
+                title: "Storage Destination",
+                value: storageDestinationValue,
+                icon: "server.rack",
+                iconColor: .purple,
+                subtitle: appState.settings.uploadDestination.map {
+                    UploadConfiguration.host(of: $0)
+                } ?? "Choose in Settings"
+            )
+        }
+    }
+
+    private var pendingQueueIconColor: Color {
+        if appState.status.pendingUploadCount > 0 {
+            return HealthSyncTheme.warningOrange
+        }
+        return .secondary
+    }
+
+    private var pendingQueueSubtitle: String {
+        if appState.status.pendingUploadCount > 0 {
+            return "In \(PendingQueueLabel.batches(appState.status.pendingUploadCount))"
+        }
+        return "All uploads clear"
+    }
+
+    private var storageDestinationValue: String {
+        switch appState.settings.storageMode {
+        case .hostedHealthSync:
+            return "Hosted"
+        case .customBackend:
+            return "Custom"
+        case nil:
+            return "Not set"
+        }
+    }
+
+    private var syncGradient: LinearGradient {
+        if appState.isBusy {
+            return HealthSyncTheme.disabledGradient
+        }
+        return HealthSyncTheme.stepsGradient
+    }
+
+    private var syncCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundStyle(HealthSyncTheme.primaryBlue)
+                Text("Sync")
+                    .font(.headline)
+            }
+
+            if healthPermissionPresentation.shouldShowConnectAction {
+                HealthPermissionActionView(
+                    presentation: healthPermissionPresentation,
+                    onConnect: { Task { await appState.connectAppleHealth() } }
+                )
+                Divider()
+                    .padding(.vertical, 4)
+            }
+            
+            manualSyncButton
+
+            if appState.status.pendingUploadCount > 0 {
+                pendingQueueRow
+            }
+            
+            Divider()
+                .padding(.vertical, 4)
+            
+            backfillLink
+        }
+        .healthCardStyle(padding: 16)
+    }
+
+    private var manualSyncButton: some View {
+        Button {
+            Task { await appState.syncLast24Hours() }
+        } label: {
+            HStack(spacing: 8) {
+                if appState.isBusy {
+                    ProgressView()
+                        .tint(.white)
+                    Text("Syncing…")
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.headline)
+                    Text("Sync Last 24 Hours")
+                }
+            }
+        }
+        .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
+            isBusy: appState.isBusy,
+            gradient: syncGradient
+        ))
+        .disabled(appState.isBusy)
+    }
+
+    private var backfillLink: some View {
+        NavigationLink {
+            BackfillView()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(HealthSyncTheme.primaryPink.opacity(0.1))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "calendar.badge.clock")
+                        .foregroundStyle(HealthSyncTheme.primaryPink)
+                }
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sync historical data")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("Choose a custom date range")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var recentActivityCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            recentActivityHeader
+            
+            if appState.logs.isEmpty {
+                recentActivityEmptyState
+            } else {
+                recentActivityTimeline
+            }
+        }
+        .healthCardStyle(padding: 16)
+    }
+
+    private var recentActivityHeader: some View {
+        HStack {
+            Image(systemName: "clock.arrow.circlepath")
+                .foregroundStyle(HealthSyncTheme.primaryBlue)
+            Text("Recent Activity")
+                .font(.headline)
+            Spacer()
+            if !appState.logs.isEmpty {
+                NavigationLink {
+                    SyncLogView()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("View All")
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(HealthSyncTheme.primaryBlue)
+                }
+            }
+        }
+    }
+
+    private var recentActivityEmptyState: some View {
+        HStack {
+            Spacer()
+            VStack(spacing: 8) {
+                Image(systemName: "clock")
+                    .font(.title)
+                    .foregroundStyle(.secondary)
+                Text("No sync logs recorded yet")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 24)
+    }
+
+    private var recentActivityTimeline: some View {
+        let logsToDisplay = Array(appState.logs.prefix(Self.recentActivityCountMax))
+        assert(logsToDisplay.count <= Self.recentActivityCountMax, "too many recent logs")
+
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<logsToDisplay.count, id: \.self) { index in
+                recentActivityRow(
+                    logsToDisplay[index],
+                    isLast: index == logsToDisplay.count - 1
+                )
+            }
+        }
+    }
+
+    private func recentActivityRow(_ log: SyncLogEntry, isLast: Bool) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(spacing: 0) {
+                Circle()
+                    .fill(logColor(for: log.level))
+                    .frame(width: 10, height: 10)
+                    .padding(.top, 4)
+                
+                if !isLast {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 2)
+                        .frame(minHeight: 34)
+                }
+            }
+            
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(log.level.rawValue.uppercased())
+                        .font(.caption2.weight(.bold).monospaced())
+                        .foregroundStyle(logColor(for: log.level))
+                    Spacer()
+                    Text(log.createdAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                
+                Text(HealthSyncUserMessages.displayLogMessage(log.message))
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+            }
+            .padding(.bottom, isLast ? 0 : 12)
         }
     }
 
@@ -357,7 +451,10 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Pending queue")
                     .font(.subheadline.weight(.semibold))
-                Text("\(PendingQueueLabel.records(status.pendingRecordCount)) in \(PendingQueueLabel.batches(status.pendingUploadCount)) waiting to upload.")
+                Text("""
+                    \(PendingQueueLabel.records(status.pendingRecordCount)) in \
+                    \(PendingQueueLabel.batches(status.pendingUploadCount)) waiting to upload.
+                    """)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -374,7 +471,10 @@ struct DashboardView: View {
             isPresented: $isConfirmingClearQueue,
             titleVisibility: .visible
         ) {
-            Button("Discard \(PendingQueueLabel.records(status.pendingRecordCount))", role: .destructive) {
+            Button(
+                "Discard \(PendingQueueLabel.records(status.pendingRecordCount))",
+                role: .destructive
+            ) {
                 Task { @MainActor in
                     guard !appState.isBusy else {
                         isClearQueueBlocked = true
@@ -385,7 +485,13 @@ struct DashboardView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This clears only this iPhone’s queue. Automatic sync won’t recover discarded records. By default, Historical Sync sends new daily summaries for quantity metrics, not the original samples. Queued deletions are lost, so those records stay on the server.")
+            Text("""
+                This clears only this iPhone’s queue. \
+                Automatic sync won’t recover discarded records. \
+                By default, Historical Sync sends new daily summaries for quantity metrics, \
+                not the original samples. \
+                Queued deletions are lost, so those records stay on the server.
+                """)
         }
     }
 
@@ -473,7 +579,10 @@ private struct HealthPermissionActionView: View {
                     .font(.subheadline.weight(.semibold))
             }
 
-            Text("Allow HealthSync to read the health categories you select. You can review or revoke access in iPhone Settings at any time.")
+            Text("""
+                Allow HealthSync to read the health categories you select. \
+                You can review or revoke access in iPhone Settings at any time.
+                """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
