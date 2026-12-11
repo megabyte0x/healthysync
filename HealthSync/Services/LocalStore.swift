@@ -447,7 +447,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         FROM history_import_requests ORDER BY updated_at DESC LIMIT 1
         """)
         defer { Self.finalizeStatement(statement) }
-        guard stepHasRow(statement) else { return nil }
+        guard try stepRow(statement) else { return nil }
         // The row is external data: every field is validated, and a mismatch is an error.
         let typeData = Data(columnText(statement, 5).utf8)
         let typeNames = try Self.makeJSONDecoder().decode([String].self, from: typeData)
@@ -609,8 +609,8 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         defer { Self.finalizeStatement(statement) }
         try bindText(destination, to: statement, at: 1)
         var batches: [WorkoutRouteBatch] = []
-        // A step error ends the read like the last row does, as it always has.
-        while stepHasRow(statement) {
+        // A step error throws rather than ending the read early.
+        while try stepRow(statement) {
             guard batches.count < Self.workoutRouteBatchesCountMax else {
                 throw Self.rowLimitError(
                     "workout_route_batches", rowCountMax: Self.workoutRouteBatchesCountMax
@@ -692,7 +692,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         defer { Self.finalizeStatement(statement) }
         try bindText(destination, to: statement, at: 1)
         try bindText(appVersion, to: statement, at: 2)
-        guard stepHasRow(statement) else { return nil }
+        guard try stepRow(statement) else { return nil }
         return columnText(statement, 0)
     }
 
@@ -966,7 +966,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         let statement = try prepare("SELECT batch_json FROM workout_route_batches WHERE id = ?")
         defer { Self.finalizeStatement(statement) }
         try bindText(id.uuidString, to: statement, at: 1)
-        guard stepHasRow(statement) else { return nil }
+        guard try stepRow(statement) else { return nil }
         guard let data = columnText(statement, 0).data(using: .utf8) else { return nil }
         return try PayloadJSON.decoder.decode(WorkoutRouteBatch.self, from: data)
     }
@@ -1043,9 +1043,8 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
 
         var logs: [SyncLogEntry] = []
         var rowCount = 0
-        // The query's LIMIT bounds this loop. A step error ends the read like the last row does,
-        // as it always has.
-        while stepHasRow(statement) {
+        // The query's LIMIT bounds this loop. A step error throws rather than ending the read.
+        while try stepRow(statement) {
             rowCount += 1
             assert(rowCount <= limit, "SQLite returns at most LIMIT rows")
             // A row that is not a valid log entry is skipped rather than shown.
@@ -1488,9 +1487,8 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         }
         defer { finalizeStatement(statement) }
         var rowCount = 0
-        // A step error ends the scan like the last row does, as it always has; the migration
-        // step that follows then reports the problem.
-        while sqlite3_step(statement) == SQLITE_ROW {
+        // A step error throws rather than reading as a missing column.
+        while try stepRow(statement, db: db) {
             rowCount += 1
             guard rowCount <= tableColumnsCountMax else {
                 throw rowLimitError(table, rowCountMax: tableColumnsCountMax)
@@ -1546,9 +1544,15 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             throw SQLiteStoreError.statementFailed(message(from: db))
         }
-        // A step error reads as a missing column, as it always has; the ALTER TABLE below then
-        // fails and rolls the migration back.
-        let hasColumn = sqlite3_step(statement) == SQLITE_ROW
+        // A step error throws rather than reading as a missing column. The statement is finalized
+        // before the ALTER TABLE below, which fails while a statement is still open.
+        let hasColumn: Bool
+        do {
+            hasColumn = try stepRow(statement, db: db)
+        } catch {
+            finalizeStatement(statement)
+            throw error
+        }
         finalizeStatement(statement)
         if !hasColumn {
             try execute(
@@ -1629,7 +1633,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         let statement = try prepare("SELECT value FROM settings WHERE key = ?")
         defer { Self.finalizeStatement(statement) }
         try bindText(key, to: statement, at: 1)
-        guard stepHasRow(statement) else { return nil }
+        guard try stepRow(statement) else { return nil }
         return columnText(statement, 0)
     }
 
@@ -1660,7 +1664,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         let statement = try prepare("SELECT value FROM anchors WHERE type = ?")
         defer { Self.finalizeStatement(statement) }
         try bindText(key, to: statement, at: 1)
-        guard stepHasRow(statement) else { return nil }
+        guard try stepRow(statement) else { return nil }
         return columnText(statement, 0)
     }
 
@@ -1669,7 +1673,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         let statement = try prepare("SELECT destination FROM anchor_destinations WHERE type = ?")
         defer { Self.finalizeStatement(statement) }
         try bindText(key, to: statement, at: 1)
-        guard stepHasRow(statement) else { return nil }
+        guard try stepRow(statement) else { return nil }
         return columnText(statement, 0)
     }
 
@@ -1728,7 +1732,7 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             "SELECT level, message FROM logs ORDER BY created_at DESC LIMIT 1"
         )
         defer { Self.finalizeStatement(statement) }
-        guard stepHasRow(statement) else { return nil }
+        guard try stepRow(statement) else { return nil }
         // Only an error that is the latest log is shown; a later success clears it.
         guard columnText(statement, 0) == SyncLogLevel.error.rawValue else { return nil }
         return columnText(statement, 1)
@@ -1832,24 +1836,23 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
 
     /// Steps a query and returns whether it produced a row. The end of the rows returns false,
     /// and any other result is an error.
+    /// A step error, such as a busy database, is never read as a missing row: a caller that
+    /// took it for one could return defaults and later write them over the real values.
     private func stepRow(_ statement: OpaquePointer?) throws -> Bool {
+        try Self.stepRow(statement, db: db)
+    }
+
+    private static func stepRow(_ statement: OpaquePointer?, db: OpaquePointer?) throws -> Bool {
         assert(statement != nil, "Only a prepared statement is stepped")
+        assert(db != nil, "A statement belongs to an open database")
         let result = sqlite3_step(statement)
         if result == SQLITE_ROW {
             return true
         }
         guard result == SQLITE_DONE else {
-            throw SQLiteStoreError.statementFailed(Self.message(from: db))
+            throw SQLiteStoreError.statementFailed(message(from: db))
         }
         return false
-    }
-
-    /// Steps a query and returns whether it produced a row. A step error reads the same as no
-    /// row. The lookups that use this have always treated an error as a missing value, and they
-    /// keep that behaviour.
-    private func stepHasRow(_ statement: OpaquePointer?) -> Bool {
-        assert(statement != nil, "Only a prepared statement is stepped")
-        return sqlite3_step(statement) == SQLITE_ROW
     }
 
     private func columnText(_ statement: OpaquePointer?, _ index: Int32) -> String {
