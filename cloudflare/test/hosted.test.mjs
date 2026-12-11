@@ -1226,3 +1226,13 @@ test('PostgreSQL integer guards reject INSERT and UPDATE and roll back an entire
       .bind(original[column],a.workspace_id).run();
  }
 });
+
+test('a large array inside metadata is checked without a call argument limit', async () => {
+    const a = await provision();
+    // 150,000 elements is far more than one call may spread, and still a small request.
+    const values = Array(150000).fill(0);
+    const r = await call('/api/apple-health/sync', a.ingest_token,
+        payload([metric('large-metadata', { metadata: { values } })]));
+    assert.equal(r.status, 200);
+    assert.equal(r.body.received, 1);
+});

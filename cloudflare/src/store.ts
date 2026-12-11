@@ -176,7 +176,11 @@ function postgresUnicode(value: unknown): void {
                 throw new HttpError(500, internalErrorMessage);
             }
         } else if (Array.isArray(item)) {
-            pending.push(...item);
+            // One push per element: spreading a large array would hit the engine's limit on
+            // call arguments long before the node bound above.
+            for (const child of item) {
+                pending.push(child);
+            }
         } else if (record(item)) {
             for (const [key, child] of Object.entries(item)) {
                 pending.push(key, child);
