@@ -224,8 +224,10 @@ actor SyncEngine {
                 routeStore: routeStore, configuration: configuration
             )
             guard stillAllowed else { return .stopped }
-            try await store.recordSyncSuccess(at: Date())
             try await routeStore.markWorkoutRouteBatchUploaded(id: batch.id)
+            // The destination accepted the route batch and the store marked it uploaded, so the
+            // success time is best effort: a failed write must not send the batch again.
+            try? await store.recordSyncSuccess(at: Date())
             return .uploaded
         } catch APIClientError.routeEndpointUnsupported {
             try await routeStore.suppressWorkoutRoutes(
@@ -344,16 +346,12 @@ actor SyncEngine {
         tally: inout SyncUploadTally
     ) async -> Bool {
         assert(batch.destination == configuration.destination, "The caller skips other batches.")
+        let result: UploadResult
         do {
-            let result = try await uploader.upload(batch: batch, configuration: configuration)
+            result = try await uploader.upload(batch: batch, configuration: configuration)
             // The result came from the network, so a rejection is an error, never an assertion.
             guard result.ok else { throw APIClientError.invalidResponse }
             try await store.markBatchUploaded(id: batch.id, result: result)
-            try await store.recordSyncSuccess(at: Date())
-            let message = SyncLogMessages.uploaded(batch, result: result)
-            tally.recordUploaded(message: message)
-            try await store.appendLog(SyncLogEntry(level: .success, message: message))
-            return true
         } catch {
             if Self.isCancellation(error) {
                 tally.recordCancelled()
@@ -368,6 +366,16 @@ actor SyncEngine {
             try? await store.appendLog(SyncLogEntry(level: .error, message: message))
             return true
         }
+        assert(result.ok, "Only an accepted batch reaches the success path.")
+
+        // The destination accepted the batch and the store marked it uploaded. From here every
+        // write is bookkeeping and best effort: a failed write must never count the batch as
+        // failed too, because marking it failed would queue an accepted batch for another upload.
+        let message = SyncLogMessages.uploaded(batch, result: result)
+        tally.recordUploaded(message: message)
+        try? await store.recordSyncSuccess(at: Date())
+        try? await store.appendLog(SyncLogEntry(level: .success, message: message))
+        return true
     }
 
     private static func isCancellation(_ error: Error) -> Bool {

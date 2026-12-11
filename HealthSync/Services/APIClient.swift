@@ -367,7 +367,10 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
 
     /// Reads one sync response. Returns the result when the backend accepted the batch, and
     /// throws otherwise: a transient failure for a status worth retrying, and a final error for
-    /// the rest. A body that does not decode throws a decoding error, which is retried.
+    /// the rest. An accepted status whose body does not decode is a final invalid response: the
+    /// backend may already have stored the batch, so sending it twice more in a row only repeats
+    /// that work. The batch stays pending, and the next sync sends it once, where the backend
+    /// counts its records as duplicates.
     private static func uploadResult(
         data: Data, response: URLResponse, batch: SyncBatch
     ) throws -> UploadResult {
@@ -383,7 +386,11 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
                     duplicates: 0
                 )
             }
-            return try responseDecoder().decode(UploadResult.self, from: data)
+            do {
+                return try responseDecoder().decode(UploadResult.self, from: data)
+            } catch {
+                throw APIClientError.invalidResponse
+            }
         case .authError:
             throw APIClientError.authRejected
         case .permanent:

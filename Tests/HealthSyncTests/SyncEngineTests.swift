@@ -39,6 +39,11 @@ final actor SyncEngineTestsStore: BatchPersisting {
     }
 
     func appendLog(_ log: SyncLogEntry) async throws {
+        if failsBookkeepingAfterUpload {
+            if log.level == .success {
+                throw SyncEngineTestsStoreError.bookkeepingWriteFailed
+            }
+        }
         logs.append(log)
     }
 
@@ -47,8 +52,22 @@ final actor SyncEngineTestsStore: BatchPersisting {
     }
 
     func recordSyncSuccess(at date: Date) async throws {
+        if failsBookkeepingAfterUpload {
+            throw SyncEngineTestsStoreError.bookkeepingWriteFailed
+        }
         lastSuccessfulSyncAt = date
     }
+
+    /// Makes every write that follows a successful upload fail, as a full or locked database would.
+    private(set) var failsBookkeepingAfterUpload = false
+
+    func failBookkeepingAfterUpload() {
+        failsBookkeepingAfterUpload = true
+    }
+}
+
+enum SyncEngineTestsStoreError: Error {
+    case bookkeepingWriteFailed
 }
 
 final actor FailingUploader: SyncUploading {
@@ -167,6 +186,41 @@ final actor StallingUploader: SyncUploading {
 }
 
 final class SyncEngineTests: XCTestCase {
+    // Goal: an accepted batch is counted once, as uploaded, even when the writes that follow the
+    // upload fail. Method: the store fails the success time and the success log; the batch must
+    // stay marked uploaded, with no failure recorded against it.
+    func testFailedBookkeepingAfterUploadDoesNotCountAcceptedBatchAsFailed() async throws {
+        let store = SyncEngineTestsStore()
+        let uploader = SucceedingUploader()
+        let engine = SyncEngine(store: store, uploader: uploader)
+        let batch = try await engine.queue(
+            payload: .empty(
+                deviceID: "device",
+                dateRange: SyncDateRange(start: .distantPast, end: .distantPast), timezone: "UTC"
+            ),
+            destination: "https://example.com"
+        )
+        await store.failBookkeepingAfterUpload()
+        let result = await engine.uploadPending(
+            configuration: UploadConfiguration(
+                baseURL: "https://example.com", token: "token", deviceID: "device",
+                appVersion: "1.0"
+            )
+        )
+        let pending = try await store.pendingBatches()
+        let batches = await store.batches
+        let stored = batches.first { $0.id == batch.id }
+        let uploadedIDs = await uploader.uploadedIDs
+        XCTAssertEqual(result.uploadedCount, 1)
+        XCTAssertEqual(result.failedCount, 0)
+        XCTAssertNil(result.lastFailure)
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertEqual(uploadedIDs, [batch.id])
+        XCTAssertEqual(stored?.attemptCount, 0)
+        XCTAssertNil(stored?.lastError)
+        XCTAssertNotNil(stored?.uploadedAt)
+    }
+
     func testNegativeAcknowledgementKeepsBatchQueued() async throws {
         let store = SyncEngineTestsStore()
         let engine = SyncEngine(store: store, uploader: NegativeAcknowledgementUploader())

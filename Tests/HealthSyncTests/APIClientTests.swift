@@ -1457,6 +1457,38 @@ final class UploadTransportRecoveryTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    func testAcceptedUploadWithUnreadableBodyIsNotResent() async throws {
+        let session = session()
+        defer { session.invalidateAndCancel(); UploadTestURLProtocol.handler = nil }
+        let lock = NSLock()
+        var count = 0
+        UploadTestURLProtocol.handler = { _ in
+            lock.lock()
+            count += 1
+            lock.unlock()
+            return Data("<html>stored</html>".utf8)
+        }
+        let payload = SyncPayload.empty(
+            deviceID: "device", dateRange: SyncDateRange(start: .distantPast, end: .distantPast),
+            timezone: "UTC"
+        )
+        do {
+            _ = try await APIClient(session: session).upload(
+                batch: SyncBatch(payload: payload, destination: "https://example.com"),
+                configuration: UploadConfiguration(
+                    baseURL: "https://example.com", token: "test", deviceID: "device",
+                    appVersion: "1.0.1"
+                )
+            )
+            XCTFail("An unreadable reply must not count as a result")
+        } catch APIClientError.invalidResponse {
+            // Expected: the reply was accepted but unreadable, so the client does not resend it.
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertEqual(count, 1)
+    }
+
     func testLostUploadReplyRetriesOriginalExportAfterReopeningLocalDatabase() async throws {
         let session = session()
         defer { session.invalidateAndCancel(); UploadTestURLProtocol.handler = nil }
