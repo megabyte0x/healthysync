@@ -1,7 +1,10 @@
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
+import { assert } from "@/lib/assert";
 import { guides } from "@/lib/docs";
 
 export default function DocsLayout({ children }: { children: React.ReactNode }) {
+  assert(guides.length > 0, "the documentation sidebar must list at least one guide");
+
   return (
     <div className="docs-page">
       <a className="docs-skip" href="#docs-content">Skip to documentation</a>

@@ -3,6 +3,12 @@ import HealthKit
 import SwiftUI
 @testable import HealthSync
 
+// Goal: prove that the API client builds the exact requests the backends expect and classifies
+// every response and network failure correctly, and that the settings and presentation code
+// around it shows the right messages.
+// Method: build requests and decode fixed JSON fixtures directly, and replace the network with
+// URL protocols where a real round trip matters. Checks that need a device skip elsewhere.
+
 final class ForegroundSyncTests: XCTestCase {
     @MainActor
     func testBackfillKeepsScreenAwakeAndRestoresItAfterFailure() async {
@@ -11,7 +17,9 @@ final class ForegroundSyncTests: XCTestCase {
         state.settings.storageMode = .customBackend
         state.setScenePhase(.active)
 
-        await state.backfill(start: Date(timeIntervalSince1970: 1), end: Date(timeIntervalSince1970: 2))
+        await state.backfill(
+            start: Date(timeIntervalSince1970: 1), end: Date(timeIntervalSince1970: 2)
+        )
 
         XCTAssertNotNil(state.backfillError)
         XCTAssertEqual(idleTimerChanges, [true, false])
@@ -25,7 +33,9 @@ final class ForegroundSyncTests: XCTestCase {
         state.settings.storageMode = .customBackend
         state.setScenePhase(.background)
 
-        await state.backfill(start: Date(timeIntervalSince1970: 1), end: Date(timeIntervalSince1970: 2))
+        await state.backfill(
+            start: Date(timeIntervalSince1970: 1), end: Date(timeIntervalSince1970: 2)
+        )
 
         XCTAssertTrue(idleTimerChanges.isEmpty)
     }
@@ -51,28 +61,71 @@ final class PopulatedWorkoutExportTests: XCTestCase {
         activity: HKWorkoutActivityType, name: String, rawType: String,
         distanceType: HKQuantityTypeIdentifier, metadataMETs: Double?, expectedMETs: Double
     ) async throws {
-        guard #available(iOS 18.0, *) else { throw XCTSkip("Populated effort fixtures require iOS 18") }
+        guard #available(iOS 18.0, *) else {
+            throw XCTSkip("Populated effort fixtures require iOS 18")
+        }
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let end = start.addingTimeInterval(2100)
         var sourceMetadata: [String: Any] = ["user_tag": "fixture"]
         if let metadataMETs {
-            sourceMetadata[HKMetadataKeyAverageMETs] = HKQuantity(unit: HKUnit(from: "kcal/kg*hr"), doubleValue: metadataMETs)
+            sourceMetadata[HKMetadataKeyAverageMETs] = HKQuantity(
+                unit: HKUnit(from: "kcal/kg*hr"), doubleValue: metadataMETs
+            )
         }
         let workout = HKWorkout(
             activityType: activity, start: start, end: end, duration: 2100,
             totalEnergyBurned: HKQuantity(unit: .kilocalorie(), doubleValue: 12),
             totalDistance: nil, metadata: sourceMetadata
         )
+        let manager = makePopulatedExportManager(
+            workout: workout, distanceType: distanceType, start: start, end: end
+        )
+        let converted = try await manager.convert(samples: [workout], as: .workouts)
+        let payload = try HealthNormalizer().payload(
+            deviceID: "fixture-device", dateRange: SyncDateRange(start: start, end: end),
+            timezone: "UTC", quantitySamples: [], sleepSamples: [],
+            workoutSamples: converted.workoutSamples, generatedAt: end
+        )
+        let persisted = try await roundTripThroughQueue(payload, createdAt: end)
+        let request = try APIClient.makeSyncRequest(
+            baseURL: "https://example.com", token: "fixture-token", deviceID: "fixture-device",
+            appVersion: "1.0.1", payload: persisted.payload
+        )
+        XCTAssertEqual(request.url?.path, "/api/apple-health/sync")
+        try assertPopulatedExportBody(
+            request, workout: workout, name: name, rawType: rawType, expectedMETs: expectedMETs
+        )
+    }
+
+    /// Builds a manager whose HealthKit readers return fixed effort samples and statistics, so
+    /// the export can be checked against known values.
+    @available(iOS 18.0, *)
+    private func makePopulatedExportManager(
+        workout: HKWorkout, distanceType: HKQuantityTypeIdentifier, start: Date, end: Date
+    ) -> HealthKitManager {
         let userEffort = HKQuantityType(.workoutEffortScore)
         let estimatedEffort = HKQuantityType(.estimatedWorkoutEffortScore)
         let effortSamples = [
-            HKQuantitySample(type: userEffort, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 4), start: start, end: start),
-            HKQuantitySample(type: userEffort, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 7), start: start, end: end),
-            HKQuantitySample(type: estimatedEffort, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 6), start: start, end: end)
+            HKQuantitySample(
+                type: userEffort, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 4),
+                start: start, end: start
+            ),
+            HKQuantitySample(
+                type: userEffort, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 7),
+                start: start, end: end
+            ),
+            HKQuantitySample(
+                type: estimatedEffort,
+                quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 6),
+                start: start, end: end
+            )
         ]
-        let manager = HealthKitManager(
+        return HealthKitManager(
             sampleReader: { type, predicate in
-                XCTAssertEqual(predicate, HKQuery.predicateForWorkoutEffortSamplesRelated(workout: workout, activity: nil))
+                XCTAssertEqual(
+                    predicate,
+                    HKQuery.predicateForWorkoutEffortSamplesRelated(workout: workout, activity: nil)
+                )
                 return effortSamples.filter { $0.sampleType == type }.reversed()
             },
             workoutStatisticsReader: { readWorkout, type, option in
@@ -94,26 +147,33 @@ final class PopulatedWorkoutExportTests: XCTestCase {
                 }
             }
         )
-        let converted = try await manager.convert(samples: [workout], as: .workouts)
-        let payload = try HealthNormalizer().payload(
-            deviceID: "fixture-device", dateRange: SyncDateRange(start: start, end: end), timezone: "UTC",
-            quantitySamples: [], sleepSamples: [], workoutSamples: converted.workoutSamples, generatedAt: end
+    }
+
+    /// Writes the payload to a fresh SQLite queue, reopens the queue and returns its one batch,
+    /// so the export is checked after it survived the durable queue.
+    private func roundTripThroughQueue(
+        _ payload: SyncPayload, createdAt: Date
+    ) async throws -> SyncBatch {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "WorkoutFixture-\(UUID())", isDirectory: true
         )
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WorkoutFixture-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let database = directory.appendingPathComponent("queue.sqlite")
         let queue = try SQLiteLocalStore(url: database)
-        try await queue.enqueueBatch(SyncBatch(payload: payload, destination: "https://example.com", createdAt: end))
+        try await queue.enqueueBatch(
+            SyncBatch(payload: payload, destination: "https://example.com", createdAt: createdAt)
+        )
         let reopened = try SQLiteLocalStore(url: database)
         let pending = try await reopened.pendingBatches()
         XCTAssertEqual(pending.count, 1)
-        let persisted = try XCTUnwrap(pending.first)
-        let request = try APIClient.makeSyncRequest(
-            baseURL: "https://example.com", token: "fixture-token", deviceID: "fixture-device",
-            appVersion: "1.0.1", payload: persisted.payload
-        )
-        XCTAssertEqual(request.url?.path, "/api/apple-health/sync")
+        return try XCTUnwrap(pending.first)
+    }
+
+    private func assertPopulatedExportBody(
+        _ request: URLRequest, workout: HKWorkout, name: String, rawType: String,
+        expectedMETs: Double
+    ) throws {
         let body = try XCTUnwrap(request.httpBody)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         let exported = try XCTUnwrap((json["workouts"] as? [[String: Any]])?.first)
@@ -121,16 +181,25 @@ final class PopulatedWorkoutExportTests: XCTestCase {
         XCTAssertEqual(exported["id"] as? String, "healthkit:\(workout.uuid.uuidString)")
         XCTAssertEqual(exported["activity_type"] as? String, name)
         XCTAssertEqual(exported["source_name"] as? String, workout.sourceRevision.source.name)
-        XCTAssertEqual(try XCTUnwrap(exported["active_energy_kcal"] as? Double), 240, accuracy: 0.000001)
-        XCTAssertEqual(try XCTUnwrap(exported["total_energy_kcal"] as? Double), 275, accuracy: 0.000001)
-        XCTAssertEqual(try XCTUnwrap(exported["distance_meters"] as? Double), 3450, accuracy: 0.000001)
+        XCTAssertEqual(
+            try XCTUnwrap(exported["active_energy_kcal"] as? Double), 240, accuracy: 0.000001
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(exported["total_energy_kcal"] as? Double), 275, accuracy: 0.000001
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(exported["distance_meters"] as? Double), 3450, accuracy: 0.000001
+        )
         XCTAssertEqual(metadata["hk_workout_activity_type"], rawType)
         XCTAssertEqual(metadata["user_tag"], "fixture")
         for (key, expected) in [
             ("average_heart_rate_bpm", 120.0), ("max_heart_rate_bpm", 180.0),
-            ("average_mets", expectedMETs), ("workout_effort_score", 7.0), ("estimated_workout_effort_score", 6.0)
+            ("average_mets", expectedMETs), ("workout_effort_score", 7.0),
+            ("estimated_workout_effort_score", 6.0)
         ] {
-            XCTAssertEqual(try XCTUnwrap(metadata[key].flatMap(Double.init), key), expected, accuracy: 0.000001)
+            XCTAssertEqual(
+                try XCTUnwrap(metadata[key].flatMap(Double.init), key), expected, accuracy: 0.000001
+            )
         }
     }
 }
@@ -144,78 +213,148 @@ final class PhysicalWorkoutValidationTests: XCTestCase {
             throw XCTSkip("Opt in with TEST_RUNNER_HEALTHSYNC_DEVICE_VALIDATION=1")
         }
         let store = HKHealthStore()
-        let workouts: [HKWorkout] = try await withCheckedThrowingContinuation { continuation in
-            let query = HKSampleQuery(
-                sampleType: HKObjectType.workoutType(), predicate: nil, limit: 20,
-                sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)]
-            ) { _, samples, error in
-                if let error { continuation.resume(throwing: error) }
-                else { continuation.resume(returning: samples?.compactMap { $0 as? HKWorkout } ?? []) }
-            }
-            store.execute(query)
+        let workouts = try await readRecentWorkouts(from: store)
+        guard !workouts.isEmpty else {
+            throw XCTSkip("No readable workouts; review Health permissions on the iPhone")
         }
-        guard !workouts.isEmpty else { throw XCTSkip("No readable workouts; review Health permissions on the iPhone") }
-        let result = try await HealthKitManager(healthStore: store).convert(samples: workouts, as: .workouts)
+        let result = try await HealthKitManager(healthStore: store)
+            .convert(samples: workouts, as: .workouts)
         XCTAssertEqual(result.workoutSamples.count, workouts.count)
         var availability: [String: Int] = [:]
         for (workout, sample) in zip(workouts, result.workoutSamples) {
-            XCTAssertEqual(sample.uuid, workout.uuid)
-            XCTAssertEqual(sample.metadata["hk_workout_activity_type"], String(workout.workoutActivityType.rawValue))
-            if workout.workoutActivityType != .other { XCTAssertNotEqual(sample.activityType, "other") }
-            let expectedNames: [HKWorkoutActivityType: String] = [
-                .elliptical: "elliptical", .rowing: "rowing", .highIntensityIntervalTraining: "highIntensityIntervalTraining",
-                .yoga: "yoga", .swimming: "swimming", .hiking: "hiking", .flexibility: "flexibility",
-                .cooldown: "cooldown", .mindAndBody: "mindAndBody", .stairClimbing: "stairClimbing",
-                .traditionalStrengthTraining: "traditionalStrengthTraining"
-            ]
-            if let expected = expectedNames[workout.workoutActivityType] { XCTAssertEqual(sample.activityType, expected) }
-            let active = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie())
-                ?? workout.totalEnergyBurned?.doubleValue(for: .kilocalorie())
-            let basal = workout.statistics(for: HKQuantityType(.basalEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie())
-            XCTAssertEqual(sample.activeEnergyKcal, active)
-            XCTAssertEqual(sample.totalEnergyKcal, active.flatMap { a in basal.map { a + $0 } })
-            let heart = workout.statistics(for: HKQuantityType(.heartRate))
-            let bpm = HKUnit.count().unitDivided(by: .minute())
-            XCTAssertEqual(sample.metadata["average_heart_rate_bpm"].flatMap(Double.init), heart?.averageQuantity()?.doubleValue(for: bpm))
-            XCTAssertEqual(sample.metadata["max_heart_rate_bpm"].flatMap(Double.init), heart?.maximumQuantity()?.doubleValue(for: bpm))
-            let metsUnit = HKUnit(from: "kcal/kg*hr")
-            let mets = (workout.metadata?[HKMetadataKeyAverageMETs] as? HKQuantity)?.doubleValue(for: metsUnit)
-                ?? workout.statistics(for: HKQuantityType(.physicalEffort))?.averageQuantity()?.doubleValue(for: metsUnit)
-            XCTAssertEqual(sample.metadata["average_mets"].flatMap(Double.init), mets)
-            for key in ["average_heart_rate_bpm", "max_heart_rate_bpm", "average_mets", "workout_effort_score", "estimated_workout_effort_score"] {
-                if sample.metadata[key] != nil { availability[key, default: 0] += 1 }
-            }
-            if sample.activeEnergyKcal != nil { availability["active_energy_kcal", default: 0] += 1 }
-            if sample.totalEnergyKcal != nil { availability["total_energy_kcal", default: 0] += 1 }
-            if sample.distanceMeters != nil { availability["distance_meters", default: 0] += 1 }
-            let payload = HealthNormalizer().workouts(from: [sample])[0]
-            let encoded = try PayloadJSON.encoder.encode(payload)
-            let decoded = try PayloadJSON.decoder.decode(HealthWorkout.self, from: encoded)
-            XCTAssertEqual(decoded.id, payload.id)
-            XCTAssertEqual(decoded.activityType, payload.activityType)
-            XCTAssertEqual(decoded.durationSeconds, payload.durationSeconds)
-            XCTAssertEqual(decoded.activeEnergyKcal, payload.activeEnergyKcal)
-            XCTAssertEqual(decoded.totalEnergyKcal, payload.totalEnergyKcal)
-            XCTAssertEqual(decoded.distanceMeters, payload.distanceMeters)
-            XCTAssertEqual(decoded.metadata, payload.metadata)
-            XCTAssertEqual(decoded.startAt.timeIntervalSince1970, payload.startAt.timeIntervalSince1970, accuracy: 0.001)
-            XCTAssertEqual(decoded.endAt.timeIntervalSince1970, payload.endAt.timeIntervalSince1970, accuracy: 0.001)
+            assertWorkoutMatchesStatistics(sample, workout: workout)
+            countAvailableFields(of: sample, into: &availability)
+            try assertWorkoutSurvivesEncoding(sample)
         }
+        try attachAvailabilityReport(
+            workoutCount: workouts.count, samples: result.workoutSamples, availability: availability
+        )
+        #endif
+    }
+
+    /// Reads the twenty most recent workouts the device holds.
+    private func readRecentWorkouts(from store: HKHealthStore) async throws -> [HKWorkout] {
+        try await withCheckedThrowingContinuation { continuation in
+            let query = HKSampleQuery(
+                sampleType: HKObjectType.workoutType(), predicate: nil, limit: 20,
+                sortDescriptors: [
+                    NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
+                ]
+            ) { _, samples, error in
+                if let error { continuation.resume(throwing: error) }
+                else {
+                    continuation.resume(returning: samples?.compactMap { $0 as? HKWorkout } ?? [])
+                }
+            }
+            store.execute(query)
+        }
+    }
+
+    private func assertWorkoutMatchesStatistics(
+        _ sample: HealthWorkoutSampleDTO, workout: HKWorkout
+    ) {
+        XCTAssertEqual(sample.uuid, workout.uuid)
+        XCTAssertEqual(
+            sample.metadata["hk_workout_activity_type"],
+            String(workout.workoutActivityType.rawValue)
+        )
+        if workout.workoutActivityType != .other { XCTAssertNotEqual(sample.activityType, "other") }
+        let expectedNames: [HKWorkoutActivityType: String] = [
+            .elliptical: "elliptical", .rowing: "rowing",
+            .highIntensityIntervalTraining: "highIntensityIntervalTraining",
+            .yoga: "yoga", .swimming: "swimming", .hiking: "hiking", .flexibility: "flexibility",
+            .cooldown: "cooldown", .mindAndBody: "mindAndBody", .stairClimbing: "stairClimbing",
+            .traditionalStrengthTraining: "traditionalStrengthTraining"
+        ]
+        if let expected = expectedNames[workout.workoutActivityType] {
+            XCTAssertEqual(sample.activityType, expected)
+        }
+        let kilocalorie = HKUnit.kilocalorie()
+        let activeStatistics = workout.statistics(for: HKQuantityType(.activeEnergyBurned))
+        let active = activeStatistics?.sumQuantity()?.doubleValue(for: kilocalorie)
+            ?? workout.totalEnergyBurned?.doubleValue(for: kilocalorie)
+        let basalStatistics = workout.statistics(for: HKQuantityType(.basalEnergyBurned))
+        let basal = basalStatistics?.sumQuantity()?.doubleValue(for: kilocalorie)
+        XCTAssertEqual(sample.activeEnergyKcal, active)
+        XCTAssertEqual(sample.totalEnergyKcal, active.flatMap { a in basal.map { a + $0 } })
+        let heart = workout.statistics(for: HKQuantityType(.heartRate))
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        XCTAssertEqual(
+            sample.metadata["average_heart_rate_bpm"].flatMap(Double.init),
+            heart?.averageQuantity()?.doubleValue(for: bpm)
+        )
+        XCTAssertEqual(
+            sample.metadata["max_heart_rate_bpm"].flatMap(Double.init),
+            heart?.maximumQuantity()?.doubleValue(for: bpm)
+        )
+        let metsUnit = HKUnit(from: "kcal/kg*hr")
+        let effortType = HKQuantityType(.physicalEffort)
+        let metadataMETs = workout.metadata?[HKMetadataKeyAverageMETs] as? HKQuantity
+        let mets = metadataMETs?.doubleValue(for: metsUnit)
+            ?? workout.statistics(for: effortType)?.averageQuantity()?.doubleValue(for: metsUnit)
+        XCTAssertEqual(sample.metadata["average_mets"].flatMap(Double.init), mets)
+    }
+
+    private func countAvailableFields(
+        of sample: HealthWorkoutSampleDTO, into availability: inout [String: Int]
+    ) {
+        let metadataKeys = [
+            "average_heart_rate_bpm", "max_heart_rate_bpm", "average_mets", "workout_effort_score",
+            "estimated_workout_effort_score"
+        ]
+        for key in metadataKeys {
+            if sample.metadata[key] != nil { availability[key, default: 0] += 1 }
+        }
+        if sample.activeEnergyKcal != nil { availability["active_energy_kcal", default: 0] += 1 }
+        if sample.totalEnergyKcal != nil { availability["total_energy_kcal", default: 0] += 1 }
+        if sample.distanceMeters != nil { availability["distance_meters", default: 0] += 1 }
+    }
+
+    private func assertWorkoutSurvivesEncoding(_ sample: HealthWorkoutSampleDTO) throws {
+        let payload = HealthNormalizer().workouts(from: [sample])[0]
+        let encoded = try PayloadJSON.encoder.encode(payload)
+        let decoded = try PayloadJSON.decoder.decode(HealthWorkout.self, from: encoded)
+        XCTAssertEqual(decoded.id, payload.id)
+        XCTAssertEqual(decoded.activityType, payload.activityType)
+        XCTAssertEqual(decoded.durationSeconds, payload.durationSeconds)
+        XCTAssertEqual(decoded.activeEnergyKcal, payload.activeEnergyKcal)
+        XCTAssertEqual(decoded.totalEnergyKcal, payload.totalEnergyKcal)
+        XCTAssertEqual(decoded.distanceMeters, payload.distanceMeters)
+        XCTAssertEqual(decoded.metadata, payload.metadata)
+        XCTAssertEqual(
+            decoded.startAt.timeIntervalSince1970, payload.startAt.timeIntervalSince1970,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            decoded.endAt.timeIntervalSince1970, payload.endAt.timeIntervalSince1970,
+            accuracy: 0.001
+        )
+    }
+
+    /// Saves and attaches a report of which workout fields the device's history fills, so a
+    /// device run documents real HealthKit coverage.
+    private func attachAvailabilityReport(
+        workoutCount: Int, samples: [HealthWorkoutSampleDTO], availability: [String: Int]
+    ) throws {
         let report: [String: Any] = [
-            "workouts_checked": workouts.count,
-            "activity_types": Array(Set(result.workoutSamples.map(\.activityType))).sorted(),
+            "workouts_checked": workoutCount,
+            "activity_types": Array(Set(samples.map(\.activityType))).sorted(),
             "available_field_counts": availability
         ]
-        let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let data = try JSONSerialization.data(
+            withJSONObject: report, options: [.prettyPrinted, .sortedKeys]
+        )
+        let directory = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("HealthSync", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: directory.appendingPathComponent("WorkoutValidation.json"), options: .atomic)
+        try data.write(
+            to: directory.appendingPathComponent("WorkoutValidation.json"), options: .atomic
+        )
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
         attachment.name = "Workout field availability"
         attachment.lifetime = .keepAlways
         add(attachment)
-        #endif
     }
 }
 
@@ -249,7 +388,9 @@ final class APIClientTests: XCTestCase {
             totalDistance: HKQuantity(unit: .meter(), doubleValue: 345),
             metadata: ["user_tag": "keep-me"]
         )
-        let result = try await HealthKitManager(sampleReader: { _, _ in [] }).convert(samples: [workout], as: .workouts)
+        let result = try await HealthKitManager(
+            sampleReader: { _, _ in [] }
+        ).convert(samples: [workout], as: .workouts)
         let sample = try XCTUnwrap(result.workoutSamples.first)
         XCTAssertEqual(sample.uuid, workout.uuid)
         XCTAssertEqual(sample.activityType, "elliptical")
@@ -273,11 +414,15 @@ final class APIClientTests: XCTestCase {
             totalEnergyBurned: nil,
             totalDistance: nil,
             metadata: [
-                HKMetadataKeyAverageMETs: HKQuantity(unit: HKUnit(from: "kcal/kg*hr"), doubleValue: 4.5),
+                HKMetadataKeyAverageMETs: HKQuantity(
+                    unit: HKUnit(from: "kcal/kg*hr"), doubleValue: 4.5
+                ),
                 "user_tag": "keep-me"
             ]
         )
-        let result = try await HealthKitManager(sampleReader: { _, _ in [] }).convert(samples: [workout], as: .workouts)
+        let result = try await HealthKitManager(
+            sampleReader: { _, _ in [] }
+        ).convert(samples: [workout], as: .workouts)
         let sample = try XCTUnwrap(result.workoutSamples.first)
         XCTAssertEqual(sample.metadata["average_mets"].flatMap(Double.init), 4.5)
         XCTAssertEqual(sample.metadata["user_tag"], "keep-me")
@@ -326,22 +471,38 @@ final class APIClientTests: XCTestCase {
 
     func testWorkoutPermissionsIncludeSummaryTypesOnlyWhenWorkoutsAreSelected() {
         let readTypes = HealthKitTypeRegistry.readTypes(for: [.workouts])
-        for type: HealthDataType in [.heartRate, .activeEnergy, .basalEnergy, .physicalEffort, .distanceRowing] {
+        for type: HealthDataType in [
+            .heartRate, .activeEnergy, .basalEnergy, .physicalEffort, .distanceRowing
+        ] {
             XCTAssertTrue(readTypes.contains(HealthKitTypeRegistry.objectType(for: type)!))
         }
-        XCTAssertEqual(HealthKitTypeRegistry.readTypes(for: [.stepCount]), [HKQuantityType(.stepCount)])
+        XCTAssertEqual(
+            HealthKitTypeRegistry.readTypes(for: [.stepCount]), [HKQuantityType(.stepCount)]
+        )
     }
 
     func testWorkoutConversionQueriesRelatedEffortAndExportsLatestRating() async throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("Workout effort requires iOS 18") }
         let start = Date(timeIntervalSince1970: 0)
-        let workout = HKWorkout(activityType: .rowing, start: start, end: start.addingTimeInterval(60))
+        let workout = HKWorkout(
+            activityType: .rowing, start: start, end: start.addingTimeInterval(60)
+        )
         let effortType = HKQuantityType(.workoutEffortScore)
         let estimatedType = HKQuantityType(.estimatedWorkoutEffortScore)
         let samples = [
-            HKQuantitySample(type: effortType, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 4), start: start, end: start),
-            HKQuantitySample(type: effortType, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 7), start: start, end: start.addingTimeInterval(60)),
-            HKQuantitySample(type: estimatedType, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 6), start: start, end: start)
+            HKQuantitySample(
+                type: effortType, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 4),
+                start: start, end: start
+            ),
+            HKQuantitySample(
+                type: effortType, quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 7),
+                start: start, end: start.addingTimeInterval(60)
+            ),
+            HKQuantitySample(
+                type: estimatedType,
+                quantity: HKQuantity(unit: .appleEffortScore(), doubleValue: 6), start: start,
+                end: start
+            )
         ]
         let manager = HealthKitManager(sampleReader: { type, predicate in
             XCTAssertEqual(
@@ -358,7 +519,9 @@ final class APIClientTests: XCTestCase {
 
     func testDeniedOptionalEffortDoesNotPreventWorkoutExport() async throws {
         let start = Date(timeIntervalSince1970: 0)
-        let workout = HKWorkout(activityType: .yoga, start: start, end: start.addingTimeInterval(60))
+        let workout = HKWorkout(
+            activityType: .yoga, start: start, end: start.addingTimeInterval(60)
+        )
         let manager = HealthKitManager(sampleReader: { _, _ in
             throw HKError(.errorAuthorizationDenied)
         })
@@ -370,7 +533,9 @@ final class APIClientTests: XCTestCase {
     func testWorkoutEffortReadFailuresAndCancellationPropagateForRetry() async throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("Workout effort requires iOS 18") }
         let start = Date(timeIntervalSince1970: 0)
-        let workout = HKWorkout(activityType: .yoga, start: start, end: start.addingTimeInterval(60))
+        let workout = HKWorkout(
+            activityType: .yoga, start: start, end: start.addingTimeInterval(60)
+        )
         for expected: Error in [HKError(.errorDatabaseInaccessible), CancellationError()] {
             let manager = HealthKitManager(sampleReader: { _, _ in throw expected })
             do {
@@ -396,20 +561,33 @@ final class APIClientTests: XCTestCase {
         )
         let manager = HealthKitManager(sampleReader: { type, predicate in
             if type == HKObjectType.workoutType() {
-                XCTAssertEqual(predicate, HKQuery.predicateForSamples(withStart: start, end: end, options: [.strictStartDate, .strictEndDate]))
+                XCTAssertEqual(
+                    predicate,
+                    HKQuery.predicateForSamples(
+                        withStart: start, end: end, options: [.strictStartDate, .strictEndDate]
+                    )
+                )
                 return [workout]
             }
-            XCTAssertEqual(predicate, HKQuery.predicateForWorkoutEffortSamplesRelated(workout: workout, activity: nil))
+            XCTAssertEqual(
+                predicate,
+                HKQuery.predicateForWorkoutEffortSamplesRelated(workout: workout, activity: nil)
+            )
             return type == effort.sampleType ? [effort] : []
         })
         let recent = try await manager.fetchSamples(types: [.workouts], start: start, end: end)
         var backfill = HealthKitFetchResult.empty
-        try await manager.forEachBackfillBatch(types: [.workouts], start: start, end: end, mode: .dailySummary) {
+        try await manager.forEachBackfillBatch(
+            types: [.workouts], start: start, end: end, mode: .dailySummary
+        ) {
             backfill.workoutSamples += $0.workoutSamples
         }
         for result in [recent, backfill] {
             XCTAssertEqual(result.workoutSamples.count, 1)
-            XCTAssertEqual(result.workoutSamples.first?.metadata["workout_effort_score"].flatMap(Double.init), 7)
+            XCTAssertEqual(
+                result.workoutSamples.first?.metadata["workout_effort_score"].flatMap(Double.init),
+                7
+            )
             XCTAssertEqual(result.workoutSamples.first?.uuid, workout.uuid)
             XCTAssertTrue(result.quantitySamples.isEmpty)
         }
@@ -456,7 +634,9 @@ final class APIClientTests: XCTestCase {
     func testClientBuildsContractRequestWithoutLeakingToken() throws {
         let payload = SyncPayload.empty(
             deviceID: "device-123",
-            dateRange: SyncDateRange(start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 60)),
+            dateRange: SyncDateRange(
+                start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 60)
+            ),
             timezone: "Asia/Kolkata"
         )
         let request = try APIClient.makeSyncRequest(
@@ -467,7 +647,9 @@ final class APIClientTests: XCTestCase {
             payload: payload
         )
 
-        XCTAssertEqual(request.url?.absoluteString, "https://example.com/root/api/apple-health/sync")
+        XCTAssertEqual(
+            request.url?.absoluteString, "https://example.com/root/api/apple-health/sync"
+        )
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer secret-token")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
@@ -477,7 +659,8 @@ final class APIClientTests: XCTestCase {
         XCTAssertFalse(APIClientError.authRejected.userMessage.contains("secret-token"))
         XCTAssertEqual(
             APIClientError.authRejected.userMessage,
-            "The saved backend token was rejected. For hosted storage, create hosted storage again; for your own backend, update the auth token."
+            "The saved backend token was rejected. For hosted storage, create hosted storage "
+                + "again; for your own backend, update the auth token."
         )
     }
 
@@ -490,7 +673,10 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(request.url?.absoluteString, "https://api.example.com/api/hosted/workspaces")
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
-        XCTAssertEqual(String(data: request.httpBody ?? Data(), encoding: .utf8), #"{"label":"Personal Health"}"#)
+        XCTAssertEqual(
+            String(data: request.httpBody ?? Data(), encoding: .utf8),
+            #"{"label":"Personal Health"}"#
+        )
     }
 
     func testClientBuildsHostedAgentTokenRefreshRequest() throws {
@@ -499,7 +685,9 @@ final class APIClientTests: XCTestCase {
             token: "ingest-token"
         )
 
-        XCTAssertEqual(request.url?.absoluteString, "https://api.example.com/api/hosted/agent-token")
+        XCTAssertEqual(
+            request.url?.absoluteString, "https://api.example.com/api/hosted/agent-token"
+        )
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer ingest-token")
     }
@@ -511,15 +699,23 @@ final class APIClientTests: XCTestCase {
             label: "Personal Health"
         )
 
-        XCTAssertEqual(request.url?.absoluteString, "https://api.example.com/api/hosted/workspaces/reset")
+        XCTAssertEqual(
+            request.url?.absoluteString, "https://api.example.com/api/hosted/workspaces/reset"
+        )
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer ingest-token")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
-        XCTAssertEqual(String(data: request.httpBody ?? Data(), encoding: .utf8), #"{"label":"Personal Health"}"#)
+        XCTAssertEqual(
+            String(data: request.httpBody ?? Data(), encoding: .utf8),
+            #"{"label":"Personal Health"}"#
+        )
     }
 
     func testHostedAgentTokenRefreshResponseDecodesWorkspaceIdentity() throws {
-        let data = Data(#"{"workspace_id":"wk_test","agent_endpoint":"https://api.example.com/api/agent/health-data","agent_token":"hs_agent_test"}"#.utf8)
+        let json = #"{"workspace_id":"wk_test","#
+            + #""agent_endpoint":"https://api.example.com/api/agent/health-data","#
+            + #""agent_token":"hs_agent_test"}"#
+        let data = Data(json.utf8)
 
         let response = try JSONDecoder().decode(HostedAgentTokenRefreshResponse.self, from: data)
 
@@ -529,7 +725,9 @@ final class APIClientTests: XCTestCase {
     }
 
     func testUploadResultDecodesWorkspaceIdentity() throws {
-        let data = Data(#"{"ok":true,"received":3,"duplicates":1,"workspace_id":"wk_test","export_id":"export-123"}"#.utf8)
+        let json = #"{"ok":true,"received":3,"duplicates":1,"#
+            + #""workspace_id":"wk_test","export_id":"export-123"}"#
+        let data = Data(json.utf8)
 
         let result = try JSONDecoder().decode(UploadResult.self, from: data)
 
@@ -560,10 +758,14 @@ final class AppSettingsHostedEndpointTests: XCTestCase {
         let request = try APIClient.makeSyncRequest(
             baseURL: settings.effectiveBackendURL, token: token,
             deviceID: "existing-device", appVersion: "1.0.2",
-            payload: .empty(deviceID: "existing-device", dateRange: .init(start: now, end: now), timezone: "UTC")
+            payload: .empty(
+                deviceID: "existing-device", dateRange: .init(start: now, end: now), timezone: "UTC"
+            )
         )
 
-        XCTAssertEqual(request.url?.absoluteString, "https://api.healthysync.app/api/apple-health/sync")
+        XCTAssertEqual(
+            request.url?.absoluteString, "https://api.healthysync.app/api/apple-health/sync"
+        )
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
         XCTAssertEqual(settings.storageMode, .customBackend)
     }
@@ -596,7 +798,9 @@ final class AppSettingsHostedEndpointTests: XCTestCase {
         XCTAssertEqual(AppSettings.default.syncFrequency, .hourlyBestEffort)
 
         // A saved fresh install must not reload as a legacy custom-backend user (or anything else).
-        let reloaded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(AppSettings.default))
+        let reloaded = try JSONDecoder().decode(
+            AppSettings.self, from: JSONEncoder().encode(AppSettings.default)
+        )
         XCTAssertNil(reloaded.storageMode)
     }
 
@@ -604,10 +808,13 @@ final class AppSettingsHostedEndpointTests: XCTestCase {
         for mode in [StorageMode.customBackend, .hostedHealthSync] {
             var settings = AppSettings.default
             settings.storageMode = mode
-            let reloaded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+            let reloaded = try JSONDecoder().decode(
+                AppSettings.self, from: JSONEncoder().encode(settings)
+            )
             XCTAssertEqual(reloaded.storageMode, mode)
         }
-        let preHosted = #"{"backendURL":"https://mine.example","selectedTypes":["step_count"],"syncFrequency":"manualOnly","hasRequestedHealthPermissions":true}"#
+        let preHosted = #"{"backendURL":"https://mine.example","selectedTypes":["step_count"],"#
+            + #""syncFrequency":"manualOnly","hasRequestedHealthPermissions":true}"#
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(preHosted.utf8))
         XCTAssertEqual(legacy.storageMode, .customBackend)
         XCTAssertEqual(legacy.uploadDestination, "https://mine.example")
@@ -639,7 +846,9 @@ final class AppSettingsHostedEndpointTests: XCTestCase {
 
     func testExistingUserWithEveryTypeSelectedKeepsEveryTypeAfterUpgrade() throws {
         // Settings saved by builds whose default selected every type.
-        let allRawValues = HealthDataType.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ",")
+        let allRawValues = HealthDataType.allCases.map { "\"\($0.rawValue)\"" }.joined(
+            separator: ","
+        )
         let saved = """
         {"backendURL":"","selectedTypes":[\(allRawValues)],"syncFrequency":"hourlyBestEffort",\
         "hasRequestedHealthPermissions":true,"storageMode":"hostedHealthSync"}
@@ -652,18 +861,23 @@ final class AppSettingsHostedEndpointTests: XCTestCase {
 
     func testExistingUserWithCustomSelectionIsNotResetToCore() throws {
         let saved = """
-        {"backendURL":"","selectedTypes":["step_count","workouts","sleep_analysis","body_mass","distance_walking_running"],\
+        {"backendURL":"","selectedTypes":["step_count","workouts","sleep_analysis",\
+        "body_mass","distance_walking_running"],\
         "syncFrequency":"manualOnly","hasRequestedHealthPermissions":true}
         """
 
         let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(saved.utf8))
 
-        XCTAssertEqual(decoded.selectedTypes, [.stepCount, .workouts, .sleepAnalysis, .bodyMass, .distanceWalkingRunning])
+        XCTAssertEqual(
+            decoded.selectedTypes,
+            [.stepCount, .workouts, .sleepAnalysis, .bodyMass, .distanceWalkingRunning]
+        )
     }
 
     func testExistingUserWithEmptySelectionStaysEmpty() throws {
         let saved = """
-        {"backendURL":"","selectedTypes":[],"syncFrequency":"manualOnly","hasRequestedHealthPermissions":true}
+        {"backendURL":"","selectedTypes":[],\
+        "syncFrequency":"manualOnly","hasRequestedHealthPermissions":true}
         """
 
         let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(saved.utf8))
@@ -760,7 +974,8 @@ final class OnboardingStorageDisclosureTests: XCTestCase {
     func testDisclosureSaysNothingLeavesThePhoneBeforeADestinationIsChosen() {
         XCTAssertEqual(
             OnboardingStorageDisclosure.message,
-            "Nothing leaves your iPhone until you choose where it goes: your own backend or hosted HealthSync storage."
+            "Nothing leaves your iPhone until you choose where it goes: your own backend or "
+                + "hosted HealthSync storage."
         )
     }
 }
@@ -775,9 +990,22 @@ final class HealthKitTypeRegistryTests: XCTestCase {
     }
 
     func testPreferredUnitsCoverRepresentativeAdditionalQuantityTypes() throws {
-        XCTAssertEqual(try XCTUnwrap(HealthKitTypeRegistry.preferredQuantityUnit(for: .bloodGlucose)).sampleUnit, .milligramPerDeciliter)
-        XCTAssertEqual(try XCTUnwrap(HealthKitTypeRegistry.preferredQuantityUnit(for: .vo2Max)).sampleUnit, .milliliterPerKilogramMinute)
-        XCTAssertEqual(try XCTUnwrap(HealthKitTypeRegistry.preferredQuantityUnit(for: .respiratoryRate)).sampleUnit, .countPerMinute)
+        XCTAssertEqual(
+            try XCTUnwrap(
+                HealthKitTypeRegistry.preferredQuantityUnit(for: .bloodGlucose)
+            ).sampleUnit,
+            .milligramPerDeciliter
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(HealthKitTypeRegistry.preferredQuantityUnit(for: .vo2Max)).sampleUnit,
+            .milliliterPerKilogramMinute
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(
+                HealthKitTypeRegistry.preferredQuantityUnit(for: .respiratoryRate)
+            ).sampleUnit,
+            .countPerMinute
+        )
         XCTAssertNil(HealthKitTypeRegistry.preferredQuantityUnit(for: .mindfulSession))
     }
 }
@@ -808,14 +1036,17 @@ final class HealthKitManagerErrorTests: XCTestCase {
             _ = try await manager.fetchIncremental(types: [.stepCount], anchors: [.stepCount: "!"])
             XCTFail("An invalid saved cursor must not start an unbounded HealthKit read")
         } catch {
-            XCTAssertEqual(error.localizedDescription, HealthKitManagerError.missingAnchor.errorDescription)
+            XCTAssertEqual(
+                error.localizedDescription, HealthKitManagerError.missingAnchor.errorDescription
+            )
         }
     }
 
     func testAuthorizationNotDeterminedMessageUsesNeutralPermissionAction() {
         XCTAssertEqual(
             HealthKitManagerError.authorizationNotDetermined.errorDescription,
-            "Health permissions are not set up yet. Tap Continue and review the requested read permissions."
+            "Health permissions are not set up yet. "
+                + "Tap Continue and review the requested read permissions."
         )
     }
 
@@ -837,7 +1068,9 @@ final class HealthKitManagerErrorTests: XCTestCase {
             try await manager.requestReadPermissions(for: [])
             XCTFail("Expected an empty selection to be rejected")
         } catch {
-            XCTAssertEqual(error.localizedDescription, "Select at least one Health data type first.")
+            XCTAssertEqual(
+                error.localizedDescription, "Select at least one Health data type first."
+            )
         }
         XCTAssertEqual(store.requestCount, 0)
 
@@ -889,8 +1122,14 @@ final class HealthActionFeedbackTests: XCTestCase {
     }
 
     func testEmptyAndSuccessfulSyncMessagesAreVisibleOutcomes() {
-        XCTAssertEqual(HealthActionFeedback.noSamples.message, "No health samples were found for the last 24 hours.")
-        XCTAssertEqual(HealthActionFeedback.syncCompleted.message, "The last 24 hours were synced successfully.")
+        XCTAssertEqual(
+            HealthActionFeedback.noSamples.message,
+            "No health samples were found for the last 24 hours."
+        )
+        XCTAssertEqual(
+            HealthActionFeedback.syncCompleted.message,
+            "The last 24 hours were synced successfully."
+        )
     }
 }
 
@@ -899,17 +1138,27 @@ final class DashboardMetricDateFormatterTests: XCTestCase {
         let timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Kolkata"))
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 2, hour: 4, minute: 27)))
+        let date = try XCTUnwrap(
+            calendar.date(from: DateComponents(year: 2026, month: 6, day: 2, hour: 4, minute: 27))
+        )
 
-        XCTAssertEqual(DashboardMetricDateFormatter.displayValue(for: date, timeZone: timeZone), "2 Jun, 4:27 AM")
+        XCTAssertEqual(
+            DashboardMetricDateFormatter.displayValue(for: date, timeZone: timeZone),
+            "2 Jun, 4:27 AM"
+        )
         XCTAssertEqual(DashboardMetricDateFormatter.displayValue(for: nil), "Never")
     }
 }
 
 final class HealthSyncUserMessagesTests: XCTestCase {
     func testNoSamplesMessagesUseAppleHealthWording() {
-        XCTAssertEqual(HealthSyncUserMessages.noNewSamplesFound, "No new Apple Health samples found.")
-        XCTAssertEqual(HealthSyncUserMessages.noSamplesFoundForDateRange, "No Apple Health samples found for this date range.")
+        XCTAssertEqual(
+            HealthSyncUserMessages.noNewSamplesFound, "No new Apple Health samples found."
+        )
+        XCTAssertEqual(
+            HealthSyncUserMessages.noSamplesFoundForDateRange,
+            "No Apple Health samples found for this date range."
+        )
     }
 
     func testDisplayLogMessageUpdatesLegacyHealthKitSampleCopy() {
@@ -918,11 +1167,15 @@ final class HealthSyncUserMessagesTests: XCTestCase {
             "No new Apple Health samples found."
         )
         XCTAssertEqual(
-            HealthSyncUserMessages.displayLogMessage("No HealthKit samples found for this date range."),
+            HealthSyncUserMessages.displayLogMessage(
+                "No HealthKit samples found for this date range."
+            ),
             "No Apple Health samples found for this date range."
         )
         XCTAssertEqual(
-            HealthSyncUserMessages.displayLogMessage("Missing com.apple.developer.healthkit entitlement."),
+            HealthSyncUserMessages.displayLogMessage(
+                "Missing com.apple.developer.healthkit entitlement."
+            ),
             "Missing com.apple.developer.healthkit entitlement."
         )
     }
@@ -1033,7 +1286,9 @@ final class SupportDevelopmentPromptTests: XCTestCase {
         XCTAssertFalse(prompt.message.contains("10"))
         XCTAssertEqual(
             prompt.zcashAddress,
-            "u1cyxqx2za9c7g2h7tjz0nn7rdf5fgykmqgw4eke7fvfa9pd7lynjkqfeq4hzd3tkys4pvku5xnmmwclm77jv9ljkhdefrvzc6pgehc63rcnmylqlxt0fmz55t6wdp6dyk5w2hzx06hs93xun5smexvwn04ju4ppy54gx477ftequajh0t"
+            "u1cyxqx2za9c7g2h7tjz0nn7rdf5fgykmqgw4eke7fvfa9pd7lynjkqfeq4hzd3tkys4pvku"
+                + "5xnmmwclm77jv9ljkhdefrvzc6pgehc63rcnmylqlxt0fmz55t6wdp6dyk5w2hzx06hs93xu"
+                + "n5smexvwn04ju4ppy54gx477ftequajh0t"
         )
     }
 }
@@ -1080,7 +1335,9 @@ final class HostedStorageSetupPresentationTests: XCTestCase {
             hasStoredUploadToken: false
         )
 
-        XCTAssertEqual(presentation.feedbackMessage, "Network unavailable or server temporarily unavailable.")
+        XCTAssertEqual(
+            presentation.feedbackMessage, "Network unavailable or server temporarily unavailable."
+        )
         XCTAssertEqual(presentation.feedbackKind, .error)
         XCTAssertFalse(presentation.isCreateButtonDisabled)
     }
@@ -1112,7 +1369,10 @@ final class HostedStorageSetupPresentationTests: XCTestCase {
             hasStoredUploadToken: false
         )
 
-        XCTAssertEqual(presentation.feedbackMessage, "Hosted storage needs refresh before uploads can reach the agent endpoint.")
+        XCTAssertEqual(
+            presentation.feedbackMessage,
+            "Hosted storage needs refresh before uploads can reach the agent endpoint."
+        )
         XCTAssertEqual(presentation.feedbackKind, .info)
         XCTAssertEqual(presentation.createButtonTitle, "Refresh Hosted Storage")
         XCTAssertEqual(presentation.createButtonSystemImage, "arrow.clockwise")
@@ -1142,7 +1402,13 @@ private final class UploadTestURLProtocol: URLProtocol {
     override func startLoading() {
         do {
             let data = try Self.handler!(request)
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(
+                self,
+                didReceive: HTTPURLResponse(
+                    url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil
+                )!,
+                cacheStoragePolicy: .notAllowed
+            )
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         } catch {
@@ -1170,12 +1436,55 @@ final class UploadTransportRecoveryTests: XCTestCase {
             lock.unlock()
             throw URLError(.cancelled)
         }
-        let payload = SyncPayload.empty(deviceID: "device", dateRange: SyncDateRange(start: .distantPast, end: .distantPast), timezone: "UTC")
+        let payload = SyncPayload.empty(
+            deviceID: "device", dateRange: SyncDateRange(start: .distantPast, end: .distantPast),
+            timezone: "UTC"
+        )
         do {
-            _ = try await APIClient(session: session).upload(batch: SyncBatch(payload: payload, destination: "https://example.com"), configuration: UploadConfiguration(baseURL: "https://example.com", token: "test", deviceID: "device", appVersion: "1.0.1"))
+            _ = try await APIClient(
+                session: session
+            ).upload(
+                batch: SyncBatch(payload: payload, destination: "https://example.com"),
+                configuration: UploadConfiguration(
+                    baseURL: "https://example.com", token: "test", deviceID: "device",
+                    appVersion: "1.0.1"
+                )
+            )
             XCTFail("Cancellation must propagate")
         } catch {
             XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(count, 1)
+    }
+
+    func testAcceptedUploadWithUnreadableBodyIsNotResent() async throws {
+        let session = session()
+        defer { session.invalidateAndCancel(); UploadTestURLProtocol.handler = nil }
+        let lock = NSLock()
+        var count = 0
+        UploadTestURLProtocol.handler = { _ in
+            lock.lock()
+            count += 1
+            lock.unlock()
+            return Data("<html>stored</html>".utf8)
+        }
+        let payload = SyncPayload.empty(
+            deviceID: "device", dateRange: SyncDateRange(start: .distantPast, end: .distantPast),
+            timezone: "UTC"
+        )
+        do {
+            _ = try await APIClient(session: session).upload(
+                batch: SyncBatch(payload: payload, destination: "https://example.com"),
+                configuration: UploadConfiguration(
+                    baseURL: "https://example.com", token: "test", deviceID: "device",
+                    appVersion: "1.0.1"
+                )
+            )
+            XCTFail("An unreadable reply must not count as a result")
+        } catch APIClientError.invalidResponse {
+            // Expected: the reply was accepted but unreadable, so the client does not resend it.
+        } catch {
+            XCTFail("Unexpected error: \(error)")
         }
         XCTAssertEqual(count, 1)
     }
@@ -1205,18 +1514,31 @@ final class UploadTransportRecoveryTests: XCTestCase {
             if count == 1 { throw URLError(.timedOut) }
             return Data(#"{"ok":true,"received":1,"duplicates":1}"#.utf8)
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LostReply-\(UUID()).sqlite")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "LostReply-\(UUID()).sqlite"
+        )
         let store = try SQLiteLocalStore(url: url)
         let date = Date(timeIntervalSince1970: 1_700_000_000)
-        let metric = HealthMetric(id: "healthkit:retained-id", type: "step_count", value: 12, unit: "count", startAt: date, endAt: date, sourceName: "Watch", sourceBundleID: nil, metadata: [:])
-        let payload = SyncPayload(deviceID: "device", exportID: UUID(), generatedAt: date, timezone: "UTC", source: "ios-healthkit", schemaVersion: 1, dateRange: SyncDateRange(start: date, end: date), metrics: [metric], workouts: [])
-        let configuration = UploadConfiguration(baseURL: "https://example.com", token: "test", deviceID: "device", appVersion: "1.0.1")
+        let metric = HealthMetric(
+            id: "healthkit:retained-id", type: "step_count", value: 12, unit: "count",
+            startAt: date, endAt: date, sourceName: "Watch", sourceBundleID: nil, metadata: [:]
+        )
+        let payload = SyncPayload(
+            deviceID: "device", exportID: UUID(), generatedAt: date, timezone: "UTC",
+            source: "ios-healthkit", schemaVersion: 1,
+            dateRange: SyncDateRange(start: date, end: date), metrics: [metric], workouts: []
+        )
+        let configuration = UploadConfiguration(
+            baseURL: "https://example.com", token: "test", deviceID: "device", appVersion: "1.0.1"
+        )
         let engine = SyncEngine(store: store, uploader: APIClient(session: session, maxAttempts: 1))
         _ = try await engine.queue(payload: payload, destination: "https://example.com")
         let first = await engine.uploadPending(configuration: configuration)
         XCTAssertEqual(first.failedCount, 1)
         let reopened = try SQLiteLocalStore(url: url)
-        let resumed = SyncEngine(store: reopened, uploader: APIClient(session: session, maxAttempts: 1))
+        let resumed = SyncEngine(
+            store: reopened, uploader: APIClient(session: session, maxAttempts: 1)
+        )
         let second = await resumed.uploadPending(configuration: configuration)
         let pending = try await reopened.pendingBatches()
         XCTAssertEqual(second.uploadedCount, 1)
@@ -1231,9 +1553,13 @@ final class UploadTransportRecoveryTests: XCTestCase {
 
     func testSleepPredicateIncludesCrossMidnightSamples() {
         let midnight = Date(timeIntervalSince1970: 1_700_006_400)
-        let sample = HKCategorySample(type: HKCategoryType(.sleepAnalysis), value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+        let sample = HKCategorySample(type: HKCategoryType(
+            .sleepAnalysis
+        ), value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
             start: midnight.addingTimeInterval(-3600), end: midnight.addingTimeInterval(6 * 3600))
-        let predicate = HealthKitManager.sleepPredicate(start: midnight, end: midnight.addingTimeInterval(24 * 3600))
+        let predicate = HealthKitManager.sleepPredicate(
+            start: midnight, end: midnight.addingTimeInterval(24 * 3600)
+        )
         XCTAssertTrue(predicate.evaluate(with: sample))
     }
 }
@@ -1252,17 +1578,27 @@ final class RawHistoryBackfillTests: XCTestCase {
         let crossingEnd = boundary.addingTimeInterval(30)
         let workout = HKWorkout(activityType: .walking, start: crossingStart, end: crossingEnd)
         let stepType = try XCTUnwrap(HKQuantityType.quantityType(forIdentifier: .stepCount))
-        let steps = HKQuantitySample(type: stepType, quantity: HKQuantity(unit: .count(), doubleValue: 100),
+        let steps = HKQuantitySample(type: stepType, quantity: HKQuantity(
+            unit: .count(), doubleValue: 100
+        ),
                                      start: crossingStart, end: crossingEnd)
         let requestedRange = SyncDateRange(start: start, end: end)
         let workoutPredicates = chunks.map {
-            HealthKitManager.backfillSamplePredicate(type: .workouts, mode: .dailySummary, chunk: $0, requestedRange: requestedRange)
+            HealthKitManager.backfillSamplePredicate(
+                type: .workouts, mode: .dailySummary, chunk: $0, requestedRange: requestedRange
+            )
         }
-        let stepPredicates = chunks.map { HealthKitManager.backfillAggregatePredicate(chunk: $0, requestedRange: requestedRange) }
+        let stepPredicates = chunks.map { HealthKitManager.backfillAggregatePredicate(
+            chunk: $0, requestedRange: requestedRange
+        ) }
         XCTAssertEqual(workoutPredicates.map { $0.evaluate(with: workout) }, [true, false])
         XCTAssertEqual(stepPredicates.map { $0.evaluate(with: steps) }, [true, true])
-        let outsideSteps = HKQuantitySample(type: stepType, quantity: HKQuantity(unit: .count(), doubleValue: 100),
-                                            start: end.addingTimeInterval(-30), end: end.addingTimeInterval(30))
+        let outsideSteps = HKQuantitySample(type: stepType, quantity: HKQuantity(
+            unit: .count(), doubleValue: 100
+        ),
+                                            start: end.addingTimeInterval(
+                                                -30
+                                            ), end: end.addingTimeInterval(30))
         XCTAssertFalse(try XCTUnwrap(stepPredicates.last).evaluate(with: outsideSteps))
     }
 
@@ -1284,7 +1620,8 @@ final class RawHistoryBackfillTests: XCTestCase {
         })
 
         try await manager.forEachBackfillPage(types: [.stepCount, .hrvSDNN], start: at,
-                                             end: at.addingTimeInterval(60), mode: .rawSamples, startingAnchors: [:]) { page in
+                                             end: at.addingTimeInterval(60), mode: .rawSamples,
+                                             startingAnchors: [:]) { page in
             completed.formUnion(page.completedTypes)
         }
         XCTAssertEqual(anchoredReads, [hrv])
@@ -1305,7 +1642,8 @@ final class RawHistoryBackfillTests: XCTestCase {
         })
 
         try await manager.forEachBackfillPage(types: [.heartRate, .stepCount], start: at,
-                                             end: at.addingTimeInterval(60), mode: .dailySummary, startingAnchors: [:]) { page in
+                                             end: at.addingTimeInterval(60), mode: .dailySummary,
+                                             startingAnchors: [:]) { page in
             completed.formUnion(page.completedTypes)
         }
         XCTAssertEqual(attempts, [.heartRate, .stepCount])
@@ -1325,7 +1663,9 @@ final class RawHistoryBackfillTests: XCTestCase {
 
         do {
             try await manager.forEachBackfillBatch(
-                types: [.oxygenSaturation, .hrvSDNN], start: at, end: at.addingTimeInterval(60), mode: .rawSamples,
+                types: [
+                    .oxygenSaturation, .hrvSDNN
+                ], start: at, end: at.addingTimeInterval(60), mode: .rawSamples,
                 onTypesCompleted: { completedTypes.append($0) }
             ) { _ in XCTFail("Empty pages must not upload") }
             XCTFail("The second HealthKit read must fail")
@@ -1349,9 +1689,13 @@ final class RawHistoryBackfillTests: XCTestCase {
             }
         }
         for type in [HealthDataType.stepCount, .activeEnergy, .distanceWalkingRunning] {
-            XCTAssertEqual(manager.backfillAggregationStrategy(for: type, mode: .rawSamples), .dailySum)
+            XCTAssertEqual(
+                manager.backfillAggregationStrategy(for: type, mode: .rawSamples), .dailySum
+            )
         }
-        XCTAssertEqual(manager.backfillAggregationStrategy(for: .heartRate, mode: .rawSamples), .dailyAverage)
+        XCTAssertEqual(
+            manager.backfillAggregationStrategy(for: .heartRate, mode: .rawSamples), .dailyAverage
+        )
     }
 
     func testRawBloodOxygenAndHRVKeepIndividualSamplesAcrossChunkEnd() async throws {
@@ -1359,26 +1703,39 @@ final class RawHistoryBackfillTests: XCTestCase {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let end = start.addingTimeInterval(60)
         for (type, identifier, unit, values) in [
-            (HealthDataType.oxygenSaturation, HKQuantityTypeIdentifier.oxygenSaturation, HKUnit.percent(), [0.96, 0.98]),
+            (
+                HealthDataType.oxygenSaturation, HKQuantityTypeIdentifier.oxygenSaturation,
+                HKUnit.percent(), [0.96, 0.98]
+            ),
             (.hrvSDNN, .heartRateVariabilitySDNN, HKUnit.secondUnit(with: .milli), [25.0, 45.0])
         ] {
             let samples = values.enumerated().map { index, value in
-                HKQuantitySample(type: HKQuantityType(identifier), quantity: HKQuantity(unit: unit, doubleValue: value),
+                HKQuantitySample(type: HKQuantityType(
+                    identifier
+                ), quantity: HKQuantity(unit: unit, doubleValue: value),
                                  start: start.addingTimeInterval(Double(index) * 50),
                                  end: start.addingTimeInterval(Double(index) * 50 + 20),
                                  metadata: ["fixture": "raw-history"])
             }
             var readCount = 0
-            let manager = HealthKitManager(backfillPageReader: { requestedType, predicate, anchor, limit in
+            let manager = HealthKitManager(backfillPageReader: {
+                requestedType, predicate, anchor, limit in
                 readCount += 1
                 XCTAssertEqual(requestedType, HKQuantityType(identifier))
-                XCTAssertEqual(predicate, HKQuery.predicateForSamples(withStart: start, end: end, options: [.strictStartDate]))
+                XCTAssertEqual(
+                    predicate,
+                    HKQuery.predicateForSamples(
+                        withStart: start, end: end, options: [.strictStartDate]
+                    )
+                )
                 XCTAssertNil(anchor)
                 XCTAssertEqual(limit, 100)
                 return .init(samples: samples, deletedCount: 0, anchor: HKQueryAnchor(fromValue: 1))
             })
             var records: [HealthQuantitySampleDTO] = []
-            try await manager.forEachBackfillBatch(types: [type], start: start, end: end, mode: .rawSamples) {
+            try await manager.forEachBackfillBatch(
+                types: [type], start: start, end: end, mode: .rawSamples
+            ) {
                 records += $0.quantitySamples
             }
             XCTAssertEqual(readCount, 1)
@@ -1388,7 +1745,9 @@ final class RawHistoryBackfillTests: XCTestCase {
                 XCTAssertEqual(actual.startAt, expected.startDate)
                 XCTAssertEqual(actual.endAt, expected.endDate)
                 XCTAssertEqual(actual.sourceName, expected.sourceRevision.source.name)
-                XCTAssertEqual(actual.sourceBundleIdentifier, expected.sourceRevision.source.bundleIdentifier)
+                XCTAssertEqual(
+                    actual.sourceBundleIdentifier, expected.sourceRevision.source.bundleIdentifier
+                )
                 XCTAssertEqual(actual.metadata["fixture"], "raw-history")
                 XCTAssertNil(actual.metadata["aggregation"])
                 XCTAssertEqual(actual.value, expected.quantity.doubleValue(for: unit))
@@ -1412,16 +1771,23 @@ final class RawHistoryBackfillTests: XCTestCase {
             XCTAssertEqual(anchor, HKQueryAnchor(fromValue: reads - 1))
             let count = reads == 2 ? 100 : 3
             let samples = (0..<count).map { _ in
-                HKQuantitySample(type: HKQuantityType(.oxygenSaturation), quantity: HKQuantity(unit: .percent(), doubleValue: 0.97), start: at, end: at)
+                HKQuantitySample(
+                    type: HKQuantityType(.oxygenSaturation),
+                    quantity: HKQuantity(unit: .percent(), doubleValue: 0.97), start: at, end: at
+                )
             }
             return .init(samples: samples, deletedCount: 0, anchor: HKQueryAnchor(fromValue: reads))
         })
-        try await manager.forEachBackfillBatch(types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1), mode: .rawSamples) { batch in
+        try await manager.forEachBackfillBatch(
+            types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1), mode: .rawSamples
+        ) { batch in
             XCTAssertLessThanOrEqual(batch.quantitySamples.count, 100)
             // An actual suspension proves the next query waits for persistence/upload.
             await Task.yield()
             consumed += 1
-            for sample in batch.quantitySamples { XCTAssertTrue(retainedIDs.insert(sample.uuid).inserted) }
+            for sample in batch.quantitySamples { XCTAssertTrue(
+                retainedIDs.insert(sample.uuid).inserted
+            ) }
         }
         XCTAssertEqual(reads, 3)
         XCTAssertEqual(consumed, 2)
@@ -1430,17 +1796,28 @@ final class RawHistoryBackfillTests: XCTestCase {
 
     func testConsumerFailureStopsReadingAndIsNotSwallowed() async throws {
         let at = Date(timeIntervalSince1970: 1_700_000_000)
-        let sample = HKQuantitySample(type: HKQuantityType(.oxygenSaturation), quantity: HKQuantity(unit: .percent(), doubleValue: 0.97), start: at, end: at)
+        let sample = HKQuantitySample(
+            type: HKQuantityType(.oxygenSaturation),
+            quantity: HKQuantity(unit: .percent(), doubleValue: 0.97), start: at, end: at
+        )
         var reads = 0
         let manager = HealthKitManager(backfillPageReader: { _, _, _, _ in
             reads += 1
-            return .init(samples: Array(repeating: sample, count: 100), deletedCount: 0, anchor: HKQueryAnchor(fromValue: reads))
+            return .init(
+                samples: Array(repeating: sample, count: 100), deletedCount: 0,
+                anchor: HKQueryAnchor(fromValue: reads)
+            )
         })
         do {
-            try await manager.forEachBackfillBatch(types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1), mode: .rawSamples) { _ in
+            try await manager.forEachBackfillBatch(
+                types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1),
+                mode: .rawSamples
+            ) { _ in
                 throw HealthKitManagerError.authorizationNotDetermined
             }
-            XCTFail("Consumer errors must propagate, even if a HealthKit read would skip that error")
+            XCTFail(
+                "Consumer errors must propagate, even if a HealthKit read would skip that error"
+            )
         } catch { XCTAssertTrue(error is HealthKitManagerError) }
         XCTAssertEqual(reads, 1)
     }
@@ -1451,21 +1828,33 @@ final class RawHistoryBackfillTests: XCTestCase {
             .init(samples: [], deletedCount: 100, anchor: nil)
         })
         do {
-            try await manager.forEachBackfillBatch(types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1), mode: .rawSamples) { _ in XCTFail("No live samples") }
+            try await manager.forEachBackfillBatch(
+                types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1),
+                mode: .rawSamples
+            ) { _ in XCTFail("No live samples") }
             XCTFail("Missing continuation anchor must fail")
         } catch { XCTAssertTrue(error is HealthKitManagerError) }
     }
 
     func testCancellationStopsBeforeAnotherPageRead() async throws {
         let at = Date(timeIntervalSince1970: 1_700_000_000)
-        let sample = HKQuantitySample(type: HKQuantityType(.oxygenSaturation), quantity: HKQuantity(unit: .percent(), doubleValue: 0.97), start: at, end: at)
+        let sample = HKQuantitySample(
+            type: HKQuantityType(.oxygenSaturation),
+            quantity: HKQuantity(unit: .percent(), doubleValue: 0.97), start: at, end: at
+        )
         var reads = 0
         let manager = HealthKitManager(backfillPageReader: { _, _, _, _ in
             reads += 1
-            return .init(samples: Array(repeating: sample, count: 100), deletedCount: 0, anchor: HKQueryAnchor(fromValue: reads))
+            return .init(
+                samples: Array(repeating: sample, count: 100), deletedCount: 0,
+                anchor: HKQueryAnchor(fromValue: reads)
+            )
         })
         let task = Task {
-            try await manager.forEachBackfillBatch(types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1), mode: .rawSamples) { _ in
+            try await manager.forEachBackfillBatch(
+                types: [.oxygenSaturation], start: at, end: at.addingTimeInterval(1),
+                mode: .rawSamples
+            ) { _ in
                 withUnsafeCurrentTask { $0?.cancel() }
             }
         }
@@ -1480,8 +1869,13 @@ final class RawHistoryBackfillTests: XCTestCase {
         let manager = HealthKitManager(backfillPageReader: { _, _, _, _ in
             .init(samples: [], deletedCount: 0, anchor: HKQueryAnchor(fromValue: 1))
         })
-        for window in BackfillSync.chunks(start: start, end: start.addingTimeInterval(365 * 86400)) {
-            try await manager.forEachBackfillBatch(types: [.oxygenSaturation, .hrvSDNN], start: window.start, end: window.end, mode: .rawSamples) { _ in
+        for window in BackfillSync.chunks(
+            start: start, end: start.addingTimeInterval(365 * 86400)
+        ) {
+            try await manager.forEachBackfillBatch(
+                types: [.oxygenSaturation, .hrvSDNN], start: window.start, end: window.end,
+                mode: .rawSamples
+            ) { _ in
                 consumes += 1
             }
         }
@@ -1492,25 +1886,44 @@ final class RawHistoryBackfillTests: XCTestCase {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let boundary = start.addingTimeInterval(60)
         let end = boundary.addingTimeInterval(60)
-        let workout = HKWorkout(activityType: .walking, start: start.addingTimeInterval(30), end: boundary.addingTimeInterval(30))
-        let category = HKCategorySample(type: HKCategoryType(.mindfulSession), value: HKCategoryValue.notApplicable.rawValue,
-                                        start: start.addingTimeInterval(30), end: boundary.addingTimeInterval(30))
+        let workout = HKWorkout(
+            activityType: .walking, start: start.addingTimeInterval(30),
+            end: boundary.addingTimeInterval(30)
+        )
+        let category = HKCategorySample(type: HKCategoryType(
+            .mindfulSession
+        ), value: HKCategoryValue.notApplicable.rawValue,
+                                        start: start.addingTimeInterval(
+                                            30
+                                        ), end: boundary.addingTimeInterval(30))
         var reads = 0
         let manager = HealthKitManager(sampleReader: { type, predicate in
             if #available(iOS 18.0, *),
-               type == HKQuantityType(.workoutEffortScore) || type == HKQuantityType(.estimatedWorkoutEffortScore) {
-                XCTAssertEqual(predicate, HKQuery.predicateForWorkoutEffortSamplesRelated(workout: workout, activity: nil))
+               type == HKQuantityType(
+                   .workoutEffortScore
+               ) || type == HKQuantityType(.estimatedWorkoutEffortScore) {
+                XCTAssertEqual(
+                    predicate,
+                    HKQuery.predicateForWorkoutEffortSamplesRelated(workout: workout, activity: nil)
+                )
                 return []
             }
             reads += 1
-            XCTAssertEqual(predicate, HKQuery.predicateForSamples(withStart: start, end: boundary, options: [.strictStartDate]))
+            XCTAssertEqual(
+                predicate,
+                HKQuery.predicateForSamples(
+                    withStart: start, end: boundary, options: [.strictStartDate]
+                )
+            )
             if type == HKObjectType.workoutType() { return [workout] }
             XCTAssertEqual(type, category.sampleType)
             return [category]
         })
         var workouts: [HealthWorkoutSampleDTO] = []
         var categories: [HealthCategorySampleDTO] = []
-        try await manager.forEachBackfillBatch(types: [.workouts, .mindfulSession], start: start, end: boundary, mode: .rawSamples) {
+        try await manager.forEachBackfillBatch(
+            types: [.workouts, .mindfulSession], start: start, end: boundary, mode: .rawSamples
+        ) {
             workouts += $0.workoutSamples; categories += $0.categorySamples
         }
         XCTAssertEqual(reads, 2)
@@ -1520,8 +1933,12 @@ final class RawHistoryBackfillTests: XCTestCase {
         XCTAssertEqual(categories.first?.endAt, category.endDate)
         // The real HealthKit predicate, not only the injected reader, assigns each
         // crossing record to exactly one contiguous window.
-        let first = HKQuery.predicateForSamples(withStart: start, end: boundary, options: [.strictStartDate])
-        let second = HKQuery.predicateForSamples(withStart: boundary, end: end, options: [.strictStartDate])
+        let first = HKQuery.predicateForSamples(
+            withStart: start, end: boundary, options: [.strictStartDate]
+        )
+        let second = HKQuery.predicateForSamples(
+            withStart: boundary, end: end, options: [.strictStartDate]
+        )
         for sample in [workout as HKSample, category as HKSample] {
             XCTAssertTrue(first.evaluate(with: sample))
             XCTAssertFalse(second.evaluate(with: sample))

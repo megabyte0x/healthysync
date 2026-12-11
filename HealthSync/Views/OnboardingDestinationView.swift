@@ -1,9 +1,19 @@
 import SwiftUI
 
 enum OnboardingDestinationCopy {
-    static let intro = "HealthSync uploads nothing until you confirm a destination. You can change it later in Settings, and data queued for one destination is never sent to another."
-    static let ownBackend = "Uploads go only to the server you enter. HealthSync never copies them anywhere else."
-    static let hosted = "Selected Apple Health data will be uploaded to HealthSync’s hosted storage (api.healthysync.app). HealthSync stores it in a private workspace on Cloudflare’s infrastructure in the United States."
+    static let intro = """
+        HealthSync uploads nothing until you confirm a destination. \
+        You can change it later in Settings, \
+        and data queued for one destination is never sent to another.
+        """
+    static let ownBackend = """
+        Uploads go only to the server you enter. HealthSync never copies them anywhere else.
+        """
+    static let hosted = """
+        Selected Apple Health data will be uploaded to HealthSync’s hosted storage \
+        (api.healthysync.app). HealthSync stores it in a private workspace \
+        on Cloudflare’s infrastructure in the United States.
+        """
 }
 
 struct OnboardingDestinationView: View {
@@ -22,7 +32,10 @@ struct OnboardingDestinationView: View {
     private var isBusy: Bool { appState.isBusy || appState.isSavingSettings }
 
     private var isConfirmed: Bool {
-        guard let choice, appState.settings.storageMode == choice, appState.hasChosenStorageDestination else {
+        guard let choice,
+              appState.settings.storageMode == choice,
+              appState.hasChosenStorageDestination
+        else {
             return false
         }
         switch choice {
@@ -88,7 +101,7 @@ struct OnboardingDestinationView: View {
             }
             .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
                 isBusy: isBusy,
-                gradient: isConfirmed ? HealthSyncTheme.heartGradient : HealthSyncTheme.disabledGradient
+                gradient: continueGradient
             ))
             .disabled(!isConfirmed || isBusy)
             .padding(.horizontal, 24)
@@ -125,7 +138,11 @@ struct OnboardingDestinationView: View {
             Button {
                 Task {
                     testedBackendURL = nil
-                    if await appState.useOwnBackend(backendURL: backendURL, tokenDraft: tokenDraft) {
+                    let accepted = await appState.useOwnBackend(
+                        backendURL: backendURL,
+                        tokenDraft: tokenDraft
+                    )
+                    if accepted {
                         testedBackendURL = backendURL
                         tokenDraft = ""
                     }
@@ -138,12 +155,18 @@ struct OnboardingDestinationView: View {
                     Text(isBusy ? "Testing…" : "Save and Test")
                 }
             }
-            .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(isBusy: isBusy, gradient: HealthSyncTheme.stepsGradient))
+            .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
+                isBusy: isBusy,
+                gradient: HealthSyncTheme.stepsGradient
+            ))
             .disabled(isBusy)
             .accessibilityIdentifier("onboarding-own-backend-save-test")
 
             if isConfirmed, let destination = appState.settings.uploadDestination {
-                confirmation("\(UploadConfiguration.host(of: destination)) accepted the test upload. Uploads will go only there.")
+                confirmation("""
+                    \(UploadConfiguration.host(of: destination)) accepted the test upload. \
+                    Uploads will go only there.
+                    """)
             } else {
                 errorMessage
             }
@@ -161,7 +184,10 @@ struct OnboardingDestinationView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if isConfirmed {
-                confirmation("Hosted storage is ready. Uploads will go to \(UploadConfiguration.host(of: AppSettings.hostedBackendURL)).")
+                confirmation("""
+                    Hosted storage is ready. Uploads will go to \
+                    \(UploadConfiguration.host(of: AppSettings.hostedBackendURL)).
+                    """)
             } else {
                 Button {
                     Task {
@@ -176,16 +202,37 @@ struct OnboardingDestinationView: View {
                         if isBusy {
                             ProgressView().tint(.white)
                         }
-                        Text(isBusy ? "Saving…" : appState.hasHostedIngestToken ? "Use Hosted Storage" : "Create Hosted Storage")
+                        Text(hostedButtonTitle)
                     }
                 }
-                .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(isBusy: isBusy, gradient: HealthSyncTheme.stepsGradient))
+                .buttonStyle(HealthSyncTheme.PrimaryButtonStyle(
+                    isBusy: isBusy,
+                    gradient: HealthSyncTheme.stepsGradient
+                ))
                 .disabled(isBusy)
                 .accessibilityIdentifier("onboarding-create-hosted-storage")
                 errorMessage
             }
         }
         .healthCardStyle(padding: 16)
+    }
+
+    private var continueGradient: LinearGradient {
+        if isConfirmed {
+            return HealthSyncTheme.heartGradient
+        }
+        return HealthSyncTheme.disabledGradient
+    }
+
+    /// The hosted storage button title, which names the step the button will take.
+    private var hostedButtonTitle: LocalizedStringKey {
+        if isBusy {
+            return "Saving…"
+        }
+        if appState.hasHostedIngestToken {
+            return "Use Hosted Storage"
+        }
+        return "Create Hosted Storage"
     }
 
     @ViewBuilder
@@ -221,7 +268,10 @@ private struct DestinationOptionCard: View {
                     .font(.title3)
                     .foregroundStyle(color)
                     .frame(width: 44, height: 44)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(color.opacity(0.12)))
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(color.opacity(0.12))
+                    )
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)

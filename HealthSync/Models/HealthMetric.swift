@@ -62,53 +62,98 @@ struct SyncPayload: Codable, Equatable {
         metrics.isEmpty && workouts.isEmpty && deletions.isEmpty
     }
 
+    /// The number of records the payload carries: samples, workouts and deletions together.
+    private var recordCountTotal: Int {
+        metrics.count + workouts.count + deletions.count
+    }
+
     func retainingSelectedTypes(_ types: Set<HealthDataType>) -> SyncPayload {
         let allowed = Set(types.map(\.rawValue))
         let retainedMetrics = metrics.filter { allowed.contains($0.type) }
         let retainedWorkouts = types.contains(.workouts) ? workouts : []
-        guard retainedMetrics.count != metrics.count || retainedWorkouts.count != workouts.count else { return self }
+        let metricsUnchanged = retainedMetrics.count == metrics.count
+        let workoutsUnchanged = retainedWorkouts.count == workouts.count
+        if metricsUnchanged {
+            if workoutsUnchanged {
+                return self
+            }
+        }
         // Deletions remove data previously sent to this destination; they carry no sample values.
-        return copy(metrics: retainedMetrics, workouts: retainedWorkouts, deletions: deletions)
+        let retained = copy(
+            metrics: retainedMetrics, workouts: retainedWorkouts, deletions: deletions
+        )
+        assert(retained.recordCountTotal < recordCountTotal, "Filtering only removes records")
+        return retained
     }
 
     func excludingRecords(metricIDs: Set<String>, workoutIDs: Set<String>) -> SyncPayload {
         let retainedMetrics = metrics.filter { !metricIDs.contains($0.id) }
         let retainedWorkouts = workouts.filter { !workoutIDs.contains($0.id) }
-        let retainedDeletions = deletions.filter {
-            !($0.kind == .metric ? metricIDs : workoutIDs).contains($0.id)
+        let retainedDeletions = deletions.filter { deletion in
+            switch deletion.kind {
+            case .metric:
+                return !metricIDs.contains(deletion.id)
+            case .workout:
+                return !workoutIDs.contains(deletion.id)
+            }
         }
-        guard retainedMetrics.count != metrics.count || retainedWorkouts.count != workouts.count
-            || retainedDeletions.count != deletions.count else { return self }
-        return copy(metrics: retainedMetrics, workouts: retainedWorkouts, deletions: retainedDeletions)
+        let retainedCount = retainedMetrics.count + retainedWorkouts.count
+            + retainedDeletions.count
+        assert(retainedCount <= recordCountTotal, "Excluding records never adds any")
+        // Each filter only removes records, so equal totals mean nothing was removed.
+        if retainedCount == recordCountTotal {
+            return self
+        }
+        return copy(
+            metrics: retainedMetrics, workouts: retainedWorkouts, deletions: retainedDeletions
+        )
     }
 
+    /// Splits the payload into payloads of at most `maxRecords` records each, where each chunk
+    /// holds one kind of record. A limit below one is treated as one.
     func chunked(maxRecords: Int) -> [SyncPayload] {
         let recordLimit = max(1, maxRecords)
-        guard metrics.count + workouts.count + deletions.count > recordLimit else { return [self] }
+        guard recordCountTotal > recordLimit else { return [self] }
 
         var chunks: [SyncPayload] = []
-        var metricIndex = metrics.startIndex
-        while metricIndex < metrics.endIndex {
-            let nextIndex = metrics.index(metricIndex, offsetBy: recordLimit, limitedBy: metrics.endIndex) ?? metrics.endIndex
-            chunks.append(copy(metrics: Array(metrics[metricIndex..<nextIndex]), workouts: [], deletions: []))
-            metricIndex = nextIndex
+        for slice in Self.slices(of: metrics, countMax: recordLimit) {
+            chunks.append(copy(metrics: slice, workouts: [], deletions: []))
+        }
+        for slice in Self.slices(of: workouts, countMax: recordLimit) {
+            chunks.append(copy(metrics: [], workouts: slice, deletions: []))
+        }
+        for slice in Self.slices(of: deletions, countMax: recordLimit) {
+            chunks.append(copy(metrics: [], workouts: [], deletions: slice))
         }
 
-        var workoutIndex = workouts.startIndex
-        while workoutIndex < workouts.endIndex {
-            let nextIndex = workouts.index(workoutIndex, offsetBy: recordLimit, limitedBy: workouts.endIndex) ?? workouts.endIndex
-            chunks.append(copy(metrics: [], workouts: Array(workouts[workoutIndex..<nextIndex]), deletions: []))
-            workoutIndex = nextIndex
-        }
-
-        var deletionIndex = deletions.startIndex
-        while deletionIndex < deletions.endIndex {
-            let nextIndex = deletions.index(deletionIndex, offsetBy: recordLimit, limitedBy: deletions.endIndex) ?? deletions.endIndex
-            chunks.append(copy(metrics: [], workouts: [], deletions: Array(deletions[deletionIndex..<nextIndex])))
-            deletionIndex = nextIndex
-        }
-
+        assert(chunks.count > 1, "An oversized payload splits into several chunks")
+        assert(
+            chunks.allSatisfy { $0.recordCountTotal <= recordLimit },
+            "Every chunk is within the record limit"
+        )
+        assert(
+            chunks.reduce(0) { $0 + $1.recordCountTotal } == recordCountTotal,
+            "Chunking keeps every record exactly once"
+        )
         return chunks
+    }
+
+    /// Splits `elements` into consecutive slices of at most `countMax` elements, in order.
+    private static func slices<Element>(of elements: [Element], countMax: Int) -> [[Element]] {
+        precondition(countMax > 0, "A slice holds at least one element")
+        var sliced: [[Element]] = []
+        var startIndex = elements.startIndex
+        // Each pass advances by at least one element, so the loop runs at most `count` times.
+        while startIndex < elements.endIndex {
+            let endIndex = elements.index(
+                startIndex, offsetBy: countMax, limitedBy: elements.endIndex
+            ) ?? elements.endIndex
+            assert(endIndex > startIndex, "Every slice holds at least one element")
+            sliced.append(Array(elements[startIndex..<endIndex]))
+            startIndex = endIndex
+        }
+        assert(sliced.count <= elements.count, "There are never more slices than elements")
+        return sliced
     }
 
     private func copy(
@@ -178,7 +223,10 @@ struct SyncPayload: Codable, Equatable {
         dateRange = try container.decode(SyncDateRange.self, forKey: .dateRange)
         metrics = try container.decode([HealthMetric].self, forKey: .metrics)
         workouts = try container.decode([HealthWorkout].self, forKey: .workouts)
-        deletions = try container.decodeIfPresent([HealthRecordDeletion].self, forKey: .deletions) ?? []
+        // Payloads from before deletions existed have no deletions key.
+        deletions = try container.decodeIfPresent(
+            [HealthRecordDeletion].self, forKey: .deletions
+        ) ?? []
     }
 
     static func empty(deviceID: String, dateRange: SyncDateRange, timezone: String) -> SyncPayload {
@@ -197,6 +245,10 @@ struct SyncPayload: Codable, Equatable {
     }
 }
 
+/// The JSON format of upload payloads, shared by the upload client and the local queue. Dates
+/// are ISO 8601 with fractional seconds, and keys are sorted so that equal payloads encode to
+/// equal bytes. The other strategies are Foundation's defaults, spelled out so that a change of
+/// defaults cannot change the wire format.
 enum PayloadJSON {
     static var encoder: JSONEncoder {
         let encoder = JSONEncoder()
@@ -205,6 +257,9 @@ enum PayloadJSON {
             var container = encoder.singleValueContainer()
             try container.encode(PayloadDateFormatter.string(from: date))
         }
+        encoder.dataEncodingStrategy = .base64
+        encoder.keyEncodingStrategy = .useDefaultKeys
+        encoder.nonConformingFloatEncodingStrategy = .throw
         return encoder
     }
 
@@ -216,8 +271,13 @@ enum PayloadJSON {
             if let date = PayloadDateFormatter.date(from: value) {
                 return date
             }
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO-8601 date: \(value)")
+            throw DecodingError.dataCorruptedError(
+                in: container, debugDescription: "Invalid ISO-8601 date: \(value)"
+            )
         }
+        decoder.dataDecodingStrategy = .base64
+        decoder.keyDecodingStrategy = .useDefaultKeys
+        decoder.nonConformingFloatDecodingStrategy = .throw
         return decoder
     }
 }
@@ -229,11 +289,22 @@ private enum PayloadDateFormatter {
         return formatter
     }()
 
+    /// Reads dates written without fractional seconds, such as those of older app versions.
+    /// Its options are `ISO8601DateFormatter`'s defaults, spelled out.
+    private static let wholeSecondsFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
     static func string(from date: Date) -> String {
         formatter.string(from: date)
     }
 
     static func date(from string: String) -> Date? {
-        formatter.date(from: string) ?? ISO8601DateFormatter().date(from: string)
+        if let date = formatter.date(from: string) {
+            return date
+        }
+        return wholeSecondsFormatter.date(from: string)
     }
 }

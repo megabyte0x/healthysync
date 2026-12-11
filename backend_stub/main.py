@@ -1,3 +1,9 @@
+"""A throwaway upload endpoint for testing the app without a database.
+
+It accepts any bearer token, counts the records in a sync payload and logs one line. It keeps no
+state and is never deployed; the real backend lives in `backend/`.
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -12,7 +18,10 @@ async def apple_health_sync(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    if not authorization or not authorization.startswith("Bearer "):
+    # The header is untrusted input, so a malformed one is a 401, never an assertion.
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing bearer token")
 
     payload = await request.json()
@@ -27,4 +36,5 @@ async def apple_health_sync(
         f"metrics={len(metrics)} workouts={len(workouts)}"
     )
 
+    assert received >= 0
     return {"ok": True, "received": received, "duplicates": 0}

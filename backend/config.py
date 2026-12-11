@@ -1,3 +1,8 @@
+"""Backend settings, read once from the environment at startup.
+
+The environment variable names are a deployment contract and never change.
+"""
+
 from __future__ import annotations
 
 import os
@@ -12,8 +17,14 @@ class Settings:
     hosted_public_base_url: str
     hosted_provisioning_enabled: bool = False
     self_hosted_workspace_id: str = "self_hosted"
+    # The default and the maximum number of items in one page of a list endpoint.
     default_page_size: int = 100
     max_page_size: int = 500
+
+    def __post_init__(self) -> None:
+        # Page sizes come from code, never from the environment, so a bad pair is a bug.
+        assert self.default_page_size >= 1
+        assert self.default_page_size <= self.max_page_size
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -28,8 +39,11 @@ class Settings:
             raise RuntimeError("API_TOKEN is required.")
         if not token_hash_secret:
             raise RuntimeError("TOKEN_HASH_SECRET is required.")
-        if hosted_provisioning_enabled and not hosted_public_base_url:
-            raise RuntimeError("HOSTED_PUBLIC_BASE_URL is required when hosted provisioning is enabled.")
+        if hosted_provisioning_enabled:
+            if not hosted_public_base_url:
+                raise RuntimeError(
+                    "HOSTED_PUBLIC_BASE_URL is required when hosted provisioning is enabled."
+                )
         return cls(
             database_url=database_url,
             api_token=api_token,
@@ -39,5 +53,11 @@ class Settings:
         )
 
 
+ENVIRONMENT_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
 def _env_bool(value: str | None) -> bool:
-    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+    # An unset variable is false; any value outside the true set is false too.
+    if value is None:
+        return False
+    return value.strip().lower() in ENVIRONMENT_TRUE_VALUES

@@ -1,5 +1,10 @@
 import Foundation
 
+// The API client is the app's only door to a sync backend. Everything it reads back from the
+// network is external data, so every unexpected response is handled as an error and never
+// asserted. Requests carry explicit timeouts and cache policies so that a Foundation default
+// changing cannot change what the app sends.
+
 enum HTTPStatusClassification: Equatable {
     case accepted
     case authError
@@ -29,9 +34,11 @@ enum APIClientError: LocalizedError, Equatable {
         case .missingToken:
             "Auth token is required before syncing."
         case .authRejected:
-            "The saved backend token was rejected. For hosted storage, create hosted storage again; for your own backend, update the auth token."
+            "The saved backend token was rejected. For hosted storage, create hosted storage "
+                + "again; for your own backend, update the auth token."
         case .routeEndpointUnsupported:
-            "This backend does not support workout routes. Route sync is disabled for this destination until the app is updated."
+            "This backend does not support workout routes. Route sync is disabled for this "
+                + "destination until the app is updated."
         case let .transientFailure(message):
             message.isEmpty ? "Network unavailable or server temporarily unavailable." : message
         case let .serverRejected(statusCode):
@@ -52,7 +59,8 @@ struct UploadConfiguration: Equatable {
     let deviceID: String
     let appVersion: String
 
-    /// Identifies the upload destination; queued batches only upload to the destination they were queued for.
+    /// Identifies the upload destination; queued batches only upload to the destination they
+    /// were queued for.
     var destination: String { Self.destinationKey(for: baseURL) }
     var workoutRouteCapabilityVersion: String {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
@@ -111,12 +119,31 @@ protocol WorkoutRouteUploading {
 }
 
 final class APIClient: SyncUploading, WorkoutRouteUploading {
+    /// How long a health sync request may take. Batches hold at most a hundred records.
+    static let syncRequestTimeoutSeconds: TimeInterval = 20
+    /// How long a workout route request may take. Route parts carry many points, so they get
+    /// more time than a health batch.
+    static let workoutRouteRequestTimeoutSeconds: TimeInterval = 30
+    /// How long a hosted workspace request may take.
+    static let hostedRequestTimeoutSeconds: TimeInterval = 20
+    /// The most attempts any caller in this app asks for. The retry backoff doubles per attempt,
+    /// so a larger number would keep a sync waiting for minutes.
+    static let uploadAttemptsMax = 3
+    /// The first retry waits this long; each later retry waits twice as long as the one before.
+    private static let retryDelayBaseNanoseconds: Double = 250_000_000
+    private static let networkUnavailableMessage =
+        "Network unavailable or server temporarily unavailable."
+
     private let session: URLSession
     private let maxAttempts: Int
 
+    /// The default session is the shared one, whose configuration Foundation owns: requests set
+    /// their own timeouts and cache policies, so they do not depend on its defaults.
     init(session: URLSession = .shared, maxAttempts: Int = 3) {
         self.session = session
         self.maxAttempts = max(1, maxAttempts)
+        assert(maxAttempts <= APIClient.uploadAttemptsMax, "Callers ask for at most three.")
+        assert(self.maxAttempts >= 1, "Every upload makes at least one attempt.")
     }
 
     static func classify(statusCode: Int) -> HTTPStatusClassification {
@@ -139,13 +166,15 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
         case .cannotFindHost, .dnsLookupFailed:
             "Cannot find the backend host. Check the backend URL."
         case .cannotConnectToHost, .secureConnectionFailed:
-            "Cannot connect to the backend. Check that the server is running and reachable from this iPhone."
+            "Cannot connect to the backend. Check that the server is running and reachable from "
+                + "this iPhone."
         case .timedOut:
             "The backend connection timed out. Check the server and network, then try again."
         case .appTransportSecurityRequiresSecureConnection:
-            "iOS blocked this connection. Use HTTPS for production, or a reachable LAN HTTP URL for local testing."
+            "iOS blocked this connection. Use HTTPS for production, or a reachable LAN HTTP URL "
+                + "for local testing."
         default:
-            "Network unavailable or server temporarily unavailable."
+            networkUnavailableMessage
         }
     }
 
@@ -164,14 +193,13 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             .appendingPathComponent("api")
             .appendingPathComponent("apple-health")
             .appendingPathComponent("sync")
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 20
+        var request = postRequest(url: endpoint, timeoutSeconds: syncRequestTimeoutSeconds)
         request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(deviceID, forHTTPHeaderField: "X-Device-Id")
         request.setValue(appVersion, forHTTPHeaderField: "X-App-Version")
         request.httpBody = try PayloadJSON.encoder.encode(payload)
+        assert(request.httpBody != nil, "A sync request always carries its payload.")
         return request
     }
 
@@ -187,14 +215,13 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             .appendingPathComponent("api")
             .appendingPathComponent("apple-health")
             .appendingPathComponent("routes")
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
+        var request = postRequest(url: endpoint, timeoutSeconds: workoutRouteRequestTimeoutSeconds)
         request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(payload.deviceID, forHTTPHeaderField: "X-Device-Id")
         request.setValue(appVersion, forHTTPHeaderField: "X-App-Version")
         request.httpBody = try PayloadJSON.encoder.encode(payload)
+        assert(request.httpBody != nil, "A route request always carries its payload.")
         return request
     }
 
@@ -205,15 +232,17 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             .appendingPathComponent("hosted")
             .appendingPathComponent("workspaces")
 
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 20
+        var request = postRequest(url: endpoint, timeoutSeconds: hostedRequestTimeoutSeconds)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(HostedWorkspaceProvisioningRequest(label: label))
+        request.httpBody = try hostedRequestEncoder().encode(
+            HostedWorkspaceProvisioningRequest(label: label)
+        )
         return request
     }
 
-    static func makeHostedAgentTokenRefreshRequest(baseURL: String, token: String) throws -> URLRequest {
+    static func makeHostedAgentTokenRefreshRequest(
+        baseURL: String, token: String
+    ) throws -> URLRequest {
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedToken.isEmpty else { throw APIClientError.missingToken }
         let rootURL = try validatedRootURL(from: baseURL)
@@ -222,14 +251,15 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             .appendingPathComponent("hosted")
             .appendingPathComponent("agent-token")
 
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 20
+        var request = postRequest(url: endpoint, timeoutSeconds: hostedRequestTimeoutSeconds)
         request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+        assert(request.httpBody == nil, "A token refresh sends no body.")
         return request
     }
 
-    static func makeHostedWorkspaceResetRequest(baseURL: String, token: String, label: String?) throws -> URLRequest {
+    static func makeHostedWorkspaceResetRequest(
+        baseURL: String, token: String, label: String?
+    ) throws -> URLRequest {
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedToken.isEmpty else { throw APIClientError.missingToken }
         let rootURL = try validatedRootURL(from: baseURL)
@@ -239,13 +269,48 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             .appendingPathComponent("workspaces")
             .appendingPathComponent("reset")
 
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 20
+        var request = postRequest(url: endpoint, timeoutSeconds: hostedRequestTimeoutSeconds)
         request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(HostedWorkspaceProvisioningRequest(label: label))
+        request.httpBody = try hostedRequestEncoder().encode(
+            HostedWorkspaceProvisioningRequest(label: label)
+        )
         return request
+    }
+
+    /// Builds a POST request with an explicit cache policy and timeout. The cache policy is the
+    /// protocol default, written out so that the request never depends on Foundation's default.
+    private static func postRequest(url: URL, timeoutSeconds: TimeInterval) -> URLRequest {
+        assert(timeoutSeconds > 0, "Every request has a positive timeout.")
+        var request = URLRequest(
+            url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: timeoutSeconds
+        )
+        request.httpMethod = "POST"
+        assert(request.timeoutInterval == timeoutSeconds, "The request keeps its timeout.")
+        return request
+    }
+
+    /// The hosted workspace requests use the plain JSON encoder settings, written out so that a
+    /// Foundation default changing cannot change the body the hosted API receives.
+    private static func hostedRequestEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = []
+        encoder.keyEncodingStrategy = .useDefaultKeys
+        encoder.dateEncodingStrategy = .deferredToDate
+        encoder.dataEncodingStrategy = .base64
+        encoder.nonConformingFloatEncodingStrategy = .throw
+        return encoder
+    }
+
+    /// Responses use the plain JSON decoder settings, written out for the same reason. The
+    /// response types map their snake case keys with coding keys, not with a strategy.
+    private static func responseDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .useDefaultKeys
+        decoder.dateDecodingStrategy = .deferredToDate
+        decoder.dataDecodingStrategy = .base64
+        decoder.nonConformingFloatDecodingStrategy = .throw
+        return decoder
     }
 
     func upload(batch: SyncBatch, configuration: UploadConfiguration) async throws -> UploadResult {
@@ -256,58 +321,19 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             appVersion: configuration.appVersion,
             payload: batch.payload
         )
-
-        var lastTransientError: APIClientError = .transientFailure("Network unavailable or server temporarily unavailable.")
+        assert(maxAttempts >= 1, "Every upload makes at least one attempt.")
+        var lastTransientError = APIClientError.transientFailure(Self.networkUnavailableMessage)
+        // The loop is bounded by maxAttempts, which callers keep at most uploadAttemptsMax.
         for attempt in 0..<maxAttempts {
             try Task.checkCancellation()
             do {
                 let (data, response) = try await session.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw APIClientError.invalidResponse
-                }
-                switch Self.classify(statusCode: httpResponse.statusCode) {
-                case .accepted:
-                    if data.isEmpty {
-                        return UploadResult(
-                            ok: true,
-                            received: batch.payload.metrics.count + batch.payload.workouts.count,
-                            duplicates: 0
-                        )
-                    }
-                    return try JSONDecoder().decode(UploadResult.self, from: data)
-                case .authError:
-                    throw APIClientError.authRejected
-                case .permanent:
-                    throw APIClientError.serverRejected(httpResponse.statusCode)
-                case .transient:
-                    lastTransientError = .transientFailure("Server temporarily unavailable (\(httpResponse.statusCode)).")
-                    if attempt < maxAttempts - 1 {
-                        try await sleepBeforeRetry(attempt: attempt)
-                    }
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as APIClientError {
-                switch error {
-                case .authRejected, .routeEndpointUnsupported, .serverRejected, .noStorageDestination, .invalidBackendURL, .missingBackendURL, .missingToken, .invalidResponse:
-                    throw error
-                case .transientFailure:
-                    lastTransientError = error
-                    if attempt < maxAttempts - 1 {
-                        try await sleepBeforeRetry(attempt: attempt)
-                    }
-                }
-            } catch let error as URLError {
-                if error.code == .cancelled { throw CancellationError() }
-                lastTransientError = .transientFailure(Self.networkFailureMessage(for: error))
-                if attempt < maxAttempts - 1 {
-                    try await sleepBeforeRetry(attempt: attempt)
-                }
+                return try Self.uploadResult(data: data, response: response, batch: batch)
             } catch {
-                lastTransientError = .transientFailure("Network unavailable or server temporarily unavailable.")
-                if attempt < maxAttempts - 1 {
-                    try await sleepBeforeRetry(attempt: attempt)
-                }
+                lastTransientError = try Self.retryableFailure(from: error)
+            }
+            if attempt < maxAttempts - 1 {
+                try await sleepBeforeRetry(attempt: attempt)
             }
         }
         throw lastTransientError
@@ -320,90 +346,140 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             appVersion: configuration.appVersion,
             payload: routeBatch.payload
         )
-        var lastTransientError: APIClientError = .transientFailure("Network unavailable or server temporarily unavailable.")
+        assert(maxAttempts >= 1, "Every upload makes at least one attempt.")
+        var lastTransientError = APIClientError.transientFailure(Self.networkUnavailableMessage)
+        // The loop is bounded by maxAttempts, which callers keep at most uploadAttemptsMax.
         for attempt in 0..<maxAttempts {
             try Task.checkCancellation()
             do {
                 let (_, response) = try await session.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else { throw APIClientError.invalidResponse }
-                if httpResponse.statusCode == 404 { throw APIClientError.routeEndpointUnsupported }
-                switch Self.classify(statusCode: httpResponse.statusCode) {
-                case .accepted:
-                    return
-                case .authError:
-                    throw APIClientError.authRejected
-                case .permanent:
-                    throw APIClientError.serverRejected(httpResponse.statusCode)
-                case .transient:
-                    lastTransientError = .transientFailure("Server temporarily unavailable (\(httpResponse.statusCode)).")
-                    if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as APIClientError {
-                switch error {
-                case .authRejected, .routeEndpointUnsupported, .serverRejected, .noStorageDestination, .invalidBackendURL, .missingBackendURL, .missingToken, .invalidResponse:
-                    throw error
-                case .transientFailure:
-                    lastTransientError = error
-                    if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
-                }
-            } catch let error as URLError {
-                if error.code == .cancelled { throw CancellationError() }
-                lastTransientError = .transientFailure(Self.networkFailureMessage(for: error))
-                if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
+                try Self.checkWorkoutRouteResponse(response)
+                return
             } catch {
-                lastTransientError = .transientFailure("Network unavailable or server temporarily unavailable.")
-                if attempt < maxAttempts - 1 { try await sleepBeforeRetry(attempt: attempt) }
+                lastTransientError = try Self.retryableFailure(from: error)
+            }
+            if attempt < maxAttempts - 1 {
+                try await sleepBeforeRetry(attempt: attempt)
             }
         }
         throw lastTransientError
     }
 
-    func provisionHostedWorkspace(baseURL: String, label: String?) async throws -> HostedWorkspaceProvisioningResponse {
+    /// Reads one sync response. Returns the result when the backend accepted the batch, and
+    /// throws otherwise: a transient failure for a status worth retrying, and a final error for
+    /// the rest. An accepted status whose body does not decode is a final invalid response: the
+    /// backend may already have stored the batch, so sending it twice more in a row only repeats
+    /// that work. The batch stays pending, and the next sync sends it once, where the backend
+    /// counts its records as duplicates.
+    private static func uploadResult(
+        data: Data, response: URLResponse, batch: SyncBatch
+    ) throws -> UploadResult {
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        switch classify(statusCode: httpResponse.statusCode) {
+        case .accepted:
+            if data.isEmpty {
+                return UploadResult(
+                    ok: true,
+                    received: batch.payload.metrics.count + batch.payload.workouts.count,
+                    duplicates: 0
+                )
+            }
+            do {
+                return try responseDecoder().decode(UploadResult.self, from: data)
+            } catch {
+                throw APIClientError.invalidResponse
+            }
+        case .authError:
+            throw APIClientError.authRejected
+        case .permanent:
+            throw APIClientError.serverRejected(httpResponse.statusCode)
+        case .transient:
+            throw serverUnavailableFailure(statusCode: httpResponse.statusCode)
+        }
+    }
+
+    /// Checks one route response. Returns when the backend accepted the route part and throws
+    /// the same errors as a sync response otherwise. A 404 means that the backend predates
+    /// workout routes, which stops route sync rather than retrying.
+    private static func checkWorkoutRouteResponse(_ response: URLResponse) throws {
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        if httpResponse.statusCode == 404 {
+            throw APIClientError.routeEndpointUnsupported
+        }
+        switch classify(statusCode: httpResponse.statusCode) {
+        case .accepted:
+            return
+        case .authError:
+            throw APIClientError.authRejected
+        case .permanent:
+            throw APIClientError.serverRejected(httpResponse.statusCode)
+        case .transient:
+            throw serverUnavailableFailure(statusCode: httpResponse.statusCode)
+        }
+    }
+
+    private static func serverUnavailableFailure(statusCode: Int) -> APIClientError {
+        assert(classify(statusCode: statusCode) == .transient, "Only retryable statuses get here.")
+        return .transientFailure("Server temporarily unavailable (\(statusCode)).")
+    }
+
+    /// Sorts an error from one attempt. Returns the transient failure to remember when the
+    /// attempt is worth retrying, and throws the error when it is final or a cancellation.
+    private static func retryableFailure(from error: Error) throws -> APIClientError {
+        if error is CancellationError {
+            throw CancellationError()
+        }
+        if let apiError = error as? APIClientError {
+            switch apiError {
+            case .authRejected, .routeEndpointUnsupported, .serverRejected, .noStorageDestination,
+                 .invalidBackendURL, .missingBackendURL, .missingToken, .invalidResponse:
+                throw apiError
+            case .transientFailure:
+                return apiError
+            }
+        }
+        if let urlError = error as? URLError {
+            if urlError.code == .cancelled {
+                throw CancellationError()
+            }
+            return .transientFailure(networkFailureMessage(for: urlError))
+        }
+        return .transientFailure(networkUnavailableMessage)
+    }
+
+    func provisionHostedWorkspace(
+        baseURL: String, label: String?
+    ) async throws -> HostedWorkspaceProvisioningResponse {
         let request = try Self.makeHostedWorkspaceRequest(baseURL: baseURL, label: label)
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-
-        switch Self.classify(statusCode: httpResponse.statusCode) {
-        case .accepted:
-            do {
-                return try JSONDecoder().decode(HostedWorkspaceProvisioningResponse.self, from: data)
-            } catch {
-                throw APIClientError.invalidResponse
-            }
-        case .authError:
-            throw APIClientError.authRejected
-        case .transient, .permanent:
-            throw APIClientError.serverRejected(httpResponse.statusCode)
-        }
+        return try await hostedResponse(HostedWorkspaceProvisioningResponse.self, for: request)
     }
 
-    func refreshHostedAgentToken(baseURL: String, token: String) async throws -> HostedAgentTokenRefreshResponse {
+    func refreshHostedAgentToken(
+        baseURL: String, token: String
+    ) async throws -> HostedAgentTokenRefreshResponse {
         let request = try Self.makeHostedAgentTokenRefreshRequest(baseURL: baseURL, token: token)
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-
-        switch Self.classify(statusCode: httpResponse.statusCode) {
-        case .accepted:
-            do {
-                return try JSONDecoder().decode(HostedAgentTokenRefreshResponse.self, from: data)
-            } catch {
-                throw APIClientError.invalidResponse
-            }
-        case .authError:
-            throw APIClientError.authRejected
-        case .transient, .permanent:
-            throw APIClientError.serverRejected(httpResponse.statusCode)
-        }
+        return try await hostedResponse(HostedAgentTokenRefreshResponse.self, for: request)
     }
 
-    func resetHostedWorkspace(baseURL: String, token: String, label: String?) async throws -> HostedWorkspaceProvisioningResponse {
-        let request = try Self.makeHostedWorkspaceResetRequest(baseURL: baseURL, token: token, label: label)
+    func resetHostedWorkspace(
+        baseURL: String, token: String, label: String?
+    ) async throws -> HostedWorkspaceProvisioningResponse {
+        let request = try Self.makeHostedWorkspaceResetRequest(
+            baseURL: baseURL, token: token, label: label
+        )
+        return try await hostedResponse(HostedWorkspaceProvisioningResponse.self, for: request)
+    }
+
+    /// Sends one hosted workspace request once, without retries, and decodes the response. A
+    /// body that does not decode is an invalid response, and every non-accepted status other
+    /// than an auth error is a rejection with its status code.
+    private func hostedResponse<Response: Decodable>(
+        _ responseType: Response.Type, for request: URLRequest
+    ) async throws -> Response {
         let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw APIClientError.invalidResponse
@@ -412,7 +488,7 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
         switch Self.classify(statusCode: httpResponse.statusCode) {
         case .accepted:
             do {
-                return try JSONDecoder().decode(HostedWorkspaceProvisioningResponse.self, from: data)
+                return try Self.responseDecoder().decode(responseType, from: data)
             } catch {
                 throw APIClientError.invalidResponse
             }
@@ -424,7 +500,9 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
     }
 
     private func sleepBeforeRetry(attempt: Int) async throws {
-        let delay = UInt64(pow(2.0, Double(attempt)) * 250_000_000)
+        assert(attempt >= 0, "Attempts count from zero.")
+        assert(attempt < maxAttempts - 1, "The last attempt never sleeps.")
+        let delay = UInt64(pow(2.0, Double(attempt)) * Self.retryDelayBaseNanoseconds)
         try await Task.sleep(nanoseconds: delay)
     }
 

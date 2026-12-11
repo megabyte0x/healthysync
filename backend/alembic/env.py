@@ -1,3 +1,5 @@
+"""Alembic environment: runs the migrations in `versions/` against `DATABASE_URL`."""
+
 from __future__ import annotations
 
 import os
@@ -17,7 +19,11 @@ target_metadata = Base.metadata
 
 
 def database_url() -> str:
-    return os.environ.get("DATABASE_URL", "").strip() or config.get_main_option("sqlalchemy.url")
+    # The environment wins, so that deployments never migrate the URL checked into alembic.ini.
+    environment_url = os.environ.get("DATABASE_URL", "").strip()
+    if environment_url:
+        return environment_url
+    return config.get_main_option("sqlalchemy.url")
 
 
 def run_migrations_offline() -> None:
@@ -35,6 +41,7 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     configuration = config.get_section(config.config_ini_section, {})
     configuration["sqlalchemy.url"] = database_url()
+    # A migration is a one-off process, so it holds no pooled connections after it finishes.
     connectable = engine_from_config(
         configuration,
         prefix="sqlalchemy.",

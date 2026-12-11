@@ -1,0 +1,98 @@
+name: Tiger Style checks
+
+# Runs every check that this repository can run without secrets: the Tiger Style limits,
+# the self-hosted API tests, the hosted Worker tests, the website build, and the iOS app's
+# XCTest and UI test suites on a simulator. See docs/TIGER_STYLE.md for the rules.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tiger-style-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  limits:
+    name: Line and function limits
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check 100-column lines and 70-line functions
+        run: python3 scripts/tiger_style_check.py
+
+  backend:
+    name: Self-hosted API
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the API's requirements
+        run: python -m pip install --requirement backend/requirements.txt
+      - name: Test the API and the Cloudflare snapshot script
+        run: |
+          set -euo pipefail
+          python -m pytest --quiet Tests/backend
+          python -m pytest --quiet scripts/test_cloudflare_snapshot.py
+
+  hosted:
+    name: Hosted Worker and website
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install the website's packages
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Test and type-check the Worker
+        working-directory: cloudflare
+        run: |
+          set -euo pipefail
+          npm test
+          npm run typecheck
+      - name: Test the App Store release scripts
+        run: node --test scripts/test-app-store-release.mjs
+      - name: Type-check and build the website
+        working-directory: web
+        run: |
+          set -euo pipefail
+          npx tsc --noEmit
+          npx next build
+
+  ios:
+    name: iOS app
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test on a simulator
+        run: |
+          set -euo pipefail
+          SIMULATOR_ID="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(device["udid"] for devices in json.load(sys.stdin)["devices"].values() for device in devices if device["isAvailable"] and device["name"].startswith("iPhone")))')"
+          xcodebuild test \
+            -project HealthSync.xcodeproj \
+            -scheme HealthSync \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath "$RUNNER_TEMP/TestDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/HealthSync-tests.xcresult" \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Save test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-tests
+          path: ${{ runner.temp }}/HealthSync-tests.xcresult
+          if-no-files-found: ignore

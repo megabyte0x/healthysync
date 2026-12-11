@@ -1,3 +1,13 @@
+"""Tests for the offline Cloudflare snapshot tool.
+
+Goal: a snapshot round-trips every value of the seven shared tables exactly, its manifest detects
+any change, and no failure leaks private values or paths or overwrites an input.
+
+Method: build a small fixture with edge cases (unicode, offsets, microseconds, float precision,
+negative zero, composite keys), then run the library functions and the CLI against temporary
+files and an in-memory schema that mirrors the D1 tables.
+"""
+
 from __future__ import annotations
 
 import copy
@@ -18,6 +28,12 @@ from scripts import cloudflare_snapshot as snapshot
 OFFSET = "2026-11-07T10:00:00.123456+05:30"
 UTC = "2026-11-07T04:30:00.123456Z"
 SCRIPT = Path(__file__).with_name("cloudflare_snapshot.py")
+WORKOUT_FLOAT_COLUMNS = (
+    "duration_seconds",
+    "total_energy_kcal",
+    "active_energy_kcal",
+    "distance_meters",
+)
 
 
 def fixture():
@@ -61,7 +77,8 @@ def fixture():
 
 SCHEMA = """
 CREATE TABLE workspaces (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, label TEXT);
-CREATE TABLE devices (device_id TEXT PRIMARY KEY, first_seen_at TEXT, last_seen_at TEXT, app_version TEXT);
+CREATE TABLE devices (device_id TEXT PRIMARY KEY, first_seen_at TEXT, last_seen_at TEXT,
+ app_version TEXT);
 CREATE TABLE workspace_devices (workspace_id TEXT REFERENCES workspaces(id),
  device_id TEXT REFERENCES devices(device_id), created_at TEXT, last_seen_at TEXT, label TEXT,
  PRIMARY KEY(workspace_id, device_id));
@@ -72,11 +89,13 @@ CREATE TABLE sync_batches (workspace_id TEXT REFERENCES workspaces(id), export_i
  device_id TEXT REFERENCES devices(device_id), generated_at TEXT, received_at TEXT,
  schema_version INTEGER, timezone TEXT, source TEXT, date_range_start TEXT, date_range_end TEXT,
  metrics_count INTEGER, workouts_count INTEGER, PRIMARY KEY(workspace_id, export_id));
-CREATE TABLE health_metrics (workspace_id TEXT REFERENCES workspaces(id), device_id TEXT REFERENCES devices(device_id),
+CREATE TABLE health_metrics (workspace_id TEXT REFERENCES workspaces(id),
+ device_id TEXT REFERENCES devices(device_id),
  id TEXT, type TEXT, value REAL, unit TEXT, start_at TEXT, end_at TEXT, source_name TEXT,
  source_bundle_id TEXT, metadata TEXT, export_id TEXT, PRIMARY KEY(workspace_id, device_id, id),
  FOREIGN KEY(workspace_id, export_id) REFERENCES sync_batches(workspace_id, export_id));
-CREATE TABLE health_workouts (workspace_id TEXT REFERENCES workspaces(id), device_id TEXT REFERENCES devices(device_id),
+CREATE TABLE health_workouts (workspace_id TEXT REFERENCES workspaces(id),
+ device_id TEXT REFERENCES devices(device_id),
  id TEXT, activity_type TEXT, start_at TEXT, end_at TEXT, duration_seconds REAL,
  total_energy_kcal REAL, active_energy_kcal REAL, distance_meters REAL, source_name TEXT,
  source_bundle_id TEXT, metadata TEXT, export_id TEXT, PRIMARY KEY(workspace_id, device_id, id),
@@ -136,7 +155,8 @@ class SnapshotTests(unittest.TestCase):
                     self.assertEqual(canonical["tables"]["workspaces"][0]["created_at"],
                                      f"2026-11-07T{hour}:{minute}:00.{micros}Z")
         result_row["created_at"] = None
-        self.assertIsNone(snapshot.canonical_snapshot(data)["tables"]["workspaces"][0]["created_at"])
+        canonical = snapshot.canonical_snapshot(data)
+        self.assertIsNone(canonical["tables"]["workspaces"][0]["created_at"])
 
     def test_rejects_invalid_timestamp_dates(self):
         data = fixture()
@@ -154,11 +174,16 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn("synthetic-opaque-value", json.dumps(manifest))
 
     def test_corruption_and_microsecond_or_float_changes_are_detected(self):
-        for column, value in (("value", 1.234567890123456), ("start_at", "2026-11-07T04:30:00.123457Z")):
+        changes = (
+            ("value", 1.234567890123456),
+            ("start_at", "2026-11-07T04:30:00.123457Z"),
+        )
+        for column, value in changes:
             with self.subTest(column=column):
                 changed = fixture()
                 changed["tables"]["health_metrics"][0][column] = value
-                self.assertFalse(snapshot.verify_snapshot(changed, snapshot.create_manifest(fixture())))
+                manifest = snapshot.create_manifest(fixture())
+                self.assertFalse(snapshot.verify_snapshot(changed, manifest))
 
     def test_rejects_unknown_identifiers_and_incomplete_table_sets(self):
         for mutation in ("table", "column", "missing", "missing_key", "duplicate"):
@@ -194,11 +219,15 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(result, snapshot.canonical_snapshot(fixture()))
         self.assertEqual(snapshot.create_manifest(result), snapshot.create_manifest(fixture()))
         with sqlite3.connect(self.database) as connection:
-            timestamp, metadata = connection.execute("SELECT start_at, metadata FROM health_metrics LIMIT 1").fetchone()
+            timestamp, metadata = connection.execute(
+                "SELECT start_at, metadata FROM health_metrics LIMIT 1"
+            ).fetchone()
             self.assertEqual(timestamp, UTC)
             self.assertIsInstance(metadata, str)
-            self.assertEqual(json.loads(metadata), fixture()["tables"]["health_metrics"][0]["metadata"])
-            connection.execute("UPDATE health_metrics SET metadata = ?", (json.dumps(json.loads(metadata), indent=2),))
+            expected_metadata = fixture()["tables"]["health_metrics"][0]["metadata"]
+            self.assertEqual(json.loads(metadata), expected_metadata)
+            reformatted = json.dumps(json.loads(metadata), indent=2)
+            connection.execute("UPDATE health_metrics SET metadata = ?", (reformatted,))
         snapshot.sqlite_export(self.database, output)
         self.assertEqual(json.loads(output.read_text(encoding="utf-8")), result)
 
@@ -209,7 +238,8 @@ class SnapshotTests(unittest.TestCase):
         snapshot.sqlite_import(self.source, self.database, self.schema)
         output = self.root / "export.json"
         snapshot.sqlite_export(self.database, output)
-        self.assertEqual(json.loads(output.read_text(encoding="utf-8")), snapshot.canonical_snapshot(data))
+        exported = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(exported, snapshot.canonical_snapshot(data))
 
     def test_signed_zero_float_columns_round_trip_without_changing_metadata(self):
         data = fixture()
@@ -217,7 +247,7 @@ class SnapshotTests(unittest.TestCase):
             row["value"] = -0.0
             row["metadata"] = {"signed_zero": -0.0}
         for row in data["tables"]["health_workouts"]:
-            for column in ("duration_seconds", "total_energy_kcal", "active_energy_kcal", "distance_meters"):
+            for column in WORKOUT_FLOAT_COLUMNS:
                 row[column] = -0.0
         self.write_source(data)
         snapshot.sqlite_import(self.source, self.database, self.schema)
@@ -227,7 +257,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.create_manifest(result), snapshot.create_manifest(data))
         canonical = snapshot.canonical_snapshot(data)
         for table, columns in (("health_metrics", ("value",)),
-                               ("health_workouts", ("duration_seconds", "total_energy_kcal", "active_energy_kcal", "distance_meters"))):
+                               ("health_workouts", WORKOUT_FLOAT_COLUMNS)):
             for row in canonical["tables"][table]:
                 for column in columns:
                     self.assertEqual(math.copysign(1.0, row[column]), 1.0)
@@ -267,7 +297,10 @@ class SnapshotTests(unittest.TestCase):
                     snapshot.sqlite_import(self.source, database, self.schema)
                 if database.exists():
                     with sqlite3.connect(database) as connection:
-                        self.assertEqual(connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(), [])
+                        tables = connection.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                        self.assertEqual(tables, [])
 
     def test_import_uses_no_more_than_100_binds_per_statement(self):
         data = fixture()
@@ -289,7 +322,8 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(snapshot.sqlite3, "connect", side_effect=limited_connect):
             snapshot.sqlite_import(self.source, self.database, self.schema)
         with real_connect(self.database) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0], 152)
+            count = connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
+            self.assertEqual(count, 152)
 
     def test_cli_manifest_verify_import_export_and_private_output_modes(self):
         manifest = self.root / "manifest.json"
@@ -344,7 +378,8 @@ class SnapshotTests(unittest.TestCase):
         manifest = self.root / "manifest.json"
         manifest.write_text("existing output")
         data = json.dumps(fixture())
-        self.source.write_text(data.replace('"label": null', '"label": "discarded", "label": null', 1))
+        duplicated = data.replace('"label": null', '"label": "discarded", "label": null', 1)
+        self.source.write_text(duplicated)
         result = self.cli("manifest", self.source, manifest)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(manifest.read_text(), "existing output")
@@ -372,8 +407,12 @@ class SnapshotTests(unittest.TestCase):
         snapshot.sqlite_import(self.source, self.database, self.schema)
         with sqlite3.connect(self.database) as connection:
             for table in ("_cf_METADATA", "d1_migrations"):
-                connection.execute(f'CREATE TABLE "{table}" (managed TEXT REFERENCES managed_missing(id))')
-                connection.execute(f'INSERT INTO "{table}" VALUES (?)', ("synthetic managed state",))
+                connection.execute(
+                    f'CREATE TABLE "{table}" (managed TEXT REFERENCES managed_missing(id))'
+                )
+                connection.execute(
+                    f'INSERT INTO "{table}" VALUES (?)', ("synthetic managed state",)
+                )
         output = self.root / "export.json"
         snapshot.sqlite_export(self.database, output)
         self.assertEqual(json.loads(output.read_text()), snapshot.canonical_snapshot(fixture()))

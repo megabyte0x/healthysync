@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import {
   absoluteUrl,
   APP_STORE_URL,
+  GITHUB_URL,
   ORGANIZATION_ID,
   SITE_NAME,
   SITE_URL,
@@ -26,7 +27,7 @@ const siteStructuredData = {
         "@type": "ImageObject",
         url: absoluteUrl("/healthsync-logo.png")
       },
-      sameAs: [APP_STORE_URL, "https://github.com/megabyte0x/healthykit"]
+      sameAs: [APP_STORE_URL, GITHUB_URL]
     },
     {
       "@type": "WebSite",
@@ -48,7 +49,8 @@ export const metadata: Metadata = {
     template: "%s | HealthSync"
   },
   description:
-    "HealthSync is a privacy-first iOS app for syncing selected Apple Health data from HealthKit to your own backend.",
+    "HealthSync is a privacy-first iOS app for syncing selected Apple Health data from HealthKit " +
+    "to your own backend.",
   keywords: [
     "Apple Health app sync",
     "HealthKit sync",
@@ -99,7 +101,12 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <head>
-        <link rel="alternate" type="text/plain" href="/llms.txt" title="HealthSync documentation for AI assistants" />
+        <link
+          rel="alternate"
+          type="text/plain"
+          href="/llms.txt"
+          title="HealthSync documentation for AI assistants"
+        />
       </head>
       <body>
         <script

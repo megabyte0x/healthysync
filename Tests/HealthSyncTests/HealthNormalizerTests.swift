@@ -1,6 +1,9 @@
 import XCTest
 @testable import HealthSync
 
+// Goal: HealthNormalizer must turn HealthKit samples into the backend's metric contract, with
+// stable IDs, backend unit names and snake_case JSON, so that a re-sync replaces records.
+// Method: build sample DTOs by hand, normalize them, and compare against literal contract values.
 final class HealthNormalizerTests: XCTestCase {
     func testQuantitySampleUsesHealthKitUUIDAsStableID() throws {
         let uuid = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
@@ -218,7 +221,9 @@ final class HealthNormalizerTests: XCTestCase {
         XCTAssertTrue(json.contains("\"export_id\":\"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE\""))
         XCTAssertTrue(json.contains("\"schema_version\":1"))
         XCTAssertTrue(json.contains("\"source_bundle_id\":\"com.apple.Health\""))
-        XCTAssertTrue(json.contains("\"deletions\":[{\"id\":\"healthkit:deleted-sample\",\"kind\":\"metric\"}]"))
+        let deletionsJSON =
+            "\"deletions\":[{\"id\":\"healthkit:deleted-sample\",\"kind\":\"metric\"}]"
+        XCTAssertTrue(json.contains(deletionsJSON))
         XCTAssertFalse(json.contains("deviceID"))
         XCTAssertFalse(json.contains("sourceBundleID"))
     }
@@ -248,15 +253,28 @@ final class HealthNormalizerTests: XCTestCase {
 
     func testHealthKitDeletionMapsWorkoutsSeparatelyFromMetrics() {
         let uuid = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let id = "healthkit:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
 
         XCTAssertEqual(
             HealthRecordDeletion.healthKit(uuid: uuid, type: .stepCount),
-            HealthRecordDeletion(id: "healthkit:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", kind: .metric)
+            HealthRecordDeletion(id: id, kind: .metric)
         )
         XCTAssertEqual(
             HealthRecordDeletion.healthKit(uuid: uuid, type: .workouts),
-            HealthRecordDeletion(id: "healthkit:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", kind: .workout)
+            HealthRecordDeletion(id: id, kind: .workout)
         )
+    }
+
+    // Pairs with the assertion in HealthDataType.preferredSampleUnit: every quantity type has a
+    // unit to read in, and no category or workout type has one.
+    func testEveryQuantityTypeAndOnlyQuantityTypesHaveAPreferredUnit() {
+        for type in HealthDataType.allCases {
+            if type.kind == .quantity {
+                XCTAssertNotNil(type.preferredSampleUnit, "\(type) needs a unit")
+            } else {
+                XCTAssertNil(type.preferredSampleUnit, "\(type) is not a quantity")
+            }
+        }
     }
 }
 
