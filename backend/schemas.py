@@ -24,6 +24,10 @@ WORKOUT_ROUTE_PART_POINTS_MAX = 2_000
 WORKOUT_ROUTE_PARTS_MAX = 10_000
 # One request deletes at most this many routes.
 WORKOUT_ROUTE_DELETED_IDS_MAX = 2_000
+# One sync request holds at most this many records, counting metrics, workouts and deletions
+# together. It matches the hosted Worker's limit and is far above the 100 records that the app
+# puts in one batch, so no app upload ever reaches it.
+SYNC_PAYLOAD_RECORDS_MAX = 10_000
 # These lengths match the columns that store the values.
 DEVICE_ID_LENGTH_MAX = 128
 ROUTE_TEXT_LENGTH_MAX = 256
@@ -165,9 +169,22 @@ class SyncPayloadIn(BaseModel):
     source: str
     schema_version: int
     date_range: SyncDateRange
-    metrics: list[HealthMetricIn] = Field(default_factory=list)
-    workouts: list[HealthWorkoutIn] = Field(default_factory=list)
-    deletions: list[HealthRecordDeletionIn] = Field(default_factory=list)
+    # Each list is bounded on its own while it is read; the route then checks their total.
+    metrics: list[HealthMetricIn] = Field(
+        default_factory=list, max_length=SYNC_PAYLOAD_RECORDS_MAX
+    )
+    workouts: list[HealthWorkoutIn] = Field(
+        default_factory=list, max_length=SYNC_PAYLOAD_RECORDS_MAX
+    )
+    deletions: list[HealthRecordDeletionIn] = Field(
+        default_factory=list, max_length=SYNC_PAYLOAD_RECORDS_MAX
+    )
+
+    def records_count(self) -> int:
+        count = len(self.metrics) + len(self.workouts) + len(self.deletions)
+        assert count >= 0
+        assert count <= 3 * SYNC_PAYLOAD_RECORDS_MAX
+        return count
 
 
 class UploadResult(BaseModel):

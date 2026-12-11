@@ -20,6 +20,7 @@ from backend.app import create_app
 from backend.config import Settings
 from backend.database import create_engine_for_url, create_session_factory
 from backend.models import Base
+from backend.schemas import SYNC_PAYLOAD_RECORDS_MAX
 
 
 SYNC_PATH = "/api/apple-health/sync"
@@ -197,6 +198,32 @@ def test_sync_deletions_are_device_scoped_and_idempotent(tmp_path: Path) -> None
     workouts_path = "/api/apple-health/workouts?device_id=device-1"
     assert client.get(metrics_path, headers=headers).json()["items"] == []
     assert client.get(workouts_path, headers=headers).json()["items"] == []
+
+
+def test_sync_rejects_more_records_than_one_request_may_hold(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    headers = {"Authorization": "Bearer test-token"}
+    deletions = [
+        {"id": f"healthkit:metric-{index}", "kind": "metric"}
+        for index in range(SYNC_PAYLOAD_RECORDS_MAX)
+    ]
+    payload = sample_payload()
+    payload["deletions"] = deletions
+
+    # One list at the limit plus the sample's two records is over the total.
+    response = client.post(SYNC_PATH, headers=headers, json=payload)
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Too many records"}
+
+    # One list past its own limit fails validation before the total is checked.
+    payload["metrics"] = []
+    payload["workouts"] = []
+    payload["deletions"] = deletions + [{"id": "healthkit:extra", "kind": "metric"}]
+    assert sync_status(client, headers, payload) == 422
+
+    # Nothing from the refused requests was stored.
+    metrics_path = "/api/apple-health/metrics?device_id=device-1"
+    assert client.get(metrics_path, headers=headers).json()["items"] == []
 
 
 def test_fetch_metrics_workouts_and_syncs(tmp_path: Path) -> None:

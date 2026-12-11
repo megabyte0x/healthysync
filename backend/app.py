@@ -52,6 +52,7 @@ from .schemas import (
     HostedWorkspaceResponse,
     MetricListResponse,
     SyncBatchListResponse,
+    SYNC_PAYLOAD_RECORDS_MAX,
     SyncPayloadIn,
     UploadResult,
     WorkoutListResponse,
@@ -64,6 +65,8 @@ from .schemas import (
 AGENT_SCHEMA_VERSION = 2
 # Route uploads that exceed the per-export point limit answer 413 Payload Too Large.
 ROUTE_PAYLOAD_TOO_LARGE_STATUS_CODE = 413
+# Sync uploads with more records than one request may hold answer 413, as the hosted Worker does.
+SYNC_PAYLOAD_TOO_LARGE_STATUS_CODE = 413
 # Offsets start at zero; a negative offset is a client error that FastAPI rejects with 422.
 PAGE_OFFSET_MIN = 0
 # A page always holds at least one item, so `limit=0` is rejected with 422.
@@ -228,6 +231,11 @@ def create_app_register_upload_routes(app: FastAPI, dependencies: AppDependencie
         db: Session = Depends(dependencies.get_db),
         x_app_version: Annotated[str | None, Header(alias="X-App-Version")] = None,
     ) -> UploadResult:
+        if payload.records_count() > SYNC_PAYLOAD_RECORDS_MAX:
+            raise HTTPException(
+                status_code=SYNC_PAYLOAD_TOO_LARGE_STATUS_CODE,
+                detail="Too many records",
+            )
         result = persist_sync_payload(
             db,
             payload,

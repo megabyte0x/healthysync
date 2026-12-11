@@ -168,7 +168,12 @@ class ReceiverHandler(BaseHTTPRequestHandler):
         if not self.server.peer_allowed(self.client_address[0]):
             self.server.record(Event(now(), "rejected", {"reason": "peer"}))
             return self.respond(403, {"detail": "peer not allowed"})
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self.respond(400, {"detail": "invalid content length"})
+        if length < 0:
+            return self.respond(400, {"detail": "invalid content length"})
         if length > REQUEST_BYTES_MAX:
             return self.respond(413, {"detail": "too large"})
         body = self.rfile.read(length)
@@ -182,6 +187,9 @@ class ReceiverHandler(BaseHTTPRequestHandler):
             payload = json.loads(body or b"{}")
         except ValueError:
             return self.respond(400, {"detail": "invalid json"})
+        # Both upload shapes are JSON objects; any other JSON value is a malformed request.
+        if not isinstance(payload, dict):
+            return self.respond(400, {"detail": "expected a JSON object"})
         if path == "/api/apple-health/sync":
             return self.receive_sync(payload)
         if path == "/api/apple-health/routes":
@@ -199,7 +207,8 @@ class ReceiverHandler(BaseHTTPRequestHandler):
         self.server.record(Event(now(), kind, data=data))
         self.respond(200, {"ok": True})
 
-    def receive_sync(self, payload) -> None:
+    def receive_sync(self, payload: dict) -> None:
+        assert isinstance(payload, dict), "do_POST passes only JSON objects"
         # Only list lengths are kept, never the records themselves.
         counts = {}
         for key, value in payload.items():
@@ -214,11 +223,15 @@ class ReceiverHandler(BaseHTTPRequestHandler):
             "deleted": counts.get("deletions", 0),
         })
 
-    def receive_route(self, payload) -> None:
-        # Only the number of points and deleted routes is kept, never coordinates or IDs.
+    def receive_route(self, payload: dict) -> None:
+        assert isinstance(payload, dict), "do_POST passes only JSON objects"
+        # Only the number of points and deleted routes is kept, never coordinates or IDs. A field
+        # that is not a list counts as empty, so a malformed field never crashes the receiver.
+        points = payload.get("points")
+        deleted = payload.get("deleted_route_ids")
         counts = {
-            "points": len(payload.get("points") or []),
-            "deleted_routes": len(payload.get("deleted_route_ids") or []),
+            "points": len(points) if isinstance(points, list) else 0,
+            "deleted_routes": len(deleted) if isinstance(deleted, list) else 0,
         }
         self.server.record(Event(now(), "route", counts))
         self.respond(200, {"ok": True})
