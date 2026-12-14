@@ -16,6 +16,8 @@ See the [example request and response fields](README.md#api) for the self-hosted
 
 Each batch has an `export_id` that stays the same on retries. A workspace stores at most one batch per export ID. Raw HealthKit records use IDs of the form `healthkit:{sample_uuid}`; daily summaries use separate deterministic IDs. Record IDs are scoped to the workspace and device.
 
+Resumed or overlapping historical imports can submit the same records under different batch export IDs. Custom receivers must deduplicate by record ID within the authenticated workspace, originating device, and record kind. Batch-level deduplication alone does not prevent duplicate records.
+
 Incremental uploads can also include `deletions`, an array of objects with a record `id` and a `kind` of `metric` or `workout`. Apply deletions only in the authenticated workspace and for the originating device. Retrying a deletion of an already-absent record is safe.
 
 ## Workout records

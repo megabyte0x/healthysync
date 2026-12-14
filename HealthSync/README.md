@@ -38,6 +38,8 @@ Both modes process up to 30 days at a time. Original samples are read in pages o
 
 Backfill does not delete previously uploaded daily summaries. When reading data, distinguish original samples from daily records with both a `healthkit:aggregate:` ID and `metadata.aggregation`; do not add the two together.
 
+After an interruption, open **Sync historical data** and tap **Resume Previous Sync** to use the saved range, data detail, and progress. Resume requires the original destination and selected data types. Custom backends must [deduplicate repeated record IDs](../backend/UPLOAD_API.md#retries-and-deletions), including across different batch export IDs.
+
 ## Shortcuts: daily statistics
 
 **Get Daily Health Statistics** returns a fresh JSON snapshot of steps, active energy,

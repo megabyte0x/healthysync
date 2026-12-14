@@ -272,7 +272,7 @@ const summaryItems = [
   {
     term: "Sync destination",
     detail:
-      "Health data leaves the device only after you accept the default private hosted " +
+      "Health data leaves the device only after you accept the private hosted " +
       "destination or configure your own backend, grant Health permission, and enable " +
       "automatic or manual sync."
   },
@@ -308,7 +308,7 @@ const useItems = [
   "To sync selected Apple Health data to the backend destination you choose.",
   "To retry failed uploads, deduplicate HealthKit records, and show sync status inside the app.",
   "To provision hosted HealthSync storage and private read-only agent credentials when you " +
-    "continue with the default hosted mode.",
+    "confirm hosted storage.",
   "To respond to support requests that you choose to send by email."
 ];
 

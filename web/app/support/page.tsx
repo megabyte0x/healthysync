@@ -120,8 +120,8 @@ function SupportGettingStarted() {
     <section id="getting-started" aria-labelledby="gs-title">
       <h2 id="gs-title">Getting started</h2>
       <p>
-        HealthSync works out of the box with a private hosted workspace, so you can be
-        syncing in under a minute. You only need an iPhone with Apple Health.
+        Confirm where uploads will go before connecting Apple Health. Choose hosted storage
+        if you do not want to run a server, or connect an API you control.
       </p>
       <ol className="kb-steps">
         {quickStartItems.map((item) => (
@@ -131,6 +131,10 @@ function SupportGettingStarted() {
           </li>
         ))}
       </ol>
+      <p>
+        Follow the <a href="/docs/getting-started">complete quickstart</a> or learn about{" "}
+        <a href="/docs/sync">automatic sync, Shortcuts, and historical imports</a>.
+      </p>
       <div className="kb-callout">
         <Icon name="shield" />
         <p>
@@ -184,7 +188,10 @@ function SupportSelfHosting() {
         way to run it locally is Docker Compose:
       </p>
       <CodeBlock title="Terminal" code={selfHostCode} />
-      <p>Then, in HealthSync Settings, switch to your own backend and enter:</p>
+      <p>
+        Choose <strong>My own backend</strong> during setup or in Settings. Enter the base URL
+        and token, then tap <strong>Save and Test</strong>.
+      </p>
       <ul className="kb-list">
         <li>
           <strong>Simulator:</strong> <code>http://127.0.0.1:8080</code>
@@ -445,10 +452,10 @@ const quickStartItems = [
     body: "Download HealthSync for free from the App Store on an iPhone running iOS 17 or later."
   },
   {
-    title: "Tap Continue",
+    title: "Choose and confirm a destination",
     body:
-      "HealthSync creates a private hosted workspace for you, then asks you to review Apple " +
-      "Health read permissions."
+      "Tap Continue. Choose Hosted HealthSync storage and tap Create Hosted Storage, or " +
+      "choose My own backend, enter its base URL and token, and tap Save and Test."
   },
   {
     title: "Grant read access",
@@ -457,23 +464,26 @@ const quickStartItems = [
       "do not grant."
   },
   {
-    title: "Run your first sync",
-    body: "Tap Sync last 24 hours, or open Backfill date range to import older history."
+    title: "Run and verify your first sync",
+    body:
+      "On the dashboard, tap Keep Screen On & Sync if offered. For recent samples, use " +
+      "Sync Last 24 Hours. Verify a real upload in Sync Logs; a connection test sends no " +
+      "Apple Health records."
   },
   {
     title: "Fine-tune in Settings",
     body:
-      "Switch to your own backend, choose data types, and set the sync frequency to hourly, " +
-      "daily, or manual."
+      "Choose which data types to sync. Set background sync to hourly, daily, or off, and " +
+      "choose separately whether to sync when you open the app."
   }
 ];
 
 const storageModes = [
   {
     title: "Hosted workspace",
-    badge: "Default",
+    badge: "Managed",
     points: [
-      "No server to run: created automatically when you tap Continue.",
+      "No server to run: confirm by tapping Create Hosted Storage.",
       "Each workspace is isolated with its own ingest token.",
       "Includes a private, read-only agent endpoint and token.",
       "Refresh the agent token or reset storage from Settings."
@@ -483,7 +493,7 @@ const storageModes = [
     title: "Your own backend",
     badge: "Self-hosted",
     points: [
-      "Enter any HTTPS backend URL and bearer token in Settings.",
+      "Enter the base URL of a compatible API and its upload token during setup or in Settings.",
       "Use the open-source FastAPI + Postgres backend, or your own.",
       "Data never touches HealthSync infrastructure.",
       "Ideal for Grafana, data warehouses, and custom apps."
@@ -517,14 +527,16 @@ const troubleshootingItems = [
     title: "Uploads keep retrying",
     body:
       "Failed uploads stay queued locally for the next HealthKit update, scheduled catch-up, " +
-      "app activation, or manual sync. Open Sync Logs and confirm the backend is healthy."
+      "app activation with sync-on-open enabled, or manual sync. Open Sync Logs and confirm " +
+      "the backend is healthy."
   },
   {
     title: "Background sync seems late",
     body:
       "iOS decides when background work runs. Low Power Mode, a recent reboot, or " +
-      "force-quitting the app can delay it. Opening the app triggers a catch-up sync, and " +
-      "manual sync always runs immediately."
+      "force-quitting the app can delay it. Check Settings → Background Wake Diagnostics " +
+      "to distinguish a refresh request, a wake, and an upload. Run a manual sync when you " +
+      "need to request one without waiting for iOS."
   },
   {
     title: "Hosted storage or agent credentials need refresh",
@@ -542,7 +554,7 @@ const troubleshootingItems = [
 ];
 
 const selfHostCode = `git clone ${GITHUB_URL}.git
-cd healthykit
+cd healthysync
 cp .env.example .env
 python3 -m backend.scripts.generate_token   # paste as API_TOKEN
 python3 -m backend.scripts.generate_token   # paste as TOKEN_HASH_SECRET

@@ -2,7 +2,7 @@ export const dynamic = "force-static";
 
 import { assert } from "@/lib/assert";
 import { guides } from "@/lib/docs";
-import { absoluteUrl, APP_STORE_URL } from "@/lib/site";
+import { absoluteUrl, APP_STORE_URL, GITHUB_URL } from "@/lib/site";
 
 // llms.txt is the entry point that AI assistants read first, so it links every Markdown guide and
 // states the facts an assistant most often gets wrong, such as which token is read-only.
@@ -40,7 +40,7 @@ const lines = [
   `- [Support](${absoluteUrl("/support")}): Setup and troubleshooting guidance for HealthKit ` +
     "permissions and backend sync.",
   `- [App Store listing](${APP_STORE_URL}): Download HealthSync for iPhone.`,
-  "- [Source repository](https://github.com/megabyte0x/healthykit): Open source code and " +
+  `- [Source repository](${GITHUB_URL}): Open source code and ` +
     "implementation context.",
   "",
   "## Facts",

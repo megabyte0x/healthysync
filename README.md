@@ -7,8 +7,10 @@ HealthSync is an open-source iPhone app that syncs selected Apple Health metrics
 ## Getting started
 
 1. Install HealthSync on an iPhone running iOS 17 or later.
-2. Confirm a storage destination. To run your own server, follow the [self-hosted backend setup](backend/README.md) and enter its base URL and upload token in the app.
-3. Select the data types to sync, grant Apple Health read access, and tap **Sync Last 24 Hours**. Use **Sync historical data** for older records. Background sync is best effort: iOS decides when it runs.
+2. Tap **Continue**, then explicitly confirm a destination. For hosted storage, tap **Create Hosted Storage**. To use your own server, follow the [self-hosted backend setup](backend/README.md), enter its base URL and upload token, and tap **Save and Test**.
+3. Select the data types to sync and grant Apple Health read access. On the dashboard, tap **Keep Screen On & Sync** if offered or **Sync Last 24 Hours** for recent samples. Verify a real upload in Sync Logs.
+
+See the [sync guide](https://healthysync.app/docs/sync) for automatic sync, Shortcuts, resumable historical imports, and workout GPS routes.
 
 HealthSync reads Apple Health on-device through HealthKit. It never writes to Apple Health and does not upload health data until you confirm a destination. The iOS app has no analytics or third-party health SDKs.
 

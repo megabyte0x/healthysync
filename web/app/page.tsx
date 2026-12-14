@@ -550,14 +550,14 @@ const faqItems = [
   {
     question: "Do I need my own server?",
     answer:
-      "No. By default HealthSync creates a private hosted workspace for you. You can switch to " +
+      "No. You can choose to create a private hosted workspace. You can switch to " +
       "your own backend at any time in Settings."
   },
   {
     question: "How often does HealthSync sync in the background?",
     answer:
-      "You can choose hourly, daily, or manual. iOS decides exactly when background work runs, " +
-      "so scheduled syncs are best-effort; manual sync and backfill always run immediately."
+      "Choose hourly, daily, or off. iOS decides when background sync actually runs, so hourly " +
+      "is not guaranteed. Sync when I open the app is a separate setting."
   }
 ];
 
