@@ -432,8 +432,8 @@ const steps = [
     alt: "HealthSync onboarding screen with hosted storage and controlled sync options",
     title: "Pick a destination",
     body:
-      "Tap Continue for a private hosted workspace, or enter your own backend URL and token in " +
-      "Settings."
+      "No destination is preselected. During setup, choose and confirm hosted storage or enter " +
+      "your own backend URL and token and tap Save and Test."
   },
   {
     screen: "/screens/06-historical-sync.webp",
