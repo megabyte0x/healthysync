@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { assert } from "@/lib/assert";
 import { guides } from "@/lib/docs";
+import { DocsShell } from "./DocsShell";
 
 // The guide number is rendered as a single zero-padded digit ("01" to "09"), so the overview can
 // list at most nine guides before the numbering would need another format.
@@ -24,7 +25,7 @@ export default function DocsPage() {
   assert(guides.length <= guideNumberMax, "guide numbers are formatted as a single digit");
 
   return (
-    <>
+    <DocsShell>
       <p className="resource-kicker">Documentation</p>
       <h1>Set up your sync.</h1>
       <p className="docs-lede">
@@ -49,6 +50,6 @@ export default function DocsPage() {
         </p>
         <a href="/docs/index.md">Read this index as Markdown</a>
       </section>
-    </>
+    </DocsShell>
   );
 }
