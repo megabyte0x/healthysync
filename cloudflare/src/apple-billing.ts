@@ -1,9 +1,31 @@
-import { HttpError, type Row } from './store';
+import { HttpError, wireTimestamp, type Row } from './store';
 
 const appleRootSha256 = '63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179';
 const bundleId = 'com.megabyte0x.HealthSync';
 const lifetimeProduct = bundleId + '.plus.lifetime';
-const products = [lifetimeProduct, bundleId + '.plus.yearly'];
+const hostedPlans = [
+    {
+        slug: 'hosted_monthly',
+        name: 'Hosted Storage Monthly',
+        price_cents: 500,
+        currency: 'USD',
+        interval: 'month',
+        display_price: '$5/month',
+        apple_product_id: 'monthly',
+    },
+    {
+        slug: 'hosted_yearly',
+        name: 'Hosted Storage Yearly',
+        price_cents: 1500,
+        currency: 'USD',
+        interval: 'year',
+        display_price: '$15/year',
+        apple_product_id: 'yearly_hosted_storage',
+    },
+];
+const products = [
+    lifetimeProduct, bundleId + '.plus.yearly', ...hostedPlans.map(plan => plan.apple_product_id),
+];
 const curves = new Map<string, [string, number]>([
     ['2a8648ce3d030107', ['P-256', 32]],
     ['2b81040022', ['P-384', 48]],
@@ -144,5 +166,23 @@ export function entitlement(transaction: Row) {
         expires_at: lifetime ? null : at(transaction.expiresDate),
         revoked_at: at(transaction.revocationDate),
         signed_at: at(transaction.signedDate),
+    };
+}
+
+export function appleBillingStatus(workspaceId: string, expiry: string | null) {
+    const active = expiry === 'lifetime' || (expiry !== null && Date.parse(expiry) > Date.now());
+    return {
+        workspace_id: workspaceId,
+        enforcement_mode: 'disabled',
+        access_allowed: true,
+        billing_status: active ? 'active' : 'unpaid',
+        billing_provider: active ? 'apple' : 'none',
+        plan_slug: null,
+        grace_ends_at: null,
+        current_period_end: active && expiry !== null && expiry !== 'lifetime'
+            ? wireTimestamp(expiry) : null,
+        cancel_at_period_end: false,
+        has_customer_portal: false,
+        plans: hostedPlans,
     };
 }

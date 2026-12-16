@@ -1,5 +1,5 @@
 import { assert } from './assert';
-import { entitlement, verifyAppleJws } from './apple-billing';
+import { appleBillingStatus, entitlement, verifyAppleJws } from './apple-billing';
 import { Billing } from './billing';
 import { Directory } from './directory';
 import { countUsage, dayMs, historyDays, planState } from './release';
@@ -118,6 +118,9 @@ async function fetchRoute(
     assert(state.route !== 'unknown', 'A found route names itself before it runs');
     const serialized = serialize(result);
     const response = respond(serialized);
+    if (state.route === 'billing_status') {
+        response.headers.set('Cache-Control', 'no-store');
+    }
     console.info('healthsync_capacity', { route: state.route, ...store.finish(serialized.bytes) });
     countUsage(env.USAGE, request, 'request', state.route, 200);
     if (store.firstSyncToday) countUsage(env.USAGE, request, 'daily_active', state.route, 200);
@@ -215,6 +218,12 @@ async function routeResult(service: Service, url: URL, state: RequestState) {
         if (path === '/api/hosted/plan') {
             state.route = 'plan';
             return planFor(service, await authenticate(service, 'ingest'));
+        }
+        if (path === '/api/hosted/billing/status') {
+            state.route = 'billing_status';
+            const auth = await authenticate(service, 'ingest');
+            const expiry = await service.billing.expiry(auth.billingId);
+            return appleBillingStatus(auth.workspaceId, expiry);
         }
         if (agentPaths.includes(path)) {
             state.route = path.split('/').at(-1)!;
