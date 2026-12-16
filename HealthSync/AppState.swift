@@ -2588,7 +2588,7 @@ final class AppState: ObservableObject {
             case .transientFailure(_):
                 return .network
             case .noStorageDestination, .invalidBackendURL, .missingBackendURL,
-                 .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
+                 .paymentRequired, .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
                 return .backend
             }
         }
