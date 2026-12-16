@@ -19,8 +19,10 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import Select, desc, func, select, update
+from sqlalchemy import Select, Table, delete, desc, func, select, tuple_, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from .config import Settings
 from .models import (
@@ -39,7 +41,9 @@ from .models import (
 from .schemas import (
     AgentCatalog,
     AgentDevice,
+    HealthMetricIn,
     HealthMetricOut,
+    HealthWorkoutIn,
     HealthWorkoutOut,
     HealthWorkoutRouteIn,
     HealthWorkoutRouteOut,
@@ -80,6 +84,7 @@ SECONDS_PER_MINUTE = 60
 METERS_PER_KILOMETER = 1000
 # The default page size of the list functions matches the API's default page size.
 PAGE_LIMIT_DEFAULT = 100
+POSTGRES_INGEST_CHUNK_SIZE = 500
 
 assert LOCAL_DATE_LENGTH == len("2026-05-31")
 assert WORKOUT_ROUTE_POINTS_PER_EXPORT_MAX > 0
@@ -247,9 +252,8 @@ def ensure_self_hosted_workspace(
 ) -> None:
     """Create the self-hosted workspace row on first upload; hosted workspaces already exist."""
     assert received_at.tzinfo is not None, "Timestamps written by uploads are aware."
-    if self_hosted:
-        if db.get(WorkspaceRecord, workspace_id) is None:
-            db.add(WorkspaceRecord(id=workspace_id, created_at=received_at, label=None))
+    if self_hosted and db.get(WorkspaceRecord, workspace_id) is None:
+        db.add(WorkspaceRecord(id=workspace_id, created_at=received_at, label=None))
 
 
 def upsert_device(
@@ -273,6 +277,22 @@ def upsert_device(
         device.last_seen_at = received_at
         # An upload without a version header keeps the last known version.
         device.app_version = app_version or device.app_version
+
+
+def upsert_postgres_device(
+    db: Session, device_id: str, app_version: str | None, received_at: datetime
+) -> None:
+    device = pg_insert(DeviceRecord).values(
+        device_id=device_id,
+        first_seen_at=received_at,
+        last_seen_at=received_at,
+        app_version=app_version,
+    )
+    updates = {"last_seen_at": received_at}
+    if app_version:
+        updates["app_version"] = app_version
+    # The upsert locks this device until commit, including when two first uploads race.
+    db.execute(device.on_conflict_do_update(index_elements=[DeviceRecord.device_id], set_=updates))
 
 
 def upsert_workspace_device(
@@ -312,10 +332,19 @@ def persist_sync_payload(
     assert len(export_id) == EXPORT_ID_LENGTH
     duplicates = 0
     deleted = 0
+    is_postgres = db.get_bind().dialect.name == "postgresql"
 
     try:
-        ensure_self_hosted_workspace(db, workspace_id, received_at, self_hosted=self_hosted)
-        upsert_device(db, payload.device_id, app_version, received_at)
+        if is_postgres:
+            if self_hosted:
+                workspace = pg_insert(WorkspaceRecord).values(
+                    id=workspace_id, created_at=received_at
+                )
+                db.execute(workspace.on_conflict_do_nothing(index_elements=[WorkspaceRecord.id]))
+            upsert_postgres_device(db, payload.device_id, app_version, received_at)
+        else:
+            ensure_self_hosted_workspace(db, workspace_id, received_at, self_hosted=self_hosted)
+            upsert_device(db, payload.device_id, app_version, received_at)
         # Insert parents before the rows that reference them; the models have no
         # relationship(), so one flush would not order the inserts.
         db.flush()
@@ -329,9 +358,12 @@ def persist_sync_payload(
         persist_sync_payload_batch(db, payload, workspace_id, export_id, received_at)
         db.flush()
 
-        deleted += persist_sync_payload_deletions(db, payload, workspace_id)
-        duplicates += persist_sync_payload_metrics(db, payload, workspace_id, export_id)
-        duplicates += persist_sync_payload_workouts(db, payload, workspace_id, export_id)
+        if is_postgres:
+            deleted, duplicates = persist_postgres_sync_records(db, payload, workspace_id)
+        else:
+            deleted = persist_sync_payload_deletions(db, payload, workspace_id)
+            duplicates = persist_sync_payload_metrics(db, payload, workspace_id, export_id)
+            duplicates += persist_sync_payload_workouts(db, payload, workspace_id, export_id)
 
         db.commit()
     except Exception:
@@ -390,6 +422,93 @@ def persist_sync_payload_batch(
         batch.received_at = received_at
         batch.metrics_count = len(payload.metrics)
         batch.workouts_count = len(payload.workouts)
+
+
+def persist_postgres_sync_records(
+    db: Session, payload: SyncPayloadIn, workspace_id: str
+) -> tuple[int, int]:
+    metric_table = HealthMetricRecord.__table__
+    workout_table = HealthWorkoutRecord.__table__
+    metric_ids = sorted({item.id for item in payload.deletions if item.kind == "metric"})
+    workout_ids = sorted({item.id for item in payload.deletions if item.kind == "workout"})
+    deleted = delete_postgres_sync_records(db, metric_table, workspace_id, payload, metric_ids)
+    deleted += delete_postgres_sync_records(db, workout_table, workspace_id, payload, workout_ids)
+    duplicates = upsert_postgres_sync_records(
+        db, metric_table, workspace_id, payload, payload.metrics
+    )
+    duplicates += upsert_postgres_sync_records(
+        db, workout_table, workspace_id, payload, payload.workouts
+    )
+    return deleted, duplicates
+
+
+def sync_record_scope(
+    table: Table, workspace_id: str, device_id: str
+) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+    return table.c.workspace_id == workspace_id, table.c.device_id == device_id
+
+
+def delete_postgres_sync_records(
+    db: Session, table: Table, workspace_id: str, payload: SyncPayloadIn, ids: list[str]
+) -> int:
+    deleted = 0
+    scope = sync_record_scope(table, workspace_id, payload.device_id)
+    for start in range(0, len(ids), POSTGRES_INGEST_CHUNK_SIZE):
+        chunk = ids[start : start + POSTGRES_INGEST_CHUNK_SIZE]
+        result = db.execute(delete(table).where(*scope, table.c.id.in_(chunk)))
+        assert result.rowcount >= 0, "Postgres reports the number of rows removed."
+        deleted += result.rowcount
+    return deleted
+
+
+def upsert_postgres_sync_records(
+    db: Session,
+    table: Table,
+    workspace_id: str,
+    payload: SyncPayloadIn,
+    records: list[HealthMetricIn] | list[HealthWorkoutIn],
+) -> int:
+    by_id = {record.id: record for record in records}
+    export_id = str(payload.export_id)
+    if len(by_id) < len(records):
+        # Preserve legacy flush order and duplicate counts for repeated IDs in one upload.
+        legacy = (
+            persist_sync_payload_metrics if table is HealthMetricRecord.__table__
+            else persist_sync_payload_workouts
+        )
+        return legacy(db, payload, workspace_id, export_id)
+
+    ids = sorted(by_id)
+    scope = sync_record_scope(table, workspace_id, payload.device_id)
+    duplicates = 0
+    for start in range(0, len(ids), POSTGRES_INGEST_CHUNK_SIZE):
+        chunk = ids[start : start + POSTGRES_INGEST_CHUNK_SIZE]
+        query = select(func.count()).select_from(table).where(*scope, table.c.id.in_(chunk))
+        duplicates += db.execute(query).scalar_one()
+        rows = [
+            dict(
+                by_id[key].model_dump(),
+                workspace_id=workspace_id,
+                device_id=payload.device_id,
+                export_id=export_id,
+            )
+            for key in chunk
+        ]
+        execute_postgres_sync_upsert(db, table, rows)
+    return duplicates
+
+
+def execute_postgres_sync_upsert(db: Session, table: Table, rows: list[dict[str, Any]]) -> None:
+    insert = pg_insert(table).values(rows)
+    columns = [column for column in table.columns if not column.primary_key]
+    excluded = [insert.excluded[column.key] for column in columns]
+    db.execute(
+        insert.on_conflict_do_update(
+            index_elements=list(table.primary_key.columns),
+            set_=dict(zip(columns, excluded, strict=True)),
+            where=tuple_(*columns).is_distinct_from(tuple_(*excluded)),
+        )
+    )
 
 
 def persist_sync_payload_deletions(
