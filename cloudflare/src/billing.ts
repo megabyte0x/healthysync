@@ -10,10 +10,12 @@ export class Billing {
 
     async expiry(id: string, allowSandbox = false) {
         const row = await this.db.prepare(
-            "SELECT CASE WHEN count(*)>count(expires_at) THEN 'lifetime' " +
-            'ELSE max(expires_at) END plus_expires_at FROM entitlements ' +
+            "SELECT COALESCE(expires_at,'lifetime') AS plus_expires_at FROM entitlements " +
             'WHERE workspace_id=? AND revoked_at IS NULL ' +
-            "AND (environment='Production' OR ?=1)",
+            "AND (environment='Production' OR (?=1 AND environment='Sandbox')) " +
+            "AND (expires_at IS NULL OR julianday(expires_at)>julianday('now')) " +
+            "ORDER BY (environment='Production') DESC, (expires_at IS NULL) DESC, " +
+            'julianday(expires_at) DESC LIMIT 1',
         ).bind(id, allowSandbox ? 1 : 0).first<string | null>('plus_expires_at');
         return row;
     }
@@ -27,25 +29,27 @@ export class Billing {
                 'INSERT INTO entitlements(original_transaction_id,workspace_id,product_id,' +
                 'environment,expires_at,revoked_at,signed_at,updated_at) SELECT ?,?,?,?,?,?,?,? ' +
                 'WHERE (SELECT count(*) FROM entitlements WHERE original_transaction_id=? ' +
-                'AND workspace_id<>?)<? ' +
+                'AND environment=? AND workspace_id<>?)<? ' +
                 'AND NOT EXISTS (SELECT 1 FROM entitlements WHERE original_transaction_id=? ' +
-                'AND workspace_id<>? AND revoked_at IS NOT NULL ' +
+                'AND environment=? AND workspace_id<>? AND revoked_at IS NOT NULL ' +
                 'AND (expires_at IS NULL OR ? IS NULL OR expires_at>=?)) ' +
                 'ON CONFLICT(original_transaction_id,workspace_id) DO ' +
                 'UPDATE SET product_id=excluded.product_id,environment=excluded.environment,' +
                 'expires_at=excluded.expires_at,revoked_at=excluded.revoked_at,' +
                 'signed_at=excluded.signed_at,updated_at=excluded.updated_at ' +
-                'WHERE excluded.signed_at>=entitlements.signed_at ' +
+                'WHERE excluded.environment=entitlements.environment ' +
+                'AND excluded.signed_at>=entitlements.signed_at ' +
                 'AND (entitlements.expires_at IS NOT NULL ' +
                 'AND (excluded.expires_at IS NULL ' +
                 'OR excluded.expires_at>=entitlements.expires_at))',
             ).bind(e.original_transaction_id, id, e.product_id, e.environment, e.expires_at,
-                e.revoked_at, e.signed_at, now(), e.original_transaction_id, id,
-                workspacesPerSubscription, e.original_transaction_id, id,
+                e.revoked_at, e.signed_at, now(), e.original_transaction_id, e.environment, id,
+                workspacesPerSubscription, e.original_transaction_id, e.environment, id,
                 e.expires_at, e.expires_at),
             this.db.prepare(
-                'SELECT 1 FROM entitlements WHERE original_transaction_id=? AND workspace_id=?',
-            ).bind(e.original_transaction_id, id),
+                'SELECT 1 FROM entitlements WHERE original_transaction_id=? AND workspace_id=? ' +
+                'AND environment=?',
+            ).bind(e.original_transaction_id, id, e.environment),
         ]);
         if (!check.results.length) {
             throw new HttpError(403,
@@ -58,20 +62,21 @@ export class Billing {
             // A refund of an earlier term must not revoke a newer renewed term.
             await this.db.prepare(
                 'UPDATE entitlements SET revoked_at=?,signed_at=?,updated_at=? ' +
-                'WHERE original_transaction_id=? ' +
+                'WHERE original_transaction_id=? AND environment=? ' +
                 'AND (? IS NULL OR (expires_at IS NOT NULL AND ?>=expires_at))',
             ).bind(
-                e.revoked_at, e.signed_at, now(), e.original_transaction_id,
+                e.revoked_at, e.signed_at, now(), e.original_transaction_id, e.environment,
                 e.expires_at, e.expires_at,
             ).run();
             return;
         }
         await this.db.prepare(
             'UPDATE entitlements SET product_id=?,environment=?,expires_at=?,revoked_at=?,' +
-            'signed_at=?,updated_at=? WHERE original_transaction_id=? AND signed_at<=?',
+            'signed_at=?,updated_at=? WHERE original_transaction_id=? AND environment=? ' +
+            'AND signed_at<=?',
         ).bind(
             e.product_id, e.environment, e.expires_at, e.revoked_at, e.signed_at, now(),
-            e.original_transaction_id, e.signed_at,
+            e.original_transaction_id, e.environment, e.signed_at,
         ).run();
     }
 

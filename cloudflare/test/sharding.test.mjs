@@ -55,6 +55,24 @@ const billingFixtures = {
                     if (input === 'synthetic-sandbox-purchase') {
                         return { ...purchased, environment: 'Sandbox' };
                     }
+                    if (input === 'synthetic-sandbox-monthly' ||
+                        input === 'synthetic-sandbox-yearly' ||
+                        input === 'synthetic-sandbox-refund') {
+                        const signedDate = Date.now();
+                        return {
+                            ...purchased, signedDate, environment: 'Sandbox',
+                            originalTransactionId: input === 'synthetic-sandbox-yearly'
+                                ? 'synthetic-yearly-sandbox' : 'synthetic-term-sub',
+                            productId: input === 'synthetic-sandbox-yearly'
+                                ? 'yearly_hosted_storage' : 'monthly',
+                            expiresDate: signedDate + 60 * 86400000,
+                            revocationDate: input === 'synthetic-sandbox-refund'
+                                ? signedDate : undefined,
+                        };
+                    }
+                    if (input === 'synthetic-sandbox-refund-notification') {
+                        return { data: { signedTransactionInfo: 'synthetic-sandbox-refund' } };
+                    }
                     if (input === 'synthetic-term1') {
                         return {
                             ...purchased,
@@ -139,6 +157,9 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
                         env.PAYWALL_STATE = 'enforced';
                         env.PAYWALL_LAUNCH_AT = '2000-01-01';
                     }
+                    if (request.headers.get('X-Synthetic-Apple-Sandbox')) {
+                        env.ALLOW_APPLE_SANDBOX_BILLING = 'true';
+                    }
                     for (const name of (request.headers.get('X-Synthetic-Full') || '').split(',')) {
                         if (name !== 'SHARD_1' && name !== 'SHARD_2') continue;
                         const db = env[name];
@@ -174,12 +195,15 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         await Promise.all([migrations(DIRECTORY, '../directory/'),
             ...[DB, SHARD_1, SHARD_2].map(db => migrations(db, '../migrations/'))]);
 
-        async function call(path, token, body, full = '', appVersion = '', enforced = false) {
+        async function call(
+            path, token, body, full = '', appVersion = '', enforced = false, sandbox = false,
+        ) {
             const response = await mf.dispatchFetch('https://synthetic.test' + path, {
                 method: body === undefined ? 'GET' : 'POST',
                 headers: { ...(token ? { authorization: 'Bearer ' + token } : {}),
                     'X-Synthetic-Full': full,
                     ...(enforced ? { 'X-Synthetic-Enforced': '1' } : {}),
+                    ...(sandbox ? { 'X-Synthetic-Apple-Sandbox': '1' } : {}),
                     ...(appVersion ? { 'X-App-Version': appVersion } : {}) },
                 body: body === undefined ? undefined : JSON.stringify(body),
             });
@@ -434,6 +458,44 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 0);
         assert.equal((await call(ingestPath, reset.body.ingest_token, historicUpload)).status, 200);
         assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 1);
+
+        await t.test('Sandbox hosted subscriptions fall back without overriding Production',
+            async () => {
+                const sandbox = (path, token, body) => call(path, token, body, '', '', false, true);
+                const purchase = (token, signed_transaction) =>
+                    sandbox(transaction, token, { signed_transaction });
+                const productionToken = termWs.body.ingest_token;
+                const production = await sandbox(planPath, productionToken);
+                assert.equal(production.body.state, 'plus');
+
+                const { body: monthly } = await call(provisionPath, null, {});
+                const monthlyPlan = await purchase(monthly.ingest_token, 'synthetic-sandbox-monthly');
+                assert.equal(monthlyPlan.status, 200);
+                assert.equal(monthlyPlan.body.state, 'plus');
+                assert.equal(monthlyPlan.body.paywall_enforced, false);
+                assert.equal((await purchase(productionToken, 'synthetic-sandbox-monthly')).status,
+                    403);
+
+                const yearly = await purchase(productionToken, 'synthetic-sandbox-yearly');
+                assert.equal(yearly.status, 200);
+                assert.equal(yearly.body.plus_expires_at, production.body.plus_expires_at);
+
+                const refund = await sandbox(notification, null,
+                    { signedPayload: 'synthetic-sandbox-refund-notification' });
+                assert.equal(refund.status, 200);
+                assert.equal((await sandbox(planPath, monthly.ingest_token)).body.state, 'trial');
+                assert.equal((await sandbox(planPath, productionToken)).body.plus_expires_at,
+                    production.body.plus_expires_at);
+
+                await DIRECTORY.prepare(
+                    "UPDATE entitlements SET expires_at=? WHERE original_transaction_id=? " +
+                    "AND environment='Production'",
+                ).bind('2000-01-01T00:00:00Z', 'synthetic-term-sub').run();
+                const fallback = await sandbox(planPath, productionToken);
+                assert.equal(fallback.body.state, 'plus');
+                assert(Date.parse(fallback.body.plus_expires_at) >
+                    Date.parse(production.body.plus_expires_at));
+            });
     });
 
 test('bootstrap and move from the legacy 0005 schema without deleting source data',

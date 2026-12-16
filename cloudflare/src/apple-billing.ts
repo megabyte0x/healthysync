@@ -136,9 +136,11 @@ export async function verifyAppleJws(jws: unknown): Promise<Row> {
 
 export function entitlement(transaction: Row, allowSandbox = false) {
     const lifetime = transaction.productId === lifetimeProduct;
-    const allowedEnvs = allowSandbox ? ['Production', 'Sandbox'] : ['Production'];
+    const environment = transaction.environment;
+    const allowedEnvironment = environment === 'Production' ||
+        (allowSandbox && environment === 'Sandbox');
     if (transaction.bundleId !== bundleId || !products.includes(transaction.productId) ||
-        !allowedEnvs.includes(transaction.environment) ||
+        !allowedEnvironment ||
         typeof transaction.originalTransactionId !== 'string' ||
         !Number.isFinite(Number(transaction.signedDate)) ||
         (!lifetime && !Number.isFinite(Number(transaction.expiresDate)))) throw bad();
@@ -146,7 +148,7 @@ export function entitlement(transaction: Row, allowSandbox = false) {
     return {
         original_transaction_id: transaction.originalTransactionId,
         product_id: transaction.productId,
-        environment: transaction.environment,
+        environment,
         expires_at: lifetime ? null : at(transaction.expiresDate),
         revoked_at: at(transaction.revocationDate),
         signed_at: at(transaction.signedDate),

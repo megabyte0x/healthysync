@@ -17,6 +17,7 @@
     "LATEST_APP_VERSION": "1.0.3",
     "MINIMUM_APP_VERSION": "1.0",
     "PAYWALL_STATE": "off",
+    "ALLOW_APPLE_SANDBOX_BILLING": "true",
     "MIGRATION_STATE": "active",
     "DODO_PAYMENTS_ENVIRONMENT": "test_mode",
     "BILLING_ENFORCEMENT_MODE": "disabled",
