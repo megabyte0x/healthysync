@@ -78,11 +78,12 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         await Promise.all([migrations(DIRECTORY, '../directory/'),
             ...[DB, SHARD_1, SHARD_2].map(db => migrations(db, '../migrations/'))]);
 
-        async function call(path, token, body, full = '') {
+        async function call(path, token, body, full = '', appVersion = '') {
             const response = await mf.dispatchFetch('https://synthetic.test' + path, {
                 method: body === undefined ? 'GET' : 'POST',
                 headers: { ...(token ? { authorization: 'Bearer ' + token } : {}),
-                    'X-Synthetic-Full': full },
+                    'X-Synthetic-Full': full,
+                    ...(appVersion ? { 'X-App-Version': appVersion } : {}) },
                 body: body === undefined ? undefined : JSON.stringify(body),
             });
             return { status: response.status, body: await response.json() };
@@ -181,4 +182,31 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         const movedMetrics = await call(metricsPath, rotated.body.agent_token);
         assert.equal(movedMetrics.body.items.length, live.length);
         assert.equal(await metricsCount(SHARD_2, fresh.body.workspace_id), 1);
+
+        const sharedDevice = db => db.prepare('SELECT * FROM devices WHERE device_id=?')
+            .bind('synthetic-shared-device').first();
+        const staleDevice = await sharedDevice(SHARD_1);
+        const upload = exportBody({ metrics: [metric('return-trip')] });
+        assert.equal((await call(ingestPath, old.ingest_token, upload, '', '2.0')).status, 200);
+        const updatedDevice = await sharedDevice(SHARD_2);
+        assert.equal(updatedDevice.app_version, '2.0');
+        assert.notDeepEqual(staleDevice, updatedDevice);
+        await setRoutingActive(DIRECTORY, false);
+        await moveWorkspace(env, old.workspace_id, 'SHARD_2', 'SHARD_1');
+        assert.deepEqual(await sharedDevice(SHARD_1), updatedDevice);
+        assert.equal(await routedTo(DIRECTORY, old.workspace_id), 'SHARD_1');
+        assert.equal(await metricsCount(SHARD_1, old.workspace_id), live.length + 1);
+
+        await setRoutingActive(DIRECTORY, true);
+        const sharedUpload = exportBody({});
+        const share = await call(ingestPath, fresh.body.ingest_token, sharedUpload, '', '3.0');
+        assert.equal(share.status, 200);
+        const otherWorkspaceDevice = await sharedDevice(SHARD_2);
+        assert.equal(otherWorkspaceDevice.app_version, '3.0');
+        await setRoutingActive(DIRECTORY, false);
+        await assert.rejects(moveWorkspace(env, old.workspace_id, 'SHARD_1', 'SHARD_2'),
+            /checksum mismatch: devices/);
+        assert.deepEqual(await sharedDevice(SHARD_2), otherWorkspaceDevice);
+        assert.equal(await routedTo(DIRECTORY, old.workspace_id), 'SHARD_1');
+        await abortMove(env, old.workspace_id, 'SHARD_1', 'SHARD_2');
     });

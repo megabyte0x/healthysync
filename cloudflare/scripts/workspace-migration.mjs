@@ -119,13 +119,20 @@ async function copyAndVerify(source, target, id, fromLegacy) {
     for (const table of tables) {
         const sourceHash = createHash('sha256');
         let copied = 0;
+        const isDevice = table.name === 'devices';
+        const onConflict = isDevice
+            ? 'ON CONFLICT(device_id) DO UPDATE SET first_seen_at=excluded.first_seen_at,' +
+                'last_seen_at=excluded.last_seen_at,app_version=excluded.app_version ' +
+                'WHERE NOT EXISTS (SELECT 1 FROM workspace_devices ' +
+                'WHERE device_id=excluded.device_id AND workspace_id<>?)'
+            : 'ON CONFLICT DO NOTHING';
         const insert = `INSERT INTO ${table.name} (${table.columns.join(',')}) ` +
-            `VALUES (${marks(table.columns.length)}) ON CONFLICT DO NOTHING`;
+            `VALUES (${marks(table.columns.length)}) ${onConflict}`;
         for await (const rows of workspacePages(source, table, id, fromLegacy)) {
             addRows(sourceHash, table.columns, rows);
             copied += rows.length;
             await target.batch(rows.map(row => statement(target, insert,
-                ...table.columns.map(column => row[column]))));
+                ...table.columns.map(column => row[column]), ...(isDevice ? [id] : []))));
         }
         expected.set(table.name, { copied, digest: sourceHash.digest('hex') });
     }
