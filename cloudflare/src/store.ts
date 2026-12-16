@@ -80,6 +80,14 @@ const invalidTokenMessage = 'Invalid bearer token';
 const summaryCapacityMessage = 'Summary capacity exceeded; narrow the requested range';
 const summaryScanCapacityMessage = 'Summary scan capacity exceeded; narrow the requested range';
 
+function withinIngestWindow(row: Row, start: string): boolean {
+    try {
+        return timestamp(row.start_at) >= start;
+    } catch {
+        return true;
+    }
+}
+
 // A timestamp has a date, a time, up to six fraction digits and an explicit offset.
 const timestampPattern =
     /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/;
@@ -391,9 +399,28 @@ export class Store {
     readonly collation = new SourceCollation();
     readonly dates = new LocalDates();
     readonly stats = storeStatsEmpty();
+    firstSyncToday = false;
     private started = Date.now();
+    private writable = false;
+    private shard = 'DB';
 
     constructor(private db: D1Database) { }
+
+    get binding() {
+        return this.shard;
+    }
+
+    use(db: D1Database, binding: string, writable: boolean) {
+        this.db = db;
+        this.shard = binding;
+        this.writable = writable;
+    }
+
+    requireWritable() {
+        if (!this.writable) {
+            throw new HttpError(503, 'Workspace storage is temporarily read-only; retry later');
+        }
+    }
 
     statement(sql: string, values: unknown[] = []): D1PreparedStatement {
         // Callers chunk their values, so exceeding the D1 binding limit is a programmer error.
@@ -409,21 +436,23 @@ export class Store {
         await this.batch([this.statement('SELECT 1 FROM workspaces LIMIT 1')]);
     }
 
-    async authenticate(hash: string, kind: Kind): Promise<Auth> {
+    async authenticate(hash: string, kind: Kind, workspaceId: string): Promise<Auth> {
         assert(hash.length > 0, 'A token hash is never empty');
         const rows = await this.batch([this.statement(
             'SELECT workspace_id FROM access_tokens WHERE token_hash=? AND kind=? AND ' +
-            'revoked_at IS NULL',
-            [hash, kind],
+            'workspace_id=? AND revoked_at IS NULL',
+            [hash, kind, workspaceId],
         )]);
         if (!rows[0].results.length) {
             throw new HttpError(403, invalidTokenMessage);
         }
-        const auth = { hash, kind, workspaceId: rows[0].results[0].workspace_id };
-        await this.mutate(auth, [this.statement(
-            'UPDATE access_tokens SET last_used_at=? WHERE token_hash=?',
-            [now(), hash],
-        )]);
+        const auth = { hash, kind, workspaceId };
+        if (this.writable) {
+            await this.mutate(auth, [this.statement(
+                'UPDATE access_tokens SET last_used_at=? WHERE token_hash=?',
+                [now(), hash],
+            )]);
+        }
         assert(auth.kind === kind, 'Authentication keeps the requested token kind');
         return auth;
     }
@@ -438,6 +467,12 @@ export class Store {
         if (!result[0].results.length) {
             throw new HttpError(403, invalidTokenMessage);
         }
+    }
+
+    async createdAt(auth: Auth): Promise<string> {
+        const [row] = await this.read(auth, 'SELECT created_at FROM workspaces WHERE id=?',
+            [auth.workspaceId]);
+        return row.created_at;
     }
 
     async provision(workspace: Row, tokens: Row[], oldAuth?: Auth) {
@@ -471,22 +506,31 @@ export class Store {
         ]);
     }
 
-    async ingest(auth: Auth, payload: Row, appVersion: string | null) {
+    async ingest(auth: Auth, payload: Row, appVersion: string | null, windowStart?: string) {
+        this.requireWritable();
         const scope: IngestScope = {
             workspace_id: auth.workspaceId,
             device_id: required(payload.device_id, 'device_id'),
             export_id: required(payload.export_id, 'export_id'),
             at: now(),
         };
-        const metrics: Row[] = Array.isArray(payload.metrics) ? payload.metrics : [];
-        const workouts: Row[] = Array.isArray(payload.workouts) ? payload.workouts : [];
+        const allMetrics: Row[] = Array.isArray(payload.metrics) ? payload.metrics : [];
+        const allWorkouts: Row[] = Array.isArray(payload.workouts) ? payload.workouts : [];
+        const metrics = windowStart
+            ? allMetrics.filter(row => withinIngestWindow(row, windowStart)) : allMetrics;
+        const workouts = windowStart
+            ? allWorkouts.filter(row => withinIngestWindow(row, windowStart)) : allWorkouts;
         const deletions = ingestDeletions(payload);
         const itemsCount = metrics.length + workouts.length + deletions.length;
         if (itemsCount > capacity.requestItems) {
             throw new HttpError(413, 'Too many records');
         }
         const plan: IngestPlan = {
-            statements: this.ingestDeviceStatements(scope, appVersion),
+            statements: [
+                this.statement('SELECT last_seen_at FROM devices WHERE device_id=?',
+                    [scope.device_id]),
+                ...this.ingestDeviceStatements(scope, appVersion),
+            ],
             deletedIndexes: [],
             duplicateIndexes: [],
         };
@@ -494,6 +538,8 @@ export class Store {
             this.ingestRecords(plan, payload, scope, { metrics, workouts, deletions });
         }
         const results = await this.mutate(auth, plan.statements);
+        const previous = results[0].results[0]?.last_seen_at;
+        this.firstSyncToday = !previous || previous < scope.at.slice(0, 10);
         let duplicates = 0;
         for (const index of plan.duplicateIndexes) {
             duplicates += Number(results[index].results[0].n);
@@ -509,6 +555,10 @@ export class Store {
             deleted,
             workspace_id: scope.workspace_id,
             export_id: scope.export_id,
+            ...(windowStart ? {
+                skipped_outside_window: allMetrics.length + allWorkouts.length
+                    - metrics.length - workouts.length,
+            } : {}),
         };
     }
 
@@ -555,10 +605,10 @@ export class Store {
             this.filter('health_metrics', auth, url),
             this.filter('health_workouts', auth, url),
         ];
-        const revision = await this.summaryRevision(auth, true);
+        const revision = this.writable ? await this.summaryRevision(auth, true) : null;
         // The database-generated revision separates databases and invalidates every
         // isolate's cache, including writes from old Worker versions and admin SQL.
-        const key = JSON.stringify([auth.workspaceId, revision, filters]);
+        const key = JSON.stringify([this.shard, auth.workspaceId, revision, filters]);
         const cached = revision ? summaryCache.get(key) : undefined;
         if (cached) {
             return this.summariesCached(cached);
@@ -614,8 +664,8 @@ export class Store {
             // A revoked token explains the failure as a 403 before any database error does.
             await this.recheck(auth);
             if (error instanceof Error) {
-                if (error.message.includes('workspace_ingest_growth_limit')) {
-                    throw new HttpError(507, 'Workspace storage capacity exceeded');
+                if (/SQLITE_FULL|database or disk is full/i.test(error.message)) {
+                    throw new HttpError(503, 'Hosted storage shard is full; retry later');
                 }
                 if (error.message.includes('export generation is immutable')) {
                     throw new HttpError(409, 'Export ID already has a different generated_at');

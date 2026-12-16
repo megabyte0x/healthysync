@@ -1,6 +1,10 @@
 import { assert } from './assert';
+import { entitlement, verifyAppleJws } from './apple-billing';
+import { Billing } from './billing';
+import { Directory } from './directory';
+import { countUsage, dayMs, historyDays, planState } from './release';
 import {
-    Store, HttpError, capacity, now, record, type Auth, type Kind, type Row, type Table,
+    Store, HttpError, capacity, now, record, timestamp, type Auth, type Kind, type Row, type Table,
 } from './store';
 
 // The hosted HealthSync API. Every route answers JSON with the same CORS headers, and every
@@ -9,11 +13,19 @@ import {
 
 type WorkerEnv = {
     DB: D1Database;
+    DIRECTORY: D1Database;
+    SHARD_1: D1Database;
+    SHARD_2: D1Database;
     PROVISION_LIMITER: RateLimit;
     TOKEN_LIMITER: RateLimit;
     TOKEN_HASH_SECRET?: string;
     HOSTED_PUBLIC_BASE_URL?: string;
+    LATEST_APP_VERSION?: string;
+    MINIMUM_APP_VERSION?: string;
     MIGRATION_STATE?: string;
+    PAYWALL_STATE?: string;
+    PAYWALL_LAUNCH_AT?: string;
+    USAGE?: AnalyticsEngineDataset;
 };
 
 // What every authenticated route needs once the service is known to be ready.
@@ -21,12 +33,15 @@ type Service = {
     request: Request;
     env: WorkerEnv;
     store: Store;
+    directory: Directory;
+    billing: Billing;
     secret: string;
     base: string;
 };
 
 // The route that a request reached, kept outside the handler so that failures can log it.
 type RequestState = { route: string };
+type RoutedAuth = Auth & { billingId: string };
 
 const cors = {
     'Access-Control-Allow-Origin': '*',
@@ -61,13 +76,13 @@ export default {
         if (request.method === 'OPTIONS') {
             return new Response(null, { status: 204, headers: cors });
         }
-        const store = new Store(env.DB);
         const state: RequestState = { route: 'unknown' };
         try {
-            return await fetchRoute(request, env, store, state);
+            return await fetchRoute(request, env, state);
         } catch (error) {
             const status = error instanceof HttpError ? error.status : 500;
             console.error('healthsync_request_failed', { route: state.route, status });
+            countUsage(env.USAGE, request, 'request', state.route, status);
             const detail = error instanceof HttpError ? error.message : 'Internal server error';
             return json({ detail }, status);
         }
@@ -77,17 +92,19 @@ export default {
 async function fetchRoute(
     request: Request,
     env: WorkerEnv,
-    store: Store,
     state: RequestState,
 ): Promise<Response> {
     const url = new URL(request.url);
+    const { DB, SHARD_1, SHARD_2 } = env;
+    const store = new Store(DB);
+    const directory = new Directory(env.DIRECTORY, { DB, SHARD_1, SHARD_2 });
     if (url.pathname === '/health') {
         if (request.method === 'GET') {
             state.route = 'health';
-            return health(env, store);
+            return health(env, store, directory);
         }
     }
-    const service = serviceReady(request, env, store);
+    const service = await serviceReady(request, env, store, directory);
     const result = await routeResult(service, url, state);
     if (result === routeNotFound) {
         return json({ detail: 'Not found' }, 404);
@@ -96,18 +113,22 @@ async function fetchRoute(
     const serialized = serialize(result);
     const response = respond(serialized);
     console.info('healthsync_capacity', { route: state.route, ...store.finish(serialized.bytes) });
+    countUsage(env.USAGE, request, 'request', state.route, 200);
+    if (store.firstSyncToday) countUsage(env.USAGE, request, 'daily_active', state.route, 200);
     return response;
 }
 
-async function health(env: WorkerEnv, store: Store): Promise<Response> {
+async function health(env: WorkerEnv, store: Store, directory: Directory): Promise<Response> {
     let database = false;
+    let active = false;
     try {
         await store.health();
+        const routingActive = await directory.active();
+        active = env.MIGRATION_STATE === 'active' && routingActive;
         database = true;
     } catch {
         // Health reports a database failure as not ready; the error itself stays private.
     }
-    const active = env.MIGRATION_STATE === 'active';
     const ready = database && active && healthConfigured(env);
     assert(typeof ready === 'boolean', 'Readiness is reported as a boolean');
     const body = { ok: ready, ready, database, migration_state: active ? 'active' : 'locked' };
@@ -125,21 +146,31 @@ function healthConfigured(env: WorkerEnv): boolean {
 }
 
 // Every route except health waits for the migration and the token secret.
-function serviceReady(request: Request, env: WorkerEnv, store: Store): Service {
-    if (env.MIGRATION_STATE !== 'active') {
+async function serviceReady(request: Request, env: WorkerEnv, store: Store,
+    directory: Directory): Promise<Service> {
+    if (env.MIGRATION_STATE !== 'active' || !await directory.active()) {
         throw new HttpError(503, 'Migration in progress; retry later');
     }
     if (!env.TOKEN_HASH_SECRET) {
         throw new HttpError(503, serviceNotReadyMessage);
     }
     const base = (env.HOSTED_PUBLIC_BASE_URL ?? baseUrlDefault).replace(/\/$/, '');
-    return { request, env, store, secret: env.TOKEN_HASH_SECRET, base };
+    const billing = new Billing(env.DIRECTORY);
+    return { request, env, store, directory, billing, secret: env.TOKEN_HASH_SECRET, base };
 }
 
 async function routeResult(service: Service, url: URL, state: RequestState) {
     const { request, env, store } = service;
     const path = url.pathname;
     if (request.method === 'POST') {
+        if (path === '/api/billing/apple/transaction') {
+            state.route = 'billing_transaction';
+            return billingTransaction(service);
+        }
+        if (path === '/api/billing/apple/notifications') {
+            state.route = 'billing_notification';
+            return billingNotification(service);
+        }
         if (path === '/api/hosted/workspaces') {
             state.route = 'provision';
             const address = request.headers.get('CF-Connecting-IP') || 'unknown';
@@ -158,11 +189,27 @@ async function routeResult(service: Service, url: URL, state: RequestState) {
         if (path === '/api/apple-health/sync') {
             state.route = 'ingest';
             const auth = await authenticate(service, 'ingest');
-            const appVersion = request.headers.get('X-App-Version');
-            return store.ingest(auth, await jsonBody(request), appVersion);
+            const free = env.PAYWALL_STATE === 'enforced' &&
+                (await resolvePlan(service, auth)).state === 'free';
+            const window = free ? timestamp(new Date(Date.now() - historyDays * dayMs)
+                .toISOString()) : undefined;
+            return store.ingest(auth, await jsonBody(request), request.headers.get('X-App-Version'),
+                window);
         }
     }
     if (request.method === 'GET') {
+        if (path === '/api/app/config') {
+            state.route = 'config';
+            return {
+                minimum_version: env.MINIMUM_APP_VERSION ?? '1.0',
+                latest_version: env.LATEST_APP_VERSION ?? env.MINIMUM_APP_VERSION ?? '1.0',
+                app_store_url: 'https://apps.apple.com/app/id6776575569',
+            };
+        }
+        if (path === '/api/hosted/plan') {
+            state.route = 'plan';
+            return planFor(service, await authenticate(service, 'ingest'));
+        }
         if (agentPaths.includes(path)) {
             state.route = path.split('/').at(-1)!;
             return agent(service, url, state.route);
@@ -171,14 +218,57 @@ async function routeResult(service: Service, url: URL, state: RequestState) {
     return routeNotFound;
 }
 
+async function resolvePlan(service: Service, auth: RoutedAuth) {
+    const createdAt = await service.store.createdAt(auth);
+    const plusExpiresAt = await service.billing.expiry(auth.billingId);
+    return planState(createdAt, plusExpiresAt, service.env.PAYWALL_LAUNCH_AT);
+}
+
+async function planFor(service: Service, auth: RoutedAuth) {
+    const plan = await resolvePlan(service, auth);
+    const hash = await tokenHash('app-account:' + auth.workspaceId, service.secret);
+    return {
+        workspace_id: auth.workspaceId,
+        ...plan,
+        paywall_enforced: service.env.PAYWALL_STATE === 'enforced',
+        app_account_token: hash.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,
+            '$1-$2-$3-$4-$5'),
+        archive: null,
+    };
+}
+
+async function billingTransaction(service: Service) {
+    const auth = await authenticate(service, 'ingest');
+    const payload = await jsonBody(service.request);
+    const e = entitlement(await verifyAppleJws(payload.signed_transaction));
+    await service.store.recheck(auth);
+    await service.billing.entitle(auth.billingId, e);
+    return planFor(service, auth);
+}
+
+async function billingNotification(service: Service) {
+    const { request, env, billing } = service;
+    const address = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+    await admit(env.TOKEN_LIMITER, 'apple:' + address);
+    const notification = await verifyAppleJws((await jsonBody(request)).signedPayload);
+    if (notification.data?.signedTransactionInfo) {
+        const e = entitlement(await verifyAppleJws(notification.data.signedTransactionInfo));
+        await billing.renew(e);
+    }
+    return { ok: true };
+}
+
 async function rotate(service: Service) {
     const auth = await authenticate(service, 'ingest');
+    service.store.requireWritable();
     const agent_token = randomToken('hs_agent');
+    const hash = await tokenHash(agent_token, service.secret);
+    await service.directory.registerToken(auth.workspaceId, hash);
     await service.store.rotate(auth, {
         id: randomToken('tok'),
         workspace_id: auth.workspaceId,
         kind: 'agent_read',
-        token_hash: await tokenHash(agent_token, service.secret),
+        token_hash: hash,
         created_at: now(),
     });
     return {
@@ -230,7 +320,7 @@ async function agentHealthData(store: Store, auth: Auth, url: URL) {
     };
 }
 
-async function authenticate(service: Service, kind: Kind): Promise<Auth> {
+async function authenticate(service: Service, kind: Kind): Promise<RoutedAuth> {
     const authorization = service.request.headers.get('Authorization') ?? '';
     const token = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
     if (!token) {
@@ -238,13 +328,17 @@ async function authenticate(service: Service, kind: Kind): Promise<Auth> {
     }
     const hash = await tokenHash(token, service.secret);
     await admit(service.env.TOKEN_LIMITER, hash);
-    const auth = await service.store.authenticate(hash, kind);
+    const route = await service.directory.resolve(hash);
+    service.store.use(
+        service.directory.database(route.binding), route.binding, route.writable === 1,
+    );
+    const auth = await service.store.authenticate(hash, kind, route.workspace_id);
     assert(auth.hash === hash, 'Authentication keeps the token hash');
-    return auth;
+    return { ...auth, billingId: route.billing_id };
 }
 
 // Creates a workspace with fresh tokens. A reset replaces the authenticated workspace.
-async function create(service: Service, payload: Row, oldAuth?: Auth) {
+async function create(service: Service, payload: Row, oldAuth?: RoutedAuth) {
     const at = now();
     const workspace_id = randomToken('wk');
     const ingest_token = randomToken('hs_ingest');
@@ -259,7 +353,18 @@ async function create(service: Service, payload: Row, oldAuth?: Auth) {
     })));
     assert(tokens.length === kinds.length, 'Each token kind is provisioned');
     const label = typeof payload.label === 'string' ? payload.label : null;
+    if (!oldAuth) {
+        const shard = await service.directory.allocate();
+        service.store.use(service.directory.database(shard.binding), shard.binding, true);
+    }
+    service.store.requireWritable();
+    await service.directory.register(workspace_id, service.store.binding,
+        tokens.map(token => token.token_hash), oldAuth?.billingId);
     await service.store.provision({ id: workspace_id, created_at: at, label }, tokens, oldAuth);
+    if (oldAuth) {
+        // The shard transaction has already invalidated the old tokens.
+        await service.directory.remove(oldAuth.workspaceId).catch(() => undefined);
+    }
     return {
         workspace_id,
         backend_url: service.base,
