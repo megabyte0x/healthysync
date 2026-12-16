@@ -508,3 +508,6 @@ As of 2026-10-22, use https://healthysync.app for new listings and outreach, and
 https://healthysync.app/apple-health-app-sync for the sync guide. Earlier dated
 entries above are a historical record. Canonical URLs, structured data, sitemap,
 robots discovery, and the AI documentation index now use the new domain.
+
+For the separate App Store search and conversion work, see the
+[English listing draft and screenshot storyboard](../release/app-store-discovery-draft.md).
