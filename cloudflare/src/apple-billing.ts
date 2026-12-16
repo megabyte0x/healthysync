@@ -3,7 +3,7 @@ import { HttpError, type Row } from './store';
 const appleRootSha256 = '63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179';
 const bundleId = 'com.megabyte0x.HealthSync';
 const lifetimeProduct = bundleId + '.plus.lifetime';
-const products = [lifetimeProduct, bundleId + '.plus.yearly'];
+const products = [lifetimeProduct, bundleId + '.plus.yearly', 'monthly', 'yearly_hosted_storage'];
 const curves = new Map<string, [string, number]>([
     ['2a8648ce3d030107', ['P-256', 32]],
     ['2b81040022', ['P-384', 48]],

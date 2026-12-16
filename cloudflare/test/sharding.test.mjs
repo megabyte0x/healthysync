@@ -37,6 +37,16 @@ const billingFixtures = {
                 const purchased = ${JSON.stringify(appleFixture)};
                 export async function verifyAppleJws(input) {
                     if (input === 'synthetic-purchase') return purchased;
+                    if (input === 'synthetic-monthly' || input === 'synthetic-sandbox-yearly') {
+                        const sandbox = input === 'synthetic-sandbox-yearly';
+                        const signedDate = Date.now();
+                        return {
+                            ...purchased, signedDate, originalTransactionId: input,
+                            environment: sandbox ? 'Sandbox' : 'Production',
+                            productId: sandbox ? 'yearly_hosted_storage' : 'monthly',
+                            expiresDate: signedDate + (sandbox ? 2 : 1) * 86400000,
+                        };
+                    }
                     if (input === 'synthetic-renewal') {
                         const signedDate = purchased.signedDate + 1000;
                         return {
@@ -379,6 +389,30 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 0);
         assert.equal((await call(ingestPath, reset.body.ingest_token, historicUpload)).status, 200);
         assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 1);
+
+        await t.test('new Apple IDs prefer active Production and fall back to Sandbox', async () => {
+            const { body: workspace } = await call(provisionPath, null, {});
+            const token = workspace.ingest_token;
+            const sandbox = await call(transaction, token,
+                { signed_transaction: 'synthetic-sandbox-yearly' });
+            assert.equal(sandbox.status, 200);
+            assert.equal(sandbox.body.state, 'plus');
+            assert.equal(sandbox.body.paywall_enforced, false);
+            const production = await call(transaction, token,
+                { signed_transaction: 'synthetic-monthly' });
+            assert.equal(production.status, 200);
+            assert.equal(production.body.state, 'plus');
+            assert(Date.parse(production.body.plus_expires_at) <
+                Date.parse(sandbox.body.plus_expires_at));
+
+            await DIRECTORY.prepare('UPDATE entitlements SET expires_at=? WHERE ' +
+                'original_transaction_id=?').bind('2000-01-01T00:00:00Z', 'synthetic-monthly').run();
+            const fallback = await call(planPath, token);
+            assert.equal(fallback.body.state, 'plus');
+            assert.equal(fallback.body.plus_expires_at, sandbox.body.plus_expires_at);
+        });
+
+        assert.equal((await call('/api/hosted/billing/status')).status, 404);
     });
 
 test('bootstrap and move from the legacy 0005 schema without deleting source data',

@@ -9,9 +9,12 @@ export class Billing {
 
     async expiry(id: string) {
         const row = await this.db.prepare(
-            "SELECT CASE WHEN count(*)>count(expires_at) THEN 'lifetime' " +
-            'ELSE max(expires_at) END plus_expires_at FROM entitlements ' +
-            'WHERE workspace_id=? AND revoked_at IS NULL',
+            "SELECT COALESCE(expires_at,'lifetime') AS plus_expires_at FROM entitlements " +
+            'WHERE workspace_id=? AND revoked_at IS NULL ' +
+            "AND environment IN ('Production','Sandbox') " +
+            "AND (expires_at IS NULL OR julianday(expires_at)>julianday('now')) " +
+            "ORDER BY (environment='Production') DESC, (expires_at IS NULL) DESC, " +
+            'julianday(expires_at) DESC LIMIT 1',
         ).bind(id).first<string | null>('plus_expires_at');
         return row;
     }
