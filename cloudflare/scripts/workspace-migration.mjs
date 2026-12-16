@@ -219,9 +219,13 @@ async function moveState(env, id, source, target) {
     return { directory, route, move };
 }
 
-export async function moveWorkspace(env, id, source, target, { afterVerify, afterFlip } = {}) {
+export async function moveWorkspace(env, id, source, target,
+    { afterVerify, afterFlip, retainSource = false } = {}) {
     const { directory, route, move } = await moveState(env, id, source, target);
     if (route.binding === target && !move) return { state: 'complete' };
+    if (retainSource && move?.phase === 'cleanup') {
+        throw new Error('Cannot retain source for a move already in cleanup');
+    }
     let verified;
     if (move?.phase !== 'cleanup') {
         if (!move) {
@@ -237,11 +241,13 @@ export async function moveWorkspace(env, id, source, target, { afterVerify, afte
             statement(directory,
                 'UPDATE workspace_routes SET binding=? WHERE workspace_id=? AND binding=?',
                 target, id, source),
-            statement(directory,
-                "UPDATE workspace_moves SET phase='cleanup' WHERE workspace_id=?", id),
+            statement(directory, retainSource
+                ? "DELETE FROM workspace_moves WHERE workspace_id=? AND phase='copy'"
+                : "UPDATE workspace_moves SET phase='cleanup' WHERE workspace_id=?", id),
         ]);
         await afterFlip?.();
     }
+    if (retainSource) return { state: 'complete', verified };
     await clean(env[source], id, source === legacy, source === legacy);
     await run(directory,
         "DELETE FROM workspace_moves WHERE workspace_id=? AND phase='cleanup'", id);

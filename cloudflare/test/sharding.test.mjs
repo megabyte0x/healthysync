@@ -228,6 +228,10 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
 
         await assert.rejects(moveWorkspace(env, old.workspace_id, 'DB', 'SHARD_1',
             { afterFlip: stop }), /synthetic interruption/);
+        await assert.rejects(
+            moveWorkspace(env, old.workspace_id, 'DB', 'SHARD_1', { retainSource: true }),
+            /already in cleanup/,
+        );
         assert.equal(await routedTo(DIRECTORY, old.workspace_id), 'SHARD_1');
         assert.equal(await metricsCount(DB, old.workspace_id), live.length);
         await assert.rejects(abortMove(env, old.workspace_id, 'DB', 'SHARD_1'), /after routing/);
@@ -346,7 +350,7 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 1);
     });
 
-test('bootstrap and move a synthetic workspace from the live legacy schema through 0005',
+test('bootstrap and move from the legacy 0005 schema without deleting source data',
     async t => {
         const bindings = ['DB', 'DIRECTORY', 'SHARD_1'];
         const mf = new Miniflare(convertV4MiniflareOptions({
@@ -362,17 +366,41 @@ test('bootstrap and move a synthetic workspace from the live legacy schema throu
         await Promise.all([migrations(DB, '../migrations/', 5),
             migrations(DIRECTORY, '../directory/'), migrations(SHARD_1, '../migrations/')]);
         const id = 'synthetic-legacy-workspace';
+        const device = 'synthetic-legacy-device';
+        const batch = 'synthetic-legacy-batch';
         await DB.batch([
             DB.prepare('INSERT INTO workspaces VALUES (?,?,NULL)').bind(id, stamp),
+            DB.prepare('INSERT INTO devices VALUES (?,?,?,NULL)').bind(device, stamp, stamp),
+            DB.prepare('INSERT INTO workspace_devices VALUES (?,?,?,?,NULL)')
+                .bind(id, device, stamp, stamp),
+            DB.prepare('INSERT INTO sync_batches VALUES (?,?,?,?,?,1,?,?,?,?,1,0)')
+                .bind(id, batch, device, stamp, stamp, 'UTC', 'Synthetic', stamp, stamp),
+            DB.prepare('INSERT INTO health_metrics VALUES (?,?,?,?,1,?,?,?,?,NULL,?,?)')
+                .bind(id, device, 'synthetic-metric', 'steps', 'count', stamp, stamp,
+                    'Synthetic', '{}', batch),
             DB.prepare('INSERT INTO entitlements VALUES (?,?,?,?,?,?,?,?)').bind(
                 'synthetic-legacy-transaction', id, product, 'Sandbox', null, null, stamp, stamp,
             ),
         ]);
         await bootstrap(DIRECTORY, DB);
-        const moved = await moveWorkspace({ DB, DIRECTORY, SHARD_1 }, id, 'DB', 'SHARD_1');
+        const env = { DB, DIRECTORY, SHARD_1 };
+        const moved = await moveWorkspace(env, id, 'DB', 'SHARD_1', {
+            retainSource: true,
+            afterVerify: async () => {
+                assert.equal(await routedTo(DIRECTORY, id), 'DB');
+                assert.equal(await metricsCount(SHARD_1, id), 1);
+            },
+        });
         assert.deepEqual(moved.verified.find(row => row.table === 'ingest_deletions'),
             { table: 'ingest_deletions', rows: 0 });
+        assert.deepEqual(await moveWorkspace(env, id, 'DB', 'SHARD_1', { retainSource: true }),
+            { state: 'complete' });
         assert.equal(await routedTo(DIRECTORY, id), 'SHARD_1');
+        assert.equal(await DIRECTORY.prepare('SELECT * FROM workspace_moves').first(), null);
+        assert.equal(await metricsCount(DB, id), 1);
+        assert.equal(await metricsCount(SHARD_1, id), 1);
+        assert.equal((await DB.prepare('SELECT export_id FROM sync_batches').first()).export_id,
+            batch);
         assert.equal(await DIRECTORY.prepare('SELECT workspace_id FROM entitlements')
             .first('workspace_id'), id);
         assert.equal(await SHARD_1.prepare('SELECT workspace_id FROM entitlements').first(), null);

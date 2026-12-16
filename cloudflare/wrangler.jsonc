@@ -36,19 +36,19 @@
     {
       "binding": "DIRECTORY",
       "database_name": "healthsync-directory",
-      "database_id": "00000000-0000-4000-8000-000000000001",
+      "database_id": "4c6e6b7a-d655-4e24-8e95-b22715c226b2",
       "migrations_dir": "directory"
     },
     {
       "binding": "SHARD_1",
       "database_name": "healthsync-shard-1",
-      "database_id": "00000000-0000-4000-8000-000000000002",
+      "database_id": "2d829fd4-abb9-462b-be27-ea937862a213",
       "migrations_dir": "migrations"
     },
     {
       "binding": "SHARD_2",
       "database_name": "healthsync-shard-2",
-      "database_id": "00000000-0000-4000-8000-000000000003",
+      "database_id": "ecc1af89-4b56-4972-a5a0-9a01afe9d1fe",
       "migrations_dir": "migrations"
     }
   ],
