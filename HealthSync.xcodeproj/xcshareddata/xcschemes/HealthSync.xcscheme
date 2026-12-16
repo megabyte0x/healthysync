@@ -30,7 +30,7 @@
       <BuildableProductRunnable runnableDebuggingMode="0">
          <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="110000000000000000000501" BuildableName="HealthSync.app" BlueprintName="HealthSync" ReferencedContainer="container:HealthSync.xcodeproj"/>
       </BuildableProductRunnable>
-      <StoreKitConfigurationFileReference identifier="../HostedStorage.storekit"/>
+      <StoreKitConfigurationFileReference identifier="../../HostedStorage.storekit"/>
    </LaunchAction>
    <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES">
       <BuildableProductRunnable runnableDebuggingMode="0">
