@@ -1,0 +1,26 @@
+{
+  "cli": {
+    "appVersionSource": "local",
+    "requireCommit": true
+  },
+  "build": {
+    "production": {
+      "distribution": "store",
+      "autoIncrement": false,
+      "ios": {
+        "image": "macos-tahoe-26.5-xcode-26.6",
+        "scheme": "HealthSync",
+        "buildConfiguration": "Release",
+        "config": "healthsync-ios.yml"
+      }
+    }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "ascAppId": "6776575569",
+        "appleTeamId": "9UR77TD484"
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "expo": {
+    "name": "HealthSync",
+    "slug": "healthsync",
+    "ios": {
+      "bundleIdentifier": "com.megabyte0x.HealthSync"
+    }
+  }
+}
