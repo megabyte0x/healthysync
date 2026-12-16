@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { assert } from "@/lib/assert";
-import { absoluteUrl, APP_STORE_URL, GITHUB_URL, ORGANIZATION_ID } from "@/lib/site";
+import { absoluteUrl, APP_STORE_URL, ORGANIZATION_ID } from "@/lib/site";
 
 const pageTitle = "Apple Health Sync Alternatives for Private APIs";
 const pageDescription =
@@ -33,6 +33,12 @@ export const metadata: Metadata = {
         alt: "HealthSync app icon"
       }
     ]
+  },
+  twitter: {
+    card: "summary",
+    title: pageTitle,
+    description: pageDescription,
+    images: [absoluteUrl("/healthsync-logo.png")]
   }
 };
 
@@ -72,8 +78,8 @@ function AlternativesHero() {
             <a className="resource-button" href="/apple-health-app-sync">
               Read the HealthSync guide
             </a>
-            <a className="resource-text-link" href={GITHUB_URL}>
-              View source on GitHub
+            <a className="resource-text-link" href={APP_STORE_URL}>
+              View HealthSync on the App Store
             </a>
           </div>
           <p className="resource-meta">

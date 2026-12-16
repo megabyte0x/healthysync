@@ -6,6 +6,7 @@
     "build": "next build",
     "start": "wrangler pages dev out",
     "typecheck": "tsc --noEmit",
+    "check:metadata": "node scripts/check-export-metadata.mjs",
     "health": "node scripts/health-check.mjs",
     "deploy": "wrangler pages deploy out --project-name healthysync --branch main"
   },

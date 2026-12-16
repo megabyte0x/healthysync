@@ -48,8 +48,8 @@ function HomeHero() {
           </p>
           <div className="hp-actions">
             <AppStoreButton />
-            <a className="hp-button-secondary" href="/docs">
-              Read the docs
+            <a className="hp-button-secondary" href="/apple-health-app-sync">
+              How Apple Health sync works
             </a>
           </div>
           <ul className="hp-meta" aria-label="Highlights">

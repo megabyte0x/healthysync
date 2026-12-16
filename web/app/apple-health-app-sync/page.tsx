@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
-import { absoluteUrl, APP_STORE_URL, GITHUB_URL, ORGANIZATION_ID } from "@/lib/site";
+import { absoluteUrl, APP_STORE_URL, ORGANIZATION_ID } from "@/lib/site";
 import { assert } from "@/lib/assert";
 
 const pageTitle = "Apple Health App Sync for Private APIs";
@@ -33,6 +33,12 @@ export const metadata: Metadata = {
         alt: "HealthSync app icon"
       }
     ]
+  },
+  twitter: {
+    card: "summary",
+    title: pageTitle,
+    description: pageDescription,
+    images: [absoluteUrl("/healthsync-logo.png")]
   }
 };
 
@@ -71,8 +77,8 @@ function SyncGuideHero() {
           </p>
           <div className="resource-actions">
             <a className="resource-button" href={APP_STORE_URL}>View on the App Store</a>
-            <a className="resource-text-link" href={GITHUB_URL}>
-              View the GitHub repo
+            <a className="resource-text-link" href="/docs/getting-started">
+              Set up your first sync
             </a>
           </div>
           <p className="resource-meta">

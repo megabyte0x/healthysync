@@ -6,7 +6,7 @@ The iPhone app and private health-data backend are separate from this public sit
 Public URLs:
 
 - Website: https://healthysync.app
-- App Store: https://apps.apple.com/in/app/healthysync/id6776575569
+- App Store: https://apps.apple.com/app/id6776575569
 - Privacy policy: https://healthysync.app/privacy
 - Support: https://healthysync.app/support
 - Documentation: https://healthysync.app/docs
@@ -61,5 +61,6 @@ GitHub Pages documentation entry points also point readers to the canonical site
 ```bash
 npm run typecheck
 npm run build
+npm run check:metadata
 SITE_URL=https://healthysync.app npm run health
 ```

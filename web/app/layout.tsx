@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import {
   absoluteUrl,
+  APP_STORE_ID,
   APP_STORE_URL,
   GITHUB_URL,
   ORGANIZATION_ID,
@@ -59,6 +60,7 @@ export const metadata: Metadata = {
     "self-hosted health data"
   ],
   applicationName: SITE_NAME,
+  itunes: { appId: APP_STORE_ID },
   category: "health data synchronization",
   alternates: {
     canonical: "/"
