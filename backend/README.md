@@ -28,11 +28,13 @@ python3 -m backend.scripts.generate_token
 4. Start Postgres and the API. The API applies the database migrations on startup:
 
 ```bash
-docker compose up --build -d
-curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/health
+docker compose up --build --wait --wait-timeout 120
+curl --fail --max-time 5 http://127.0.0.1:8080/ready
 ```
 
-The health check should return `{"ok":true}`. If it does not, check `docker compose logs api db` for startup errors.
+The readiness check returns `{"ok":true}` when the API can query the workspace table in Postgres, or HTTP 503 when the check fails. `/health` only checks that the API process responds. If startup or readiness fails, check `docker compose ps` and `docker compose logs api db`.
+
+For a disposable installation, [post and read a synthetic sync](#synthetic-first-sync) before using real Apple Health data.
 
 Enter `http://127.0.0.1:8080` and `API_TOKEN` in HealthSync settings on the iOS simulator. For a real iPhone, use an HTTPS URL reachable from the phone, or use your Mac's LAN address for same-Wi-Fi testing.
 
@@ -133,10 +135,11 @@ Metric and workout rows are unique by `workspace_id`, `device_id`, and HealthKit
 
 ## API
 
-Health check:
+API liveness and database readiness:
 
 ```bash
 curl http://127.0.0.1:8080/health
+curl --fail --max-time 5 http://127.0.0.1:8080/ready
 ```
 
 List sync batches:
@@ -185,14 +188,16 @@ The database also exposes read-only SQL views for internal agent/reporting queri
 - `agent_metric_daily_summaries`
 - `agent_workout_daily_summaries`
 
-Post a minimal sync payload:
+### Synthetic first sync
+
+On a disposable local instance, set `API_TOKEN` in your shell to the value in `.env` (do not share or commit it). This writes one synthetic step sample and reads it back:
 
 ```bash
-curl -X POST "http://127.0.0.1:8080/api/apple-health/sync" \
+curl --fail -X POST "http://127.0.0.1:8080/api/apple-health/sync" \
   -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "device_id": "device-1",
+    "device_id": "synthetic-smoke-test",
     "export_id": "11111111-1111-4111-8111-111111111111",
     "generated_at": "2026-05-31T10:00:00.000Z",
     "timezone": "Asia/Kolkata",
@@ -202,15 +207,23 @@ curl -X POST "http://127.0.0.1:8080/api/apple-health/sync" \
       "start": "2026-05-30T10:00:00.000Z",
       "end": "2026-05-31T10:00:00.000Z"
     },
-    "metrics": [],
-    "workouts": [],
-    "deletions": [
-      {"id": "healthkit:sample-uuid", "kind": "metric"}
-    ]
+    "metrics": [{
+      "id": "healthkit:synthetic-step",
+      "type": "stepCount",
+      "value": 42,
+      "unit": "count",
+      "start_at": "2026-05-31T09:00:00.000Z",
+      "end_at": "2026-05-31T09:01:00.000Z",
+      "source_name": "Synthetic example"
+    }],
+    "workouts": []
   }'
+
+curl --fail -H "Authorization: Bearer $API_TOKEN" \
+  "http://127.0.0.1:8080/api/apple-health/metrics?device_id=synthetic-smoke-test&type=stepCount"
 ```
 
-The response reports additions in `received`, already-existing upserts in `duplicates`, and rows actually removed in `deleted`. Retrying a deletion is safe and returns `deleted: 0` once the row is already absent.
+The first upload returns `{"ok":true,"received":1,"duplicates":0,"deleted":0}`; the read returns the sample with value 42. Running the upload again reports one duplicate and keeps one sample. For deletion payloads, see the [upload contract](UPLOAD_API.md); retrying a deletion returns `deleted: 0` once the row is already absent.
 
 ## Development Tests
 

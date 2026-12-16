@@ -433,16 +433,18 @@ export const guides: Guide[] = [
             language: "bash",
             text: [
               "docker compose config --quiet",
-              "docker compose up --build -d",
+              "docker compose up --build --wait --wait-timeout 120",
               "docker compose ps",
-              "curl --fail http://127.0.0.1:8080/health"
+              "curl --fail --max-time 5 http://127.0.0.1:8080/ready"
             ].join("\n")
           },
           {
             kind: "paragraph",
             text:
-              'The health endpoint should return {"ok":true}. The API container runs database ' +
-              "migrations before starting FastAPI. Postgres data is stored in the " +
+              'The readiness endpoint returns {"ok":true} once the API can query Postgres. ' +
+              "A 503 means the database check failed; /health only confirms the API process " +
+              "responds. The API container runs migrations before starting FastAPI. " +
+              "Postgres data is stored in the " +
               "healthsync-postgres-data named volume and survives normal container restarts. Do " +
               "not run docker compose down -v unless you intend to delete the database."
           },
@@ -465,6 +467,11 @@ export const guides: Guide[] = [
             text:
               "An empty items array is expected before your first upload. If you change " +
               "API_HOST_PORT, use that port in these checks."
+          },
+          {
+            kind: "link",
+            label: "Post and read a synthetic sync on a disposable instance",
+            href: `${GITHUB_URL}/blob/main/backend/README.md#synthetic-first-sync`
           }
         ]
       },
@@ -646,9 +653,9 @@ export const guides: Guide[] = [
             text: [
               "git rev-parse HEAD",
               "git pull --ff-only",
-              "docker compose up --build -d",
+              "docker compose up --build --wait --wait-timeout 120",
               "docker compose ps",
-              "curl --fail http://127.0.0.1:8080/health"
+              "curl --fail --max-time 5 http://127.0.0.1:8080/ready"
             ].join("\n")
           },
           {

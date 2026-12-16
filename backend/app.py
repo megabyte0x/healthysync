@@ -14,7 +14,7 @@ from datetime import datetime
 import secrets
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session, sessionmaker
 
 from .auth import (
@@ -37,6 +37,7 @@ from .repository import (
     persist_workout_route_part,
     persist_sync_payload,
     provision_hosted_workspace,
+    readiness_check,
     reset_hosted_workspace,
     rotate_hosted_agent_token,
     summarize_metric_items,
@@ -103,7 +104,7 @@ def create_app(
     app = FastAPI(title="HealthSync Backend", version="1.0.0")
     dependencies = create_app_dependencies(settings, session_factory)
 
-    create_app_register_status_routes(app)
+    create_app_register_status_routes(app, dependencies)
     create_app_register_hosted_routes(app, settings, dependencies)
     create_app_register_upload_routes(app, dependencies)
     create_app_register_self_hosted_read_routes(app, settings, dependencies)
@@ -182,10 +183,19 @@ def require_hosted_workspace(settings: Settings, auth: AuthContext) -> None:
         raise invalid_bearer_token_error()
 
 
-def create_app_register_status_routes(app: FastAPI) -> None:
+def create_app_register_status_routes(app: FastAPI, dependencies: AppDependencies) -> None:
     @app.get("/health")
     def health() -> dict[str, bool]:
         return {"ok": True}
+
+    @app.get("/ready")
+    def ready(
+        response: Response, db: Session = Depends(dependencies.get_db)
+    ) -> dict[str, bool]:
+        ok = readiness_check(db)
+        if not ok:
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"ok": ok}
 
 
 def create_app_register_hosted_routes(
