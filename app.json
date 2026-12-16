@@ -4,6 +4,11 @@
     "slug": "healthsync",
     "ios": {
       "bundleIdentifier": "com.megabyte0x.HealthSync"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "e68ba9a8-844e-42f9-bfd7-6e35fddc88a4"
+      }
     }
   }
 }
