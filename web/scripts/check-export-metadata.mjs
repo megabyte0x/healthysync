@@ -28,7 +28,9 @@ function metaContent(html, name) {
 for (const { file, path, hero, links, twitterTitle } of pages) {
   const html = await readFile(new URL(`../out/${file}.html`, import.meta.url), "utf8");
   const head = html.slice(0, html.indexOf("</head>"));
-  const section = html.match(new RegExp(`<section[^>]*aria-labelledby="${hero}"[^>]*>(.*?)</section>`, "s"))?.[1];
+  const heroAttribute = `aria-labelledby="${hero}"`;
+  const heroPattern = new RegExp(`<section[^>]*${heroAttribute}[^>]*>(.*?)</section>`, "s");
+  const section = html.match(heroPattern)?.[1];
   assert.ok(head.includes(`<link rel="canonical" href="${site}${path}"`), `${file}: canonical`);
   assert.equal(metaContent(head, "apple-itunes-app"), "app-id=6776575569", `${file}: app banner`);
   for (const link of links) {
