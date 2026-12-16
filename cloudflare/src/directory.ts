@@ -3,7 +3,7 @@ import { HttpError } from './store';
 export const shardProvisionBytes = 8_000_000_000;
 
 type Shard = { binding: string; writable: number };
-type Route = Shard & { workspace_id: string };
+type Route = Shard & { workspace_id: string; billing_id: string };
 
 export class Directory {
     constructor(private db: D1Database, private bindings: Record<string, D1Database>) {}
@@ -16,8 +16,9 @@ export class Directory {
 
     async resolve(hash: string) {
         const route = await this.db.prepare(
-            'SELECT w.workspace_id,w.binding,s.writable FROM token_routes t ' +
+            'SELECT w.workspace_id,w.binding,s.writable,b.billing_id FROM token_routes t ' +
             'JOIN workspace_routes w USING(workspace_id) JOIN shards s USING(binding) ' +
+            'JOIN workspace_billing b USING(workspace_id) ' +
             'WHERE t.token_hash=?',
         ).bind(hash).first<Route>();
         if (!route) {
@@ -52,9 +53,15 @@ export class Directory {
         return this.bindings[binding];
     }
 
-    async register(workspaceId: string, binding: string, hashes: string[]) {
+    async register(workspaceId: string, binding: string, hashes: string[], billingId?: string) {
+        const subject = billingId ?? workspaceId;
         await this.db.batch([
             this.db.prepare('INSERT INTO workspace_routes VALUES (?,?)').bind(workspaceId, binding),
+            ...(billingId ? [] : [
+                this.db.prepare('INSERT INTO billing_workspaces VALUES (?)').bind(subject),
+            ]),
+            this.db.prepare('INSERT INTO workspace_billing VALUES (?,?)')
+                .bind(workspaceId, subject),
             ...hashes.map(hash => this.tokenStatement(workspaceId, hash)),
         ]);
     }

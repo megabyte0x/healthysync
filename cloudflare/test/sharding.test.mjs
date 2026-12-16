@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFile, readdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
     abortMove, bootstrap, moveWorkspace, setRoutingActive,
@@ -12,10 +13,59 @@ const { build } = require('esbuild');
 const { unstable_splitSqlQuery } = require('wrangler');
 const names = ['DB', 'DIRECTORY', 'SHARD_1', 'SHARD_2'];
 const limiter = '{ limit: async () => ({ success: true }) }';
+const product = 'com.megabyte0x.HealthSync.plus.lifetime';
+const appleFixture = {
+    originalTransactionId: 'synthetic-original',
+    bundleId: 'com.megabyte0x.HealthSync',
+    productId: product,
+    environment: 'Sandbox',
+    signedDate: Date.parse('2026-01-01T00:00:00Z'),
+};
 
-async function migrations(db, path) {
+const billingFixtures = {
+    name: 'synthetic-apple-signatures',
+    setup(build) {
+        const original = fileURLToPath(new URL('../src/apple-billing.ts', import.meta.url));
+        build.onResolve({ filter: /^\.\/apple-billing$/ }, ({ importer }) =>
+            importer.endsWith('/src/index.ts') ? { path: original, namespace: 'apple-fixtures' }
+                : undefined);
+        build.onLoad({ filter: /.*/, namespace: 'apple-fixtures' }, () => ({
+            resolveDir: new URL('../src/', import.meta.url).pathname,
+            contents: `
+                import { verifyAppleJws as verify } from ${JSON.stringify(original)};
+                export { entitlement } from ${JSON.stringify(original)};
+                const purchased = ${JSON.stringify(appleFixture)};
+                export async function verifyAppleJws(input) {
+                    if (input === 'synthetic-purchase') return purchased;
+                    if (input === 'synthetic-renewal') {
+                        const signedDate = purchased.signedDate + 1000;
+                        return {
+                            ...purchased, signedDate,
+                            productId: purchased.productId.replace('lifetime', 'yearly'),
+                            expiresDate: Date.now() + 86400000,
+                        };
+                    }
+                    if (input === 'synthetic-revocation') {
+                        const signedDate = purchased.signedDate + 2000;
+                        return { ...purchased, signedDate, revocationDate: signedDate };
+                    }
+                    if (input === 'synthetic-renewal-notification') {
+                        return { data: { signedTransactionInfo: 'synthetic-renewal' } };
+                    }
+                    if (input === 'synthetic-notification') {
+                        return { data: { signedTransactionInfo: 'synthetic-revocation' } };
+                    }
+                    return verify(input);
+                }
+            `,
+        }));
+    },
+};
+
+async function migrations(db, path, through = Infinity) {
     const folder = new URL(path, import.meta.url);
     for (const name of (await readdir(folder)).filter(name => name.endsWith('.sql')).sort()) {
+        if (Number(name.slice(0, 4)) > through) break;
         const sql = await readFile(new URL(name, folder), 'utf8');
         await db.batch(unstable_splitSqlQuery(sql).map(statement => db.prepare(statement)));
     }
@@ -47,8 +97,14 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         const bundle = await build({
             stdin: { resolveDir: new URL('..', import.meta.url).pathname, contents: `
                 import worker from './src/index.ts';
-                export default { fetch(request, env) {
+                export default { async fetch(request, env) {
                     env = { ...env, PROVISION_LIMITER: ${limiter}, TOKEN_LIMITER: ${limiter} };
+                    const usage = [];
+                    env.USAGE = { writeDataPoint(data) { usage.push(data); } };
+                    if (request.headers.get('X-Synthetic-Enforced')) {
+                        env.PAYWALL_STATE = 'enforced';
+                        env.PAYWALL_LAUNCH_AT = '2000-01-01';
+                    }
                     for (const name of (request.headers.get('X-Synthetic-Full') || '').split(',')) {
                         if (name !== 'SHARD_1' && name !== 'SHARD_2') continue;
                         const db = env[name];
@@ -60,15 +116,21 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
                             } };
                         } };
                     }
-                    return worker.fetch(request, env);
+                    const response = await worker.fetch(request, env);
+                    response.headers.set('X-Synthetic-Usage', JSON.stringify(usage));
+                    return response;
                 } };
             ` },
             bundle: true, write: false, format: 'esm', platform: 'browser', logLevel: 'silent',
+            plugins: [billingFixtures],
         });
         const mf = new Miniflare(convertV4MiniflareOptions({
             modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-10-26',
             d1Databases: Object.fromEntries(names.map(name => [name, 'synthetic-' + name])),
-            bindings: { TOKEN_HASH_SECRET: 'synthetic-sharding-secret', MIGRATION_STATE: 'active' },
+            bindings: {
+                TOKEN_HASH_SECRET: 'synthetic-sharding-secret', MIGRATION_STATE: 'active',
+                MINIMUM_APP_VERSION: '1.0', LATEST_APP_VERSION: '1.0.3', PAYWALL_STATE: 'off',
+            },
             outboundService: () => new Response('Network disabled', { status: 502 }),
         }));
         t.after(() => mf.dispose());
@@ -78,19 +140,22 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         await Promise.all([migrations(DIRECTORY, '../directory/'),
             ...[DB, SHARD_1, SHARD_2].map(db => migrations(db, '../migrations/'))]);
 
-        async function call(path, token, body, full = '', appVersion = '') {
+        async function call(path, token, body, full = '', appVersion = '', enforced = false) {
             const response = await mf.dispatchFetch('https://synthetic.test' + path, {
                 method: body === undefined ? 'GET' : 'POST',
                 headers: { ...(token ? { authorization: 'Bearer ' + token } : {}),
                     'X-Synthetic-Full': full,
+                    ...(enforced ? { 'X-Synthetic-Enforced': '1' } : {}),
                     ...(appVersion ? { 'X-App-Version': appVersion } : {}) },
                 body: body === undefined ? undefined : JSON.stringify(body),
             });
-            return { status: response.status, body: await response.json() };
+            return { status: response.status, body: await response.json(),
+                usage: JSON.parse(response.headers.get('X-Synthetic-Usage')) };
         }
         const provisionPath = '/api/hosted/workspaces';
         const ingestPath = '/api/apple-health/sync';
         const metricsPath = '/api/agent/metrics';
+        const planPath = '/api/hosted/plan';
         await assert.rejects(setRoutingActive(DIRECTORY, true), /Bootstrap/);
         assert.equal((await call('/health')).status, 503);
 
@@ -109,6 +174,10 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         }))).status, 200);
         assert.equal((await call(ingestPath, old.ingest_token,
             exportBody({ deletions: [{ kind: 'metric', id: dead }] }))).body.deleted, 1);
+        await DB.prepare('INSERT INTO entitlements VALUES (?,?,?,?,?,?,?,?)').bind(
+            'synthetic-legacy-purchase', old.workspace_id, product, 'Sandbox',
+            null, null, stamp, stamp,
+        ).run();
 
         await setRoutingActive(DIRECTORY, false);
         await DIRECTORY.exec("DELETE FROM workspace_routes; " +
@@ -119,6 +188,7 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         await bootstrap(DIRECTORY, DB);
         assert.equal(await routedTo(DIRECTORY, old.workspace_id), 'DB');
         await setRoutingActive(DIRECTORY, true);
+        assert.equal((await call(planPath, old.ingest_token)).body.state, 'plus');
         assert.equal((await call(metricsPath, old.agent_token)).body.items.length, live.length);
         assert.equal((await call(ingestPath, old.ingest_token, exportBody({}))).status, 503);
         assert.equal((await call(provisionPath, null, {}, 'SHARD_1,SHARD_2')).status, 503);
@@ -128,7 +198,14 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         const freshUpload = exportBody({
             device_id: 'synthetic-new-device', metrics: [metric('new')],
         });
-        assert.equal((await call(ingestPath, fresh.body.ingest_token, freshUpload)).status, 200);
+        const freshResult = await call(ingestPath, fresh.body.ingest_token, freshUpload,
+            '', '1.0.3');
+        assert.equal(freshResult.status, 200);
+        assert.deepEqual(freshResult.usage.map(point => point.blobs), [
+            ['request', 'ingest', '200', '1.0.3'], ['daily_active', 'ingest', '200', '1.0.3'],
+        ]);
+        const freshRetry = await call(ingestPath, fresh.body.ingest_token, freshUpload);
+        assert.equal(freshRetry.usage.length, 1);
         assert.equal(await metricsCount(SHARD_2, fresh.body.workspace_id), 1);
         assert.equal(await metricsCount(DB, fresh.body.workspace_id), 0);
         await assert.rejects(moveWorkspace(env, old.workspace_id, 'DB', 'SHARD_1'), /locked/);
@@ -209,4 +286,95 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         assert.deepEqual(await sharedDevice(SHARD_2), otherWorkspaceDevice);
         assert.equal(await routedTo(DIRECTORY, old.workspace_id), 'SHARD_1');
         await abortMove(env, old.workspace_id, 'SHARD_1', 'SHARD_2');
+        await setRoutingActive(DIRECTORY, true);
+        assert.equal((await call(planPath, old.ingest_token)).body.state, 'plus');
+        const config = await call('/api/app/config');
+        assert.deepEqual(config.body, {
+            minimum_version: '1.0', latest_version: '1.0.3',
+            app_store_url: 'https://apps.apple.com/app/id6776575569',
+        });
+        assert.equal((await call(planPath, old.ingest_token, undefined, '', '0.9')).status, 200);
+        assert.equal((await call(planPath, old.agent_token)).status, 403);
+        const transaction = '/api/billing/apple/transaction';
+        const notification = '/api/billing/apple/notifications';
+        const invalid = await call(transaction, fresh.body.ingest_token,
+            { signed_transaction: 'invalid' }, '', 'not-a-version');
+        assert.equal(invalid.status, 400);
+        assert.deepEqual(invalid.usage[0].blobs,
+            ['request', 'billing_transaction', '400', 'other']);
+        const purchase = { signed_transaction: 'synthetic-purchase' };
+        const plus = await call(transaction, fresh.body.ingest_token, purchase);
+        assert.equal(plus.status, 200);
+        assert.equal(plus.body.state, 'plus');
+        assert.match(plus.body.app_account_token, /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+        assert.equal((await call(transaction, old.ingest_token, purchase)).body.state, 'plus');
+        const reset = await call('/api/hosted/workspaces/reset', fresh.body.ingest_token, {});
+        assert.equal(reset.status, 200);
+        assert.equal((await call(planPath, fresh.body.ingest_token)).status, 403);
+        assert.equal((await call(planPath, reset.body.ingest_token)).body.state, 'plus');
+        for (let i = 0; i < 4; i++) {
+            const { body } = await call(provisionPath, null, {});
+            const attached = await call(transaction, body.ingest_token, purchase);
+            assert.equal(attached.status, i < 3 ? 200 : 403);
+        }
+        assert.equal((await call(transaction, reset.body.ingest_token, purchase)).status, 200);
+        const renewal = { signedPayload: 'synthetic-renewal-notification' };
+        assert.equal((await call(notification, null, renewal)).status, 200);
+        const renewed = await call(planPath, reset.body.ingest_token);
+        assert.equal(renewed.body.state, 'plus');
+        assert(Date.parse(renewed.body.plus_expires_at) > Date.now());
+        const extend = { signedPayload: 'synthetic-notification' };
+        assert.equal((await call(notification, null, extend)).status, 200);
+        const stalePurchase = await call(transaction, reset.body.ingest_token, purchase);
+        assert.equal(stalePurchase.body.state, 'trial');
+        assert.equal((await call(planPath, old.ingest_token)).body.state, 'plus');
+
+        await SHARD_2.prepare('UPDATE workspaces SET created_at=? WHERE id=?')
+            .bind('2000-01-01T00:00:00Z', reset.body.workspace_id).run();
+        const free = await call(planPath, reset.body.ingest_token, undefined, '', '', true);
+        assert.equal(free.body.state, 'free');
+        assert.equal(free.body.paywall_enforced, true);
+        const historic = '2001-01-01T12:00:00Z';
+        const historicUpload = exportBody({
+            metrics: [{ ...metric('old'), start_at: historic, end_at: historic }],
+        });
+        const skipped = await call(ingestPath, reset.body.ingest_token, historicUpload,
+            '', '', true);
+        assert.equal(skipped.body.skipped_outside_window, 1);
+        assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 0);
+        assert.equal((await call(ingestPath, reset.body.ingest_token, historicUpload)).status, 200);
+        assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 1);
+    });
+
+test('bootstrap and move a synthetic workspace from the live legacy schema through 0005',
+    async t => {
+        const bindings = ['DB', 'DIRECTORY', 'SHARD_1'];
+        const mf = new Miniflare(convertV4MiniflareOptions({
+            modules: true, script: 'export default { fetch() { return new Response(); } };',
+            compatibilityDate: '2026-11-07',
+            d1Databases: Object.fromEntries(bindings.map(name => [name, 'legacy-' + name])),
+            outboundService: () => new Response('Network disabled', { status: 502 }),
+        }));
+        t.after(() => mf.dispose());
+        const [DB, DIRECTORY, SHARD_1] = await Promise.all(bindings.map(
+            name => mf.getD1Database(name),
+        ));
+        await Promise.all([migrations(DB, '../migrations/', 5),
+            migrations(DIRECTORY, '../directory/'), migrations(SHARD_1, '../migrations/')]);
+        const id = 'synthetic-legacy-workspace';
+        await DB.batch([
+            DB.prepare('INSERT INTO workspaces VALUES (?,?,NULL)').bind(id, stamp),
+            DB.prepare('INSERT INTO entitlements VALUES (?,?,?,?,?,?,?,?)').bind(
+                'synthetic-legacy-transaction', id, product, 'Sandbox', null, null, stamp, stamp,
+            ),
+        ]);
+        await bootstrap(DIRECTORY, DB);
+        const moved = await moveWorkspace({ DB, DIRECTORY, SHARD_1 }, id, 'DB', 'SHARD_1');
+        assert.deepEqual(moved.verified.find(row => row.table === 'ingest_deletions'),
+            { table: 'ingest_deletions', rows: 0 });
+        assert.equal(await routedTo(DIRECTORY, id), 'SHARD_1');
+        assert.equal(await DIRECTORY.prepare('SELECT workspace_id FROM entitlements')
+            .first('workspace_id'), id);
+        assert.equal(await SHARD_1.prepare('SELECT workspace_id FROM entitlements').first(), null);
+        await setRoutingActive(DIRECTORY, true);
     });

@@ -5,6 +5,9 @@ const deleteRows = 500;
 const legacy = 'DB';
 const tombstoneSchema =
     "SELECT 1 FROM sqlite_schema WHERE name='ingest_deletions' AND type='table'";
+const billingKeys = ['original_transaction_id', 'workspace_id'];
+const billingColumns = [...billingKeys, 'product_id', 'environment', 'expires_at', 'revoked_at',
+    'signed_at', 'updated_at'];
 const tables = [
     ['workspaces', 'id', 'id', 'id created_at label'],
     ['devices', 'device_id', null, 'device_id first_seen_at last_seen_at app_version'],
@@ -79,9 +82,15 @@ export async function setRoutingActive(directory, active) {
 export async function bootstrap(directory, source) {
     if ((await locked(directory)).bootstrapped === 1) return;
     for await (const rows of pages(source, 'workspaces', ['id'], ['id'], '1', [])) {
-        await directory.batch(rows.map(row => statement(directory,
-            "INSERT INTO workspace_routes VALUES (?,'DB') ON CONFLICT(workspace_id) DO NOTHING",
-            row.id)));
+        await directory.batch(rows.flatMap(({ id }) => [
+            statement(directory,
+                "INSERT INTO workspace_routes VALUES (?,'DB') ON CONFLICT DO NOTHING", id),
+            statement(directory, 'INSERT INTO billing_workspaces VALUES (?) ON CONFLICT DO NOTHING',
+                id),
+            statement(directory,
+                'INSERT INTO workspace_billing VALUES (?,?) ON CONFLICT DO NOTHING',
+                id, id),
+        ]));
     }
     for await (const rows of pages(source, 'access_tokens', ['token_hash'],
         ['token_hash', 'workspace_id'], '1', [])) {
@@ -89,7 +98,29 @@ export async function bootstrap(directory, source) {
             'INSERT INTO token_routes VALUES (?,?) ON CONFLICT(token_hash) DO UPDATE SET ' +
             'workspace_id=excluded.workspace_id', row.token_hash, row.workspace_id)));
     }
+    await copyBilling(directory, source);
     await run(directory, 'UPDATE routing_state SET bootstrapped=1 WHERE id=1 AND active=0');
+}
+
+async function copyBilling(directory, source) {
+    const read = db => pages(db, 'entitlements', billingKeys, billingColumns, '1', []);
+    const insert = `INSERT INTO entitlements (${billingColumns.join(',')}) ` +
+        `VALUES (${marks(billingColumns.length)}) ON CONFLICT DO NOTHING`;
+    const sourceHash = createHash('sha256'), targetHash = createHash('sha256');
+    let sourceCount = 0, targetCount = 0;
+    for await (const rows of read(source)) {
+        addRows(sourceHash, billingColumns, rows);
+        sourceCount += rows.length;
+        await directory.batch(rows.map(row =>
+            statement(directory, insert, ...billingColumns.map(column => row[column]))));
+    }
+    for await (const rows of read(directory)) {
+        addRows(targetHash, billingColumns, rows);
+        targetCount += rows.length;
+    }
+    if (sourceCount !== targetCount || sourceHash.digest('hex') !== targetHash.digest('hex')) {
+        throw new Error('Row count or checksum mismatch: entitlements');
+    }
 }
 
 async function* workspacePages(db, table, id, allowMissingTombstones) {

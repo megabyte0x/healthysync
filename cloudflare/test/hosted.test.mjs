@@ -222,8 +222,13 @@ before(async () => {
         await db.batch(unstable_splitSqlQuery(sql).map(statement => db.prepare(statement)));
     }
     const routing = await mf.getD1Database('DIRECTORY');
-    const sql = await readFile(new URL('../directory/0001_directory.sql', import.meta.url), 'utf8');
-    await routing.batch(unstable_splitSqlQuery(sql).map(statement => routing.prepare(statement)));
+    const routingMigrations = new URL('../directory/', import.meta.url);
+    const routingNames = (await readdir(routingMigrations)).filter(n => n.endsWith('.sql')).sort();
+    for (const name of routingNames) {
+        const sql = await readFile(new URL(name, routingMigrations), 'utf8');
+        const statements = unstable_splitSqlQuery(sql).map(statement => routing.prepare(statement));
+        await routing.batch(statements);
+    }
     await routing.batch([
         routing.prepare("UPDATE shards SET provision=1,writable=1 WHERE binding='DB'"),
         routing.prepare('UPDATE routing_state SET active=1,bootstrapped=1 WHERE id=1'),

@@ -80,6 +80,14 @@ const invalidTokenMessage = 'Invalid bearer token';
 const summaryCapacityMessage = 'Summary capacity exceeded; narrow the requested range';
 const summaryScanCapacityMessage = 'Summary scan capacity exceeded; narrow the requested range';
 
+function withinIngestWindow(row: Row, start: string): boolean {
+    try {
+        return timestamp(row.start_at) >= start;
+    } catch {
+        return true;
+    }
+}
+
 // A timestamp has a date, a time, up to six fraction digits and an explicit offset.
 const timestampPattern =
     /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/;
@@ -391,6 +399,7 @@ export class Store {
     readonly collation = new SourceCollation();
     readonly dates = new LocalDates();
     readonly stats = storeStatsEmpty();
+    firstSyncToday = false;
     private started = Date.now();
     private writable = false;
     private shard = 'DB';
@@ -460,6 +469,12 @@ export class Store {
         }
     }
 
+    async createdAt(auth: Auth): Promise<string> {
+        const [row] = await this.read(auth, 'SELECT created_at FROM workspaces WHERE id=?',
+            [auth.workspaceId]);
+        return row.created_at;
+    }
+
     async provision(workspace: Row, tokens: Row[], oldAuth?: Auth) {
         assert(tokens.length > 0, 'A workspace is provisioned with tokens');
         const statements = [];
@@ -491,7 +506,7 @@ export class Store {
         ]);
     }
 
-    async ingest(auth: Auth, payload: Row, appVersion: string | null) {
+    async ingest(auth: Auth, payload: Row, appVersion: string | null, windowStart?: string) {
         this.requireWritable();
         const scope: IngestScope = {
             workspace_id: auth.workspaceId,
@@ -499,15 +514,23 @@ export class Store {
             export_id: required(payload.export_id, 'export_id'),
             at: now(),
         };
-        const metrics: Row[] = Array.isArray(payload.metrics) ? payload.metrics : [];
-        const workouts: Row[] = Array.isArray(payload.workouts) ? payload.workouts : [];
+        const allMetrics: Row[] = Array.isArray(payload.metrics) ? payload.metrics : [];
+        const allWorkouts: Row[] = Array.isArray(payload.workouts) ? payload.workouts : [];
+        const metrics = windowStart
+            ? allMetrics.filter(row => withinIngestWindow(row, windowStart)) : allMetrics;
+        const workouts = windowStart
+            ? allWorkouts.filter(row => withinIngestWindow(row, windowStart)) : allWorkouts;
         const deletions = ingestDeletions(payload);
         const itemsCount = metrics.length + workouts.length + deletions.length;
         if (itemsCount > capacity.requestItems) {
             throw new HttpError(413, 'Too many records');
         }
         const plan: IngestPlan = {
-            statements: this.ingestDeviceStatements(scope, appVersion),
+            statements: [
+                this.statement('SELECT last_seen_at FROM devices WHERE device_id=?',
+                    [scope.device_id]),
+                ...this.ingestDeviceStatements(scope, appVersion),
+            ],
             deletedIndexes: [],
             duplicateIndexes: [],
         };
@@ -515,6 +538,8 @@ export class Store {
             this.ingestRecords(plan, payload, scope, { metrics, workouts, deletions });
         }
         const results = await this.mutate(auth, plan.statements);
+        const previous = results[0].results[0]?.last_seen_at;
+        this.firstSyncToday = !previous || previous < scope.at.slice(0, 10);
         let duplicates = 0;
         for (const index of plan.duplicateIndexes) {
             duplicates += Number(results[index].results[0].n);
@@ -530,6 +555,10 @@ export class Store {
             deleted,
             workspace_id: scope.workspace_id,
             export_id: scope.export_id,
+            ...(windowStart ? {
+                skipped_outside_window: allMetrics.length + allWorkouts.length
+                    - metrics.length - workouts.length,
+            } : {}),
         };
     }
 
