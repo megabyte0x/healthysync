@@ -26,6 +26,24 @@
       "database_name": "healthsync-hosted",
       "database_id": "d66fac78-02c1-4012-9bfa-2f3e38644852",
       "migrations_dir": "migrations"
+    },
+    {
+      "binding": "DIRECTORY",
+      "database_name": "healthsync-directory",
+      "database_id": "00000000-0000-4000-8000-000000000001",
+      "migrations_dir": "directory"
+    },
+    {
+      "binding": "SHARD_1",
+      "database_name": "healthsync-shard-1",
+      "database_id": "00000000-0000-4000-8000-000000000002",
+      "migrations_dir": "migrations"
+    },
+    {
+      "binding": "SHARD_2",
+      "database_name": "healthsync-shard-2",
+      "database_id": "00000000-0000-4000-8000-000000000003",
+      "migrations_dir": "migrations"
     }
   ],
   "observability": {

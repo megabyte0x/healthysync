@@ -204,7 +204,7 @@ before(async () => {
             modules: true,
             script,
             compatibilityDate: '2026-10-26',
-            d1Databases: { DB: 'synthetic' },
+            d1Databases: { DB: 'synthetic', DIRECTORY: 'synthetic-directory' },
             bindings: {
                 TOKEN_HASH_SECRET: 'synthetic-test-secret',
                 HOSTED_PUBLIC_BASE_URL: 'https://api.healthysync.app',
@@ -221,6 +221,13 @@ before(async () => {
         const sql = await readFile(new URL(name, migrations), 'utf8');
         await db.batch(unstable_splitSqlQuery(sql).map(statement => db.prepare(statement)));
     }
+    const routing = await mf.getD1Database('DIRECTORY');
+    const sql = await readFile(new URL('../directory/0001_directory.sql', import.meta.url), 'utf8');
+    await routing.batch(unstable_splitSqlQuery(sql).map(statement => routing.prepare(statement)));
+    await routing.batch([
+        routing.prepare("UPDATE shards SET provision=1,writable=1 WHERE binding='DB'"),
+        routing.prepare('UPDATE routing_state SET active=1,bootstrapped=1 WHERE id=1'),
+    ]);
 });
 after(async () => { await mf?.dispose(); await rm(directory, { recursive: true, force: true }); });
 test('all routes preserve auth, wire fields, durable retry, rotation and reset', async () => {
@@ -538,7 +545,7 @@ test('summary revisions coalesce writes, roll back failures and follow workout c
     assert.deepEqual((await call('/api/agent/health-data', a.agent_token))
         .body.workout_daily_summaries, []);
 });
-test('DELETE RETURNING counts only removed records despite revision and storage triggers',
+test('DELETE RETURNING counts only removed records despite revision triggers',
     async () => {
     const a = await provision();
     await call('/api/apple-health/sync', a.ingest_token, payload([metric('one')]));
@@ -687,31 +694,26 @@ test('summary budget counts candidates rejected by the end bound, ' +
     assert.equal(narrow.status, 200);
     assert.deepEqual(narrow.body.metric_daily_summaries, []);
 });
-test('durable workspace storage accounts for growth, rolls back rejection and credits deletions',
+test('shard storage permits growth and preserves durable deletions without a workspace quota',
     async () => {
-    const a = await provision(), b = await provision();
-    const sync = (token, rows, extra) => call('/api/apple-health/sync', token,
-        payload(rows, extra));
-    await sync(a.ingest_token, [metric('one')]);
-    const limit = 512 * 1024 * 1024;
-    await db.prepare('UPDATE workspace_ingest_storage SET growth_bytes=? WHERE workspace_id=?')
-        .bind(limit, a.workspace_id).run();
-    const growth = async () => (await db
-        .prepare('SELECT growth_bytes FROM workspace_ingest_storage WHERE workspace_id=?')
-        .bind(a.workspace_id).first()).growth_bytes;
-    assert.equal((await sync(a.ingest_token, [metric('one', { value: 5 })])).status, 200);
-    assert.equal((await sync(a.ingest_token, [metric('one', { metadata: { note: 'more text' } })]))
-        .status, 507);
-    assert.equal((await sync(a.ingest_token, [metric('two')])).status, 507);
-    assert.equal(await growth(), limit);
-    assert.equal((await call('/api/agent/metrics', a.agent_token)).body.items[0].value, 5);
-    assert.equal((await sync(b.ingest_token, [metric('two')])).status, 200);
-    const deletion = { deletions: [{ kind: 'metric', id: 'one' }] };
-    assert.equal((await sync(a.ingest_token, [], deletion)).body.deleted, 1);
-    const after = await growth();
-    assert(after < limit);
-    assert.equal((await sync(a.ingest_token, [], deletion)).body.deleted, 0);
-    assert.equal(await growth(), after);
+        const a = await provision(), b = await provision();
+        const sync = (token, rows, extra) => call('/api/apple-health/sync', token,
+            payload(rows, extra));
+        assert.equal(await db.prepare("SELECT name FROM sqlite_schema " +
+            "WHERE name='workspace_ingest_storage' OR name LIKE 'ingest_storage_%'").first(), null);
+        assert.equal((await sync(a.ingest_token, [metric('one')])).status, 200);
+        assert.equal((await sync(a.ingest_token, [metric('one', { value: 5 })])).status, 200);
+        const growth = [metric('one', { metadata: { note: 'more text' } })];
+        assert.equal((await sync(a.ingest_token, growth)).status, 200);
+        assert.equal((await sync(a.ingest_token, [metric('two')])).status, 200);
+        const { items } = (await call('/api/agent/metrics', a.agent_token)).body;
+        assert.equal(items.find(row => row.id === 'one').metadata.note, 'more text');
+        assert.equal((await sync(b.ingest_token, [metric('two')])).status, 200);
+        const deletion = { deletions: [{ kind: 'metric', id: 'one' }] };
+        assert.equal((await sync(a.ingest_token, [], deletion)).body.deleted, 1);
+        assert.equal((await sync(a.ingest_token, [], deletion)).body.deleted, 0);
+        assert.equal((await call('/api/agent/metrics', a.agent_token)).body.items
+            .some(row => row.id === 'one'), false);
 });
 test('more than 500 exports enrich via joins and empty uploads preserve the old sync', async () => {
     const a = await provision();

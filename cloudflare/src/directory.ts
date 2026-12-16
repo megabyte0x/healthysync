@@ -1,0 +1,74 @@
+import { HttpError } from './store';
+
+export const shardProvisionBytes = 8_000_000_000;
+
+type Shard = { binding: string; writable: number };
+type Route = Shard & { workspace_id: string };
+
+export class Directory {
+    constructor(private db: D1Database, private bindings: Record<string, D1Database>) {}
+
+    async active() {
+        const state = await this.db.prepare('SELECT active FROM routing_state WHERE id=1')
+            .first<number>('active');
+        return state === 1;
+    }
+
+    async resolve(hash: string) {
+        const route = await this.db.prepare(
+            'SELECT w.workspace_id,w.binding,s.writable FROM token_routes t ' +
+            'JOIN workspace_routes w USING(workspace_id) JOIN shards s USING(binding) ' +
+            'WHERE t.token_hash=?',
+        ).bind(hash).first<Route>();
+        if (!route) {
+            throw new HttpError(403, 'Invalid bearer token');
+        }
+        return route;
+    }
+
+    async allocate(): Promise<Shard> {
+        const { results } = await this.db.prepare(
+            'SELECT binding,writable FROM shards WHERE provision=1 ORDER BY binding',
+        ).all<Shard>();
+        const sizes = await Promise.allSettled(results.map(async shard => ({
+            shard,
+            bytes: (await this.database(shard.binding).prepare('SELECT 1 FROM workspaces LIMIT 1')
+                .all()).meta.size_after,
+        })));
+        const available = sizes.flatMap(result => result.status === 'fulfilled' &&
+            Number.isFinite(result.value.bytes) && result.value.bytes < shardProvisionBytes
+            ? [result.value] : []);
+        available.sort((left, right) => left.bytes - right.bytes);
+        if (!available.length) {
+            throw new HttpError(503, 'No hosted storage shard available; retry later');
+        }
+        return available[0].shard;
+    }
+
+    database(binding: string) {
+        if (!Object.hasOwn(this.bindings, binding) || !this.bindings[binding]) {
+            throw new HttpError(503, 'Hosted storage shard unavailable; retry later');
+        }
+        return this.bindings[binding];
+    }
+
+    async register(workspaceId: string, binding: string, hashes: string[]) {
+        await this.db.batch([
+            this.db.prepare('INSERT INTO workspace_routes VALUES (?,?)').bind(workspaceId, binding),
+            ...hashes.map(hash => this.tokenStatement(workspaceId, hash)),
+        ]);
+    }
+
+    async registerToken(workspaceId: string, hash: string) {
+        await this.tokenStatement(workspaceId, hash).run();
+    }
+
+    async remove(workspaceId: string) {
+        await this.db.prepare('DELETE FROM workspace_routes WHERE workspace_id=?')
+            .bind(workspaceId).run();
+    }
+
+    private tokenStatement(workspaceId: string, hash: string) {
+        return this.db.prepare('INSERT INTO token_routes VALUES (?,?)').bind(hash, workspaceId);
+    }
+}

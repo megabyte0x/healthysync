@@ -1,0 +1,13 @@
+DROP TRIGGER ingest_storage_metrics_insert;
+DROP TRIGGER ingest_storage_metrics_update;
+DROP TRIGGER ingest_storage_metrics_delete;
+DROP TRIGGER ingest_storage_workouts_insert;
+DROP TRIGGER ingest_storage_workouts_update;
+DROP TRIGGER ingest_storage_workouts_delete;
+DROP TRIGGER ingest_storage_batches_insert;
+DROP TRIGGER ingest_storage_batches_delete;
+DROP TRIGGER ingest_storage_devices_insert;
+DROP TRIGGER ingest_storage_devices_delete;
+DROP TRIGGER ingest_storage_deletions_insert;
+DROP TRIGGER ingest_storage_deletions_delete;
+DROP TABLE workspace_ingest_storage;
