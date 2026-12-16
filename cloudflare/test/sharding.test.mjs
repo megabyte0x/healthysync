@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
-    abortMove, bootstrap, moveWorkspace, setRoutingActive,
+    abortMove, bootstrap, moveWorkspace, setRoutingActive, unlockWorkspace,
 } from '../scripts/workspace-migration.mjs';
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url));
@@ -150,6 +150,7 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
                 body: body === undefined ? undefined : JSON.stringify(body),
             });
             return { status: response.status, body: await response.json(),
+                retryAfter: response.headers.get('Retry-After'),
                 usage: JSON.parse(response.headers.get('X-Synthetic-Usage')) };
         }
         const provisionPath = '/api/hosted/workspaces';
@@ -208,6 +209,36 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         assert.equal(freshRetry.usage.length, 1);
         assert.equal(await metricsCount(SHARD_2, fresh.body.workspace_id), 1);
         assert.equal(await metricsCount(DB, fresh.body.workspace_id), 0);
+        await assert.rejects(moveWorkspace(env, old.workspace_id, 'DB', 'SHARD_1', {
+            retainSource: true,
+            async drain() {
+                for (const [path, token, body] of [
+                    [metricsPath, old.agent_token],
+                    [ingestPath, old.ingest_token, exportBody({})],
+                    ['/api/hosted/agent-token', old.ingest_token, {}],
+                    ['/api/billing/apple/transaction', old.ingest_token, {}],
+                ]) {
+                    const blocked = await call(path, token, body);
+                    assert.equal(blocked.status, 503);
+                    assert.equal(blocked.retryAfter, '5');
+                    assert.match(blocked.body.detail, /Workspace migration/);
+                }
+                assert.equal((await call('/api/billing/apple/notifications', null,
+                    { signedPayload: 'synthetic-notification' })).status, 200);
+                assert.equal((await call(ingestPath, fresh.body.ingest_token, freshUpload)).status,
+                    200);
+                assert.equal((await call(metricsPath, fresh.body.agent_token)).status, 200);
+                assert.equal((await call(metricsPath, neighbor.agent_token)).status, 200);
+                await DB.prepare('UPDATE workspaces SET label=? WHERE id=?')
+                    .bind('synthetic racing write', old.workspace_id).run();
+            },
+        }), /Source changed while locking: workspaces/);
+        assert.equal(await routedTo(DIRECTORY, old.workspace_id), 'DB');
+        assert.equal((await call(metricsPath, old.agent_token)).status, 503);
+        assert.equal(await metricsCount(SHARD_1, old.workspace_id), 0);
+        await unlockWorkspace(env, old.workspace_id);
+        assert.equal((await call(metricsPath, old.agent_token)).status, 200);
+        assert.equal(await metricsCount(DB, old.workspace_id), live.length);
         await assert.rejects(moveWorkspace(env, old.workspace_id, 'DB', 'SHARD_1'), /locked/);
 
         await setRoutingActive(DIRECTORY, false);
@@ -382,10 +413,44 @@ test('bootstrap and move from the legacy 0005 schema without deleting source dat
                 'synthetic-legacy-transaction', id, product, 'Sandbox', null, null, stamp, stamp,
             ),
         ]);
+        await DB.batch([
+            DB.prepare('WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL ' +
+                'SELECT i+1 FROM seq WHERE i<529) INSERT INTO workspaces ' +
+                "SELECT 'synthetic-'||i,?,NULL FROM seq").bind(stamp),
+            DB.prepare('INSERT INTO access_tokens SELECT workspace.id||kind,workspace.id,' +
+                'kind,workspace.id||kind,?,NULL,NULL FROM workspaces workspace ' +
+                "CROSS JOIN (SELECT 'ingest' AS kind UNION ALL SELECT 'agent_read')").bind(stamp),
+            DB.prepare('INSERT INTO entitlements SELECT id,id,?,\'Sandbox\',NULL,NULL,?,? ' +
+                'FROM workspaces WHERE id<>?').bind(product, stamp, stamp, id),
+        ]);
+        const start = performance.now();
         await bootstrap(DIRECTORY, DB);
+        t.diagnostic(`Bootstrap 530 workspaces / 1,060 tokens / 530 entitlements: ` +
+            `${((performance.now() - start) / 1000).toFixed(3)} s (local Miniflare)`);
+        for (const [table, count] of [
+            ['workspace_routes', 530], ['workspace_billing', 530],
+            ['token_routes', 1060], ['entitlements', 530],
+        ]) {
+            assert.equal(await DIRECTORY.prepare(`SELECT count(*) AS n FROM ${table}`).first('n'),
+                count);
+        }
+        await setRoutingActive(DIRECTORY, true);
         const env = { DB, DIRECTORY, SHARD_1 };
+        const drain = async () => {};
+        await DIRECTORY.prepare('INSERT INTO workspace_requests VALUES (?,?)')
+            .bind(id, 'synthetic-in-flight').run();
+        await assert.rejects(moveWorkspace(env, id, 'DB', 'SHARD_1', {
+            retainSource: true, drain,
+        }), /undrained Worker requests/);
+        assert.equal(await routedTo(DIRECTORY, id), 'DB');
+        await DIRECTORY.prepare('DELETE FROM workspace_requests WHERE workspace_id=?')
+            .bind(id).run();
+        await assert.rejects(moveWorkspace(env, id, 'DB', 'SHARD_1', {
+            retainSource: true, drain,
+            afterVerify() { throw new Error('synthetic interruption'); },
+        }), /synthetic interruption/);
         const moved = await moveWorkspace(env, id, 'DB', 'SHARD_1', {
-            retainSource: true,
+            retainSource: true, drain,
             afterVerify: async () => {
                 assert.equal(await routedTo(DIRECTORY, id), 'DB');
                 assert.equal(await metricsCount(SHARD_1, id), 1);
@@ -401,8 +466,8 @@ test('bootstrap and move from the legacy 0005 schema without deleting source dat
         assert.equal(await metricsCount(SHARD_1, id), 1);
         assert.equal((await DB.prepare('SELECT export_id FROM sync_batches').first()).export_id,
             batch);
-        assert.equal(await DIRECTORY.prepare('SELECT workspace_id FROM entitlements')
-            .first('workspace_id'), id);
+        assert.equal(await DIRECTORY.prepare('SELECT workspace_id FROM entitlements ' +
+            'WHERE workspace_id=?').bind(id).first('workspace_id'), id);
         assert.equal(await SHARD_1.prepare('SELECT workspace_id FROM entitlements').first(), null);
         await setRoutingActive(DIRECTORY, true);
     });

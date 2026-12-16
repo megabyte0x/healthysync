@@ -3,7 +3,7 @@ import { HttpError } from './store';
 export const shardProvisionBytes = 8_000_000_000;
 
 type Shard = { binding: string; writable: number };
-type Route = Shard & { workspace_id: string; billing_id: string };
+type Route = Shard & { workspace_id: string; billing_id: string; state: string };
 
 export class Directory {
     constructor(private db: D1Database, private bindings: Record<string, D1Database>) {}
@@ -16,7 +16,7 @@ export class Directory {
 
     async resolve(hash: string) {
         const route = await this.db.prepare(
-            'SELECT w.workspace_id,w.binding,s.writable,b.billing_id FROM token_routes t ' +
+            'SELECT w.workspace_id,w.binding,w.state,s.writable,b.billing_id FROM token_routes t ' +
             'JOIN workspace_routes w USING(workspace_id) JOIN shards s USING(binding) ' +
             'JOIN workspace_billing b USING(workspace_id) ' +
             'WHERE t.token_hash=?',
@@ -24,7 +24,27 @@ export class Directory {
         if (!route) {
             throw new HttpError(403, 'Invalid bearer token');
         }
+        if (route.state === 'moving') {
+            throw new HttpError(503, 'Workspace migration in progress; retry later');
+        }
         return route;
+    }
+
+    async admitLegacyRequest(workspaceId: string) {
+        const requestId = crypto.randomUUID();
+        const result = await this.db.prepare(
+            'INSERT INTO workspace_requests SELECT workspace_id,? FROM workspace_routes ' +
+            "WHERE workspace_id=? AND binding='DB' AND state='active' " +
+            'AND EXISTS(SELECT 1 FROM routing_state WHERE id=1 AND active=1)',
+        ).bind(requestId, workspaceId).run();
+        if (result.meta.changes !== 1) {
+            throw new HttpError(503, 'Workspace migration in progress; retry later');
+        }
+        return async () => {
+            await this.db.prepare(
+                'DELETE FROM workspace_requests WHERE workspace_id=? AND request_id=?',
+            ).bind(workspaceId, requestId).run();
+        };
     }
 
     async allocate(): Promise<Shard> {
@@ -56,7 +76,8 @@ export class Directory {
     async register(workspaceId: string, binding: string, hashes: string[], billingId?: string) {
         const subject = billingId ?? workspaceId;
         await this.db.batch([
-            this.db.prepare('INSERT INTO workspace_routes VALUES (?,?)').bind(workspaceId, binding),
+            this.db.prepare('INSERT INTO workspace_routes(workspace_id,binding) VALUES (?,?)')
+                .bind(workspaceId, binding),
             ...(billingId ? [] : [
                 this.db.prepare('INSERT INTO billing_workspaces VALUES (?)').bind(subject),
             ]),

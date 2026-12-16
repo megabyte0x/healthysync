@@ -30,6 +30,7 @@ type WorkerEnv = {
 
 // What every authenticated route needs once the service is known to be ready.
 type Service = {
+    releaseLegacyRequest?: () => Promise<void>;
     request: Request;
     env: WorkerEnv;
     store: Store;
@@ -105,7 +106,12 @@ async function fetchRoute(
         }
     }
     const service = await serviceReady(request, env, store, directory);
-    const result = await routeResult(service, url, state);
+    let result;
+    try {
+        result = await routeResult(service, url, state);
+    } finally {
+        await service.releaseLegacyRequest?.();
+    }
     if (result === routeNotFound) {
         return json({ detail: 'Not found' }, 404);
     }
@@ -329,6 +335,11 @@ async function authenticate(service: Service, kind: Kind): Promise<RoutedAuth> {
     const hash = await tokenHash(token, service.secret);
     await admit(service.env.TOKEN_LIMITER, hash);
     const route = await service.directory.resolve(hash);
+    if (route.binding === 'DB') {
+        service.releaseLegacyRequest = await service.directory.admitLegacyRequest(
+            route.workspace_id,
+        );
+    }
     service.store.use(
         service.directory.database(route.binding), route.binding, route.writable === 1,
     );

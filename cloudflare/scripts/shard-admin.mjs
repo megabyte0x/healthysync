@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { abortMove, bootstrap, moveWorkspace, setRoutingActive } from './workspace-migration.mjs';
+import {
+    abortMove, bootstrap, moveWorkspace, setRoutingActive, unlockWorkspace,
+} from './workspace-migration.mjs';
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url));
 const { getPlatformProxy } = require('wrangler');
@@ -10,11 +12,13 @@ const bindings = ['DB', 'DIRECTORY', 'SHARD_1', 'SHARD_2'];
 async function main() {
     const move = action === 'move' || action === 'move-retain-source';
     if (!['--local', '--team-approved-remote'].includes(mode) || !configPath ||
-        !['bootstrap', 'lock', 'unlock', 'move', 'move-retain-source', 'abort'].includes(action) ||
-        args.length !== (move || action === 'abort' ? 3 : 0)) {
+        !['bootstrap', 'lock', 'unlock', 'move', 'move-retain-source', 'abort',
+            'unlock-workspace'].includes(action) ||
+        args.length !== (move || action === 'abort' ? 3 : action === 'unlock-workspace' ? 1 : 0)) {
         console.error('Usage: shard-admin.mjs --local|--team-approved-remote CONFIG.json ' +
             'bootstrap|lock|unlock|move WORKSPACE SOURCE TARGET|' +
-            'move-retain-source WORKSPACE SOURCE TARGET|abort WORKSPACE SOURCE TARGET');
+            'move-retain-source WORKSPACE DB TARGET|abort WORKSPACE SOURCE TARGET|' +
+            'unlock-workspace WORKSPACE');
         process.exitCode = 2;
         return;
     }
@@ -40,6 +44,7 @@ async function main() {
             console.log(JSON.stringify(result));
         }
         if (action === 'abort') await abortMove(env, ...args);
+        if (action === 'unlock-workspace') await unlockWorkspace(env, ...args);
         console.log(`Shard administration: ${action} complete`);
     } finally {
         await proxy.dispose();
@@ -61,9 +66,15 @@ try {
         'Unrepresentable column value',
         'Cannot abort after routing has changed',
         'Cannot retain source for a move already in cleanup',
+        'Cannot retain source for a move not locked per workspace',
+        'Retained cutover moves must originate on DB',
+        'Original shard must not be writable',
+        'Workspace has undrained Worker requests',
+        'Source workspace is missing',
+        'No pending retained move to unlock',
     ];
     const canPrint = safe.includes(message) ||
-        /^Row count or checksum mismatch: [a-z_]+$/.test(message);
+        /^(Row count or checksum mismatch|Source changed while locking): [a-z_]+$/.test(message);
     console.error(canPrint ? message : 'Shard administration failed; check the runbook.');
     process.exitCode = 1;
 }
