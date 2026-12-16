@@ -14,6 +14,7 @@ const { unstable_splitSqlQuery } = require('wrangler');
 const names = ['DB', 'DIRECTORY', 'SHARD_1', 'SHARD_2'];
 const limiter = '{ limit: async () => ({ success: true }) }';
 const product = 'com.megabyte0x.HealthSync.plus.lifetime';
+const billingStatusPath = '/api/hosted/billing/status';
 const appleFixture = {
     originalTransactionId: 'synthetic-original',
     bundleId: 'com.megabyte0x.HealthSync',
@@ -33,10 +34,17 @@ const billingFixtures = {
             resolveDir: new URL('../src/', import.meta.url).pathname,
             contents: `
                 import { verifyAppleJws as verify } from ${JSON.stringify(original)};
-                export { entitlement } from ${JSON.stringify(original)};
+                export { appleBillingStatus, entitlement } from ${JSON.stringify(original)};
                 const purchased = ${JSON.stringify(appleFixture)};
                 export async function verifyAppleJws(input) {
                     if (input === 'synthetic-purchase') return purchased;
+                    if (typeof input === 'string' && input.startsWith('synthetic-subscription:')) {
+                        const [, environment, productId] = input.split(':');
+                        return {
+                            ...purchased, environment, productId, originalTransactionId: input,
+                            expiresDate: Date.now() + 86400000,
+                        };
+                    }
                     if (input === 'synthetic-renewal') {
                         const signedDate = purchased.signedDate + 1000;
                         return {
@@ -61,6 +69,66 @@ const billingFixtures = {
         }));
     },
 };
+
+async function checkHostedBillingStatus(call, workspace) {
+    const { workspace_id, ingest_token, agent_token } = workspace;
+    assert.equal((await call(billingStatusPath)).status, 401);
+    assert.equal((await call(billingStatusPath, agent_token)).status, 403);
+    assert.equal((await call(billingStatusPath, ingest_token, {})).status, 404);
+    const unpaid = await call(billingStatusPath, ingest_token);
+    assert.equal(unpaid.status, 200);
+    assert.equal(unpaid.cacheControl, 'no-store');
+    assert.deepEqual(unpaid.body, {
+        workspace_id,
+        enforcement_mode: 'disabled',
+        access_allowed: true,
+        billing_status: 'unpaid',
+        billing_provider: 'none',
+        plan_slug: null,
+        grace_ends_at: null,
+        current_period_end: null,
+        cancel_at_period_end: false,
+        has_customer_portal: false,
+        plans: [
+            {
+                slug: 'hosted_monthly', name: 'Hosted Storage Monthly', price_cents: 500,
+                currency: 'USD', interval: 'month', display_price: '$5/month',
+                apple_product_id: 'monthly',
+            },
+            {
+                slug: 'hosted_yearly', name: 'Hosted Storage Yearly', price_cents: 1500,
+                currency: 'USD', interval: 'year', display_price: '$15/year',
+                apple_product_id: 'yearly_hosted_storage',
+            },
+        ],
+    });
+    return unpaid.body;
+}
+
+async function checkHostedApplePurchases(call, provisionPath) {
+    for (const [environment, productId, expected] of [
+        ['Production', 'monthly', 200],
+        ['Sandbox', 'monthly', 200],
+        ['Sandbox', 'yearly_hosted_storage', 200],
+        ['Xcode', 'monthly', 400],
+        ['Sandbox', 'unrecognized_product', 400],
+    ]) {
+        const { body: workspace } = await call(provisionPath, null, {});
+        const unpaid = await checkHostedBillingStatus(call, workspace);
+        const verified = await call('/api/billing/apple/transaction', workspace.ingest_token, {
+            signed_transaction: ['synthetic-subscription', environment, productId].join(':'),
+        });
+        assert.equal(verified.status, expected, environment + ':' + productId);
+        const status = await call(billingStatusPath, workspace.ingest_token);
+        assert.equal(status.status, 200);
+        assert.deepEqual(status.body, expected === 400 ? unpaid : {
+            ...unpaid,
+            billing_status: 'active',
+            billing_provider: 'apple',
+            current_period_end: verified.body.plus_expires_at.replace(/Z$/, '+00:00'),
+        });
+    }
+}
 
 async function migrations(db, path, through = Infinity) {
     const folder = new URL(path, import.meta.url);
@@ -150,6 +218,7 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
                 body: body === undefined ? undefined : JSON.stringify(body),
             });
             return { status: response.status, body: await response.json(),
+                cacheControl: response.headers.get('Cache-Control'),
                 retryAfter: response.headers.get('Retry-After'),
                 usage: JSON.parse(response.headers.get('X-Synthetic-Usage')) };
         }
@@ -190,6 +259,11 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         assert.equal(await routedTo(DIRECTORY, old.workspace_id), 'DB');
         await setRoutingActive(DIRECTORY, true);
         assert.equal((await call(planPath, old.ingest_token)).body.state, 'plus');
+        const oldBilling = await call(billingStatusPath, old.ingest_token);
+        assert.equal(oldBilling.status, 200);
+        assert.equal(oldBilling.body.billing_status, 'active');
+        assert.equal(oldBilling.body.billing_provider, 'apple');
+        assert.equal(oldBilling.body.current_period_end, null);
         assert.equal((await call(metricsPath, old.agent_token)).body.items.length, live.length);
         assert.equal((await call(ingestPath, old.ingest_token, exportBody({}))).status, 503);
         assert.equal((await call(provisionPath, null, {}, 'SHARD_1,SHARD_2')).status, 503);
@@ -214,6 +288,7 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
             async drain() {
                 for (const [path, token, body] of [
                     [metricsPath, old.agent_token],
+                    [billingStatusPath, old.ingest_token],
                     [ingestPath, old.ingest_token, exportBody({})],
                     ['/api/hosted/agent-token', old.ingest_token, {}],
                     ['/api/billing/apple/transaction', old.ingest_token, {}],
@@ -229,6 +304,7 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
                     200);
                 assert.equal((await call(metricsPath, fresh.body.agent_token)).status, 200);
                 assert.equal((await call(metricsPath, neighbor.agent_token)).status, 200);
+                assert.equal((await call(billingStatusPath, neighbor.ingest_token)).status, 200);
                 await DB.prepare('UPDATE workspaces SET label=? WHERE id=?')
                     .bind('synthetic racing write', old.workspace_id).run();
             },
@@ -379,6 +455,9 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
         assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 0);
         assert.equal((await call(ingestPath, reset.body.ingest_token, historicUpload)).status, 200);
         assert.equal(await metricsCount(SHARD_2, reset.body.workspace_id), 1);
+        assert.equal((await call(billingStatusPath, reset.body.ingest_token)).body.billing_status,
+            'unpaid');
+        await checkHostedApplePurchases(call, provisionPath);
     });
 
 test('bootstrap and move from the legacy 0005 schema without deleting source data',
