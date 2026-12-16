@@ -10,6 +10,8 @@ protocol TokenProviding {
     func readHostedIngestToken() throws -> String?
     func readHostedAgentToken() throws -> String?
     func saveHostedAgentToken(_ token: String) throws
+    func readPendingHostedWorkspace() throws -> HostedWorkspaceProvisioningResponse?
+    func savePendingHostedWorkspace(_ workspace: HostedWorkspaceProvisioningResponse?) throws
 }
 
 enum KeychainError: LocalizedError {
@@ -37,6 +39,7 @@ struct KeychainStore: TokenProviding {
     private let service = "com.megabyte0x.HealthSync"
     private let hostedIngestTokenAccount = "hostedIngestToken"
     private let hostedAgentTokenAccount = "hostedAgentToken"
+    private let pendingHostedWorkspaceAccount = "pendingHostedWorkspace"
 
     func readUploadToken(id: UUID) throws -> String? {
         try readToken(account: "uploadToken.\(id.uuidString)")
@@ -68,6 +71,20 @@ struct KeychainStore: TokenProviding {
 
     func saveHostedAgentToken(_ token: String) throws {
         try saveToken(token, account: hostedAgentTokenAccount)
+    }
+
+    func readPendingHostedWorkspace() throws -> HostedWorkspaceProvisioningResponse? {
+        guard let value = try readToken(account: pendingHostedWorkspaceAccount) else { return nil }
+        return try JSONDecoder().decode(HostedWorkspaceProvisioningResponse.self, from: Data(value.utf8))
+    }
+
+    func savePendingHostedWorkspace(_ workspace: HostedWorkspaceProvisioningResponse?) throws {
+        guard let workspace else {
+            try deleteToken(account: pendingHostedWorkspaceAccount)
+            return
+        }
+        let data = try JSONEncoder().encode(workspace)
+        try saveToken(String(decoding: data, as: UTF8.self), account: pendingHostedWorkspaceAccount)
     }
 
     /// Returns the stored token, or nil when the account has none. Every other Keychain status

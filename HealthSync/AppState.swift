@@ -822,6 +822,101 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
+    func createHostedStorageWithAppleIAP(plan: HostedBillingPlanSlug) async -> Bool {
+        await createHostedStorageWithAppleIAP(plan: plan, purchase: purchaseNewHostedPlan)
+    }
+
+    struct HostedOnboardingPurchase {
+        let signedTransaction: String
+        let finish: () async -> Void
+    }
+
+    func createHostedStorageWithAppleIAP(
+        plan: HostedBillingPlanSlug,
+        purchase: (HostedBillingPlanSlug) async throws -> HostedOnboardingPurchase?
+    ) async -> Bool {
+        guard !isSyntheticDiagnosticsFixture, !isBillingBusy,
+              !isSavingSettings, !isTestingConnection, !isBusy || canStopSync else { return false }
+        isBillingBusy = true
+        billingFeedback = nil
+        lastError = nil
+        defer { isBillingBusy = false }
+
+        let transaction: HostedOnboardingPurchase
+        let pendingWorkspace: HostedWorkspaceProvisioningResponse?
+        do {
+            let existingToken = try readUploadToken(for: .hostedHealthSync)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard existingToken?.isEmpty != false else { return false }
+            pendingWorkspace = try keychain.readPendingHostedWorkspace()
+            guard let result = try await purchase(plan) else { return false }
+            transaction = result
+        } catch {
+            lastError = userMessage(from: error)
+            return false
+        }
+
+        let saved = await saveDestination {
+            let client = APIClient(session: apiSession, maxAttempts: 1)
+            let workspace: HostedWorkspaceProvisioningResponse
+            if let pendingWorkspace {
+                workspace = pendingWorkspace
+            } else {
+                workspace = try await client.provisionHostedWorkspace(
+                    baseURL: AppSettings.hostedBackendURL, label: "Personal Health"
+                )
+                try keychain.savePendingHostedWorkspace(workspace)
+            }
+            let verified = try await client.submitAppleBillingTransaction(
+                baseURL: AppSettings.hostedBackendURL, token: workspace.ingestToken,
+                signedTransaction: transaction.signedTransaction
+            )
+            guard verified.state == "plus" else { throw APIClientError.invalidResponse }
+            let stoppedSync = try await applyHostedWorkspace(workspace)
+            await transaction.finish()
+            try? keychain.savePendingHostedWorkspace(nil)
+            return stoppedSync
+        }
+        if saved { await refreshHostedBillingStatus() }
+        return saved
+    }
+
+    private func purchaseNewHostedPlan(
+        _ plan: HostedBillingPlanSlug
+    ) async throws -> HostedOnboardingPurchase? {
+        for await result in Transaction.unfinished {
+            if case .verified(let transaction) = result, transaction.productID == plan.appleProductID,
+               transaction.revocationDate == nil, let expiration = transaction.expirationDate,
+               expiration > .now {
+                return HostedOnboardingPurchase(signedTransaction: result.jwsRepresentation) {
+                    await transaction.finish()
+                }
+            }
+        }
+        guard let product = try await Product.products(for: [plan.appleProductID]).first else {
+            lastError = "App Store plan \(plan.priceLabel) is not available yet."
+            return nil
+        }
+        switch try await product.purchase() {
+        case .success(let result):
+            guard case .verified(let transaction) = result else {
+                lastError = "Apple could not verify this purchase."
+                return nil
+            }
+            return HostedOnboardingPurchase(signedTransaction: result.jwsRepresentation) {
+                await transaction.finish()
+            }
+        case .userCancelled:
+            return nil
+        case .pending:
+            lastError = "Purchase is pending approval. Try again once approved."
+            return nil
+        @unknown default:
+            return nil
+        }
+    }
+
+    @discardableResult
     func createHostedStorage() async -> Bool {
         let saved = await saveDestination { try await createHostedWorkspace() }
         if saved { await refreshHostedBillingStatus() }

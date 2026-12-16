@@ -262,13 +262,11 @@ struct OnboardingDestinationView: View {
     }
 
     private func handleHostedSelection() async {
-        let ready: Bool
-        if appState.hasHostedIngestToken {
-            ready = await appState.useHostedStorage()
-        } else {
-            ready = await appState.createHostedStorage()
+        guard appState.hasHostedIngestToken else {
+            confirmedHosted = await appState.createHostedStorageWithAppleIAP(plan: selectedHostedPlan)
+            return
         }
-        guard ready else { return }
+        guard await appState.useHostedStorage() else { return }
 
         guard let billing = await appState.refreshHostedBillingStatus() else {
             appState.lastError = "Could not verify hosted storage billing status. Try again."
