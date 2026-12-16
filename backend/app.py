@@ -8,10 +8,12 @@ decision lives in `auth.py`.
 
 from __future__ import annotations
 
+from asyncio import to_thread, wait_for
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import datetime
 import secrets
+from threading import Lock
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
@@ -72,6 +74,7 @@ SYNC_PAYLOAD_TOO_LARGE_STATUS_CODE = 413
 PAGE_OFFSET_MIN = 0
 # A page always holds at least one item, so `limit=0` is rejected with 422.
 PAGE_LIMIT_MIN = 1
+READINESS_TIMEOUT_SECONDS = 2.5
 
 
 @dataclass(frozen=True)
@@ -104,7 +107,7 @@ def create_app(
     app = FastAPI(title="HealthSync Backend", version="1.0.0")
     dependencies = create_app_dependencies(settings, session_factory)
 
-    create_app_register_status_routes(app, dependencies)
+    create_app_register_status_routes(app, session_factory)
     create_app_register_hosted_routes(app, settings, dependencies)
     create_app_register_upload_routes(app, dependencies)
     create_app_register_self_hosted_read_routes(app, settings, dependencies)
@@ -183,16 +186,31 @@ def require_hosted_workspace(settings: Settings, auth: AuthContext) -> None:
         raise invalid_bearer_token_error()
 
 
-def create_app_register_status_routes(app: FastAPI, dependencies: AppDependencies) -> None:
+def create_app_register_status_routes(
+    app: FastAPI, session_factory: sessionmaker[Session]
+) -> None:
+    probe_lock = Lock()
+
+    def probe() -> bool:
+        # A timed-out caller may leave a driver call running; allow only one probe at a time.
+        if not probe_lock.acquire(blocking=False):
+            return False
+        try:
+            with session_factory() as db:
+                return readiness_check(db)
+        finally:
+            probe_lock.release()
+
     @app.get("/health")
     def health() -> dict[str, bool]:
         return {"ok": True}
 
     @app.get("/ready")
-    def ready(
-        response: Response, db: Session = Depends(dependencies.get_db)
-    ) -> dict[str, bool]:
-        ok = readiness_check(db)
+    async def ready(response: Response) -> dict[str, bool]:
+        try:
+            ok = await wait_for(to_thread(probe), timeout=READINESS_TIMEOUT_SECONDS)
+        except TimeoutError:
+            ok = False
         if not ok:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {"ok": ok}

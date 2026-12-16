@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
@@ -124,6 +126,32 @@ def test_readiness_reports_database_failure_and_recovery(tmp_path: Path) -> None
     recovered = client.get("/ready")
     assert recovered.status_code == 200
     assert recovered.json() == {"ok": True}
+
+
+def test_readiness_deadline_includes_pool_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("backend.app.READINESS_TIMEOUT_SECONDS", 0.2)
+    with make_client(tmp_path) as client:
+        engine = client.app.state.session_factory.kw["bind"]
+        release_checkout = Event()
+        checkouts = []
+
+        def stall_checkout(*_args: object) -> None:
+            checkouts.append(1)
+            if not release_checkout.wait(timeout=5):
+                raise AssertionError("The checkout outlasted the readiness response.")
+
+        event.listen(engine, "checkout", stall_checkout)
+        try:
+            for _ in range(2):
+                response = client.get("/ready")
+                assert response.status_code == 503
+                assert response.json() == {"ok": False}
+            assert checkouts == [1], "A second probe must not join a stalled checkout."
+            assert client.get("/health").status_code == 200
+        finally:
+            release_checkout.set()
 
 
 def test_sync_requires_bearer_token(tmp_path: Path) -> None:
