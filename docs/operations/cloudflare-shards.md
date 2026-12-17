@@ -86,6 +86,12 @@ For the approved rollout the databases already exist and the shard schemas are i
 
    New requests for just that workspace return `503` with `Retry-After` while its route is `moving`; other workspaces stay available. The mover takes a source fingerprint, locks admission, waits two minutes, and requires that every admitted Worker request has completed before comparing a second source fingerprint. Request admissions do not expire: a wall-clock delay alone is not proof of drain. An undrained or stranded admission is a stop condition; do not remove a record without independent evidence that its request terminated. The mover also compares the source stream during copy to the drained fingerprint. Schedule using drain and the additional source scans, not copy throughput alone. This protocol assumes the original D1 has no external writers; do not re-enable legacy writes or provisioning. Verify each moved route and upload availability before starting the next move. Stop on any failure or runbook discrepancy.
 
+   For a large backlog, `move-retain-source-many` runs the same per-workspace protocol for several workspaces at once from a plan file with one `WORKSPACE TARGET` per line (at most 16 at a time). Size the plan against each destination's headroom before starting. It prints one JSON line per finished move and starts no new move after the first failure; moves already running finish. Treat any failed line as a stop condition and handle that workspace as an interrupted move below. Verify routes and upload availability for the batch once it ends.
+
+   ```sh
+   node cloudflare/scripts/shard-admin.mjs --team-approved-remote "$admin_cfg" move-retain-source-many "$plan_file" 8
+   ```
+
 5. Once all moves and upload checks are complete, have the issuing principal revoke the temporary scoped token. Confirm the revoked token is rejected using a read-only verification request, then remove its local file. Do not log the token or use a failed revocation as evidence it is inactive.
 
 ### Interruption and rollback
