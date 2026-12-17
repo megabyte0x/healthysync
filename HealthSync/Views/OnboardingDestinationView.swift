@@ -57,15 +57,7 @@ struct OnboardingDestinationView: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Where should your health data go?")
-                            .font(.title2.weight(.bold))
-                        Text(OnboardingDestinationCopy.intro)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.bottom, 4)
+                    header
 
                     DestinationOptionCard(
                         title: StorageMode.customBackend.label,
@@ -123,6 +115,18 @@ struct OnboardingDestinationView: View {
         .navigationTitle("Storage Destination")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isBusy)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Where should your health data go?")
+                .font(.title2.weight(.bold))
+            Text(OnboardingDestinationCopy.intro)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.bottom, 4)
     }
 
     private var ownBackendForm: some View {
@@ -263,7 +267,9 @@ struct OnboardingDestinationView: View {
 
     private func handleHostedSelection() async {
         guard appState.hasHostedIngestToken else {
-            confirmedHosted = await appState.createHostedStorageWithAppleIAP(plan: selectedHostedPlan)
+            confirmedHosted = await appState.createHostedStorageWithAppleIAP(
+                plan: selectedHostedPlan
+            )
             return
         }
         guard await appState.useHostedStorage() else { return }

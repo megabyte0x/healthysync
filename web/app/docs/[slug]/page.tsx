@@ -100,7 +100,11 @@ function Block({ block }: { block: DocBlock }) {
       return <ul>{block.items.map((item) => <li key={item}>{item}</li>)}</ul>;
     }
     case "steps": {
-      return <ol className="docs-steps">{block.items.map((item) => <li key={item}>{item}</li>)}</ol>;
+      return (
+        <ol className="docs-steps">
+          {block.items.map((item) => <li key={item}>{item}</li>)}
+        </ol>
+      );
     }
     case "callout": {
       return (

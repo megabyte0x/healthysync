@@ -257,7 +257,8 @@ export const guides: Guide[] = [
               ["Sync Now", "Opens HealthSync and runs an incremental sync."],
               ["Sync Now in Background", "Requests the same incremental sync without opening " +
                 "HealthSync. iOS can require an unlock or skip an automation, and HealthKit " +
-                "may block reads if the phone locks. A Shortcuts trigger does not guarantee delivery."],
+                "may block reads if the phone locks. A Shortcuts trigger does not guarantee " +
+                "delivery."],
               ["Get Last Sync Status", "Returns the timestamp and result of the most recent " +
                 "recorded finished sync, regardless of how it started. It does not start " +
                 "a sync or return health records, credentials, or server addresses."]
