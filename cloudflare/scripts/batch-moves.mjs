@@ -1,6 +1,22 @@
 import { moveWorkspace } from './workspace-migration.mjs';
 
 const concurrencyMax = 16;
+const attemptsMax = 4;
+const transient = /D1_ERROR|Network connection lost|fetch failed|ECONNRESET|ETIMEDOUT/;
+
+// Retries a move after a transport failure. Retained moves resume from the
+// recorded move and copied prefix, so a retry never repeats a finished flip.
+async function moveWithRetry(move, env, id, target, options) {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await move(env, id, 'DB', target, { ...options, retainSource: true });
+        } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            if (attempt >= attemptsMax || !transient.test(message)) throw error;
+            await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+        }
+    }
+}
 
 // Parses lines of "WORKSPACE TARGET"; blank lines and # comments are ignored.
 export function parsePlan(text) {
@@ -34,8 +50,7 @@ export async function moveMany(env, plan, concurrency,
         while (!failed && next < plan.length) {
             const { id, target } = plan[next++];
             try {
-                const result = await move(env, id, 'DB', target,
-                    { ...options, retainSource: true });
+                const result = await moveWithRetry(move, env, id, target, options);
                 results.push({ id, target, state: result.state });
                 report({ id, target, state: result.state, done: results.length });
             } catch (error) {

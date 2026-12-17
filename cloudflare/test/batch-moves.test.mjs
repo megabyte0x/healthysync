@@ -49,3 +49,21 @@ test('batched retained moves start nothing new after a failure', async () => {
         message: 'Row count or checksum mismatch: health_metrics',
     });
 });
+
+test('batched retained moves retry transport failures but not verification failures', async () => {
+    const calls = new Map();
+    const move = async (env, id) => {
+        calls.set(id, (calls.get(id) ?? 0) + 1);
+        if (id === 'wk_flaky' && calls.get(id) === 1) {
+            throw new Error('D1_ERROR: Network connection lost.');
+        }
+        if (id === 'wk_bad') throw new Error('Row count or checksum mismatch: health_metrics');
+        return { state: 'complete' };
+    };
+    const flaky = await moveMany({}, [{ id: 'wk_flaky', target: 'SHARD_1' }], 1, { move });
+    assert.equal(flaky.failed, false);
+    assert.equal(calls.get('wk_flaky'), 2);
+    const bad = await moveMany({}, [{ id: 'wk_bad', target: 'SHARD_1' }], 1, { move });
+    assert.equal(bad.failed, true);
+    assert.equal(calls.get('wk_bad'), 1);
+});
