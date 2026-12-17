@@ -885,7 +885,8 @@ final class AppState: ObservableObject {
         _ plan: HostedBillingPlanSlug
     ) async throws -> HostedOnboardingPurchase? {
         for await result in Transaction.unfinished {
-            if case .verified(let transaction) = result, transaction.productID == plan.appleProductID,
+            if case .verified(let transaction) = result,
+               transaction.productID == plan.appleProductID,
                transaction.revocationDate == nil, let expiration = transaction.expirationDate,
                expiration > .now {
                 return HostedOnboardingPurchase(signedTransaction: result.jwsRepresentation) {
