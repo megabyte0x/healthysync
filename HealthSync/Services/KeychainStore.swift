@@ -75,7 +75,9 @@ struct KeychainStore: TokenProviding {
 
     func readPendingHostedWorkspace() throws -> HostedWorkspaceProvisioningResponse? {
         guard let value = try readToken(account: pendingHostedWorkspaceAccount) else { return nil }
-        return try JSONDecoder().decode(HostedWorkspaceProvisioningResponse.self, from: Data(value.utf8))
+        return try JSONDecoder().decode(
+            HostedWorkspaceProvisioningResponse.self, from: Data(value.utf8)
+        )
     }
 
     func savePendingHostedWorkspace(_ workspace: HostedWorkspaceProvisioningResponse?) throws {
