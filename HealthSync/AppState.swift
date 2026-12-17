@@ -1222,6 +1222,66 @@ final class AppState: ObservableObject {
         }
     }
 
+    func redeemHostedLicense(_ licenseKey: String) async -> Bool {
+        guard !isSyntheticDiagnosticsFixture, !isBillingBusy else { return false }
+        let key = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        isBillingBusy = true
+        billingFeedback = nil
+        lastError = nil
+        defer { isBillingBusy = false }
+
+        let client = APIClient(session: apiSession, maxAttempts: 1)
+        do {
+            if let token = hostedIngestTokenForBilling() {
+                hostedBillingStatus = try await client.redeemHostedLicense(
+                    baseURL: AppSettings.hostedBackendURL, token: token, licenseKey: key
+                )
+                if settings.storageMode != .hostedHealthSync {
+                    guard await useHostedStorage() else { return false }
+                }
+            } else {
+                var redemptionError: Error?
+                let saved = await saveDestination {
+                    let workspace: HostedWorkspaceProvisioningResponse
+                    if let pending = try keychain.readPendingHostedWorkspace() {
+                        workspace = pending
+                    } else {
+                        workspace = try await client.provisionHostedWorkspace(
+                            baseURL: AppSettings.hostedBackendURL, label: "Personal Health"
+                        )
+                        try keychain.savePendingHostedWorkspace(workspace)
+                    }
+                    let status: HostedBillingStatusResponse
+                    do {
+                        status = try await client.redeemHostedLicense(
+                            baseURL: AppSettings.hostedBackendURL,
+                            token: workspace.ingestToken, licenseKey: key
+                        )
+                    } catch {
+                        redemptionError = error
+                        throw error
+                    }
+                    let stoppedSync = try await applyHostedWorkspace(workspace)
+                    hostedBillingStatus = status
+                    try? keychain.savePendingHostedWorkspace(nil)
+                    return stoppedSync
+                }
+                if let redemptionError { throw redemptionError }
+                guard saved else { return false }
+            }
+            billingFeedback = HealthActionFeedback(kind: .success, message: "License redeemed.")
+            return true
+        } catch APIClientError.serverRejected(422) {
+            lastError = "This license isn't active. Check the key in your purchase email."
+        } catch APIClientError.serverRejected(409) {
+            lastError = "This license is already redeemed or this workspace has a subscription."
+        } catch {
+            lastError = "Could not redeem your license. Try again."
+        }
+        return false
+    }
+
     private func handleApplePurchaseResult(
         _ result: Product.PurchaseResult,
         token: String

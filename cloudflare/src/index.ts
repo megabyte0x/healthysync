@@ -11,6 +11,7 @@ import {
     isPlanSlug,
     isSubscriptionWebhookType,
     mapCheckoutPaymentStatus,
+    planSlugForProductId,
     productIdForPlan,
     validatedReturnUrl,
     webhookMaxBytes,
@@ -213,6 +214,16 @@ async function routePost(service: Service, path: string, state: RequestState) {
         state.route = 'billing_checkout';
         return billingCheckout(service, await jsonBody(request));
     }
+    if (path === '/api/hosted/billing/license-checkout') {
+        state.route = 'license_checkout';
+        await admit(env.PROVISION_LIMITER, request.headers.get('CF-Connecting-IP') || 'unknown');
+        return licenseCheckout(service, await jsonBody(request));
+    }
+    if (path === '/api/hosted/billing/redeem-license') {
+        state.route = 'license_redeem';
+        const auth = await authenticate(service, 'ingest');
+        return redeemLicense(service, auth, await jsonBody(request));
+    }
     if (path === '/api/hosted/billing/portal') {
         state.route = 'billing_portal';
         return billingPortal(service, await jsonBody(request));
@@ -325,10 +336,16 @@ async function resolvePlan(service: Service, auth: RoutedAuth) {
         service.env,
         appleExpiresAt,
     );
-    const effectiveExpiry = dodoDecision.billing_provider === 'dodo' &&
-        (dodoDecision.billing_status === 'active' || dodoDecision.billing_status === 'past_due')
-        ? (dodoDecision.current_period_end ?? 'lifetime')
-        : appleExpiresAt;
+    let effectiveExpiry = appleExpiresAt;
+    if (dodoDecision.billing_provider === 'dodo') {
+        if (dodoDecision.billing_status === 'active') {
+            effectiveExpiry = dodoDecision.current_period_end ?? 'lifetime';
+        } else if (dodoDecision.billing_status === 'past_due') {
+            effectiveExpiry = 'lifetime';
+        } else if (dodoDecision.billing_status === 'cancelled' && dodoDecision.cancel_at_period_end) {
+            effectiveExpiry = dodoDecision.current_period_end ?? appleExpiresAt;
+        }
+    }
     return planState(createdAt, effectiveExpiry, service.env.PAYWALL_LAUNCH_AT);
 }
 
@@ -640,6 +657,128 @@ async function billingCheckout(service: Service, payload: Row) {
     };
 }
 
+async function licenseCheckout(service: Service, payload: Row) {
+    if (service.env.DODO_LICENSE_CHECKOUT_ENABLED !== 'true') {
+        throw new HttpError(503, 'Web checkout is not available yet');
+    }
+    if (!isPlanSlug(payload.plan)) {
+        throw new HttpError(400, 'Unknown hosted billing plan');
+    }
+    const productId = productIdForPlan(service.env, payload.plan);
+    if (typeof payload.return_url !== 'string' || !payload.return_url.endsWith('/billing/success')) {
+        throw new HttpError(400, 'Unsupported return_url');
+    }
+    const returnUrl = validatedReturnUrl(service.env, payload.return_url);
+    const client = createDodoClient(service.env, { requireApiKey: true });
+    let session;
+    try {
+        session = await client.checkoutSessions.create({
+            product_cart: [{ product_id: productId, quantity: 1 }],
+            return_url: returnUrl,
+        });
+    } catch {
+        throw new HttpError(502, 'Could not start checkout session');
+    }
+    if (!session.checkout_url) {
+        throw new HttpError(502, 'Checkout provider returned an incomplete session');
+    }
+    return { checkout_url: session.checkout_url };
+}
+
+async function redeemLicense(service: Service, auth: RoutedAuth, payload: Row) {
+    const key = typeof payload.license_key === 'string' ? payload.license_key.trim() : '';
+    if (!key || key.length > 256) {
+        throw new HttpError(400, 'Enter the license key from your purchase email');
+    }
+    const keyHash = await tokenHash('dodo-license:' + key, service.secret);
+    const existing = await service.billing.licenseClaim(keyHash);
+    const conflict = new HttpError(409, 'This license is already redeemed or the workspace has a subscription');
+    const invalid = new HttpError(422, 'This is not an active HealthSync Plus license');
+    if (existing && existing.billing_id !== auth.billingId) {
+        throw conflict;
+    }
+    const client = createDodoClient(service.env, { requireApiKey: true });
+    let newInstanceId: string | undefined;
+    try {
+        const validation = await client.licenses.validate({
+            license_key: key,
+            ...(existing ? { license_key_instance_id: existing.instance_id } : {}),
+        });
+        if (!validation.valid) {
+            throw invalid;
+        }
+        if (existing) {
+            const row = await service.billing.dodoSubscription(auth.billingId);
+            if (row?.dodo_subscription_id !== existing.subscription_id ||
+                (row.billing_status === 'active' && row.current_period_end &&
+                    row.current_period_end <= now()) ||
+                (row.billing_status !== 'active' && row.billing_status !== 'past_due')) {
+                throw invalid;
+            }
+            return entitlementForAuth(service, auth);
+        }
+        const instance = await client.licenses.activate({ license_key: key, name: auth.billingId },
+            { maxRetries: 0 });
+        newInstanceId = instance.id;
+        if (!newInstanceId || !instance.license_key_id) {
+            throw invalid;
+        }
+        const license = await client.licenseKeys.retrieve(instance.license_key_id);
+        const plan = planSlugForProductId(service.env, license.product_id);
+        if (!plan || license.source !== 'auto' || license.status !== 'active' ||
+            !license.subscription_id || !license.customer_id) {
+            throw invalid;
+        }
+        const subscription = await client.subscriptions.retrieve(license.subscription_id);
+        const fields = extractWebhookSubscriptionFields('', subscription as unknown as Row, service.env);
+        const at = now();
+        if (fields.subscriptionId !== license.subscription_id ||
+            fields.productId !== license.product_id || fields.customerId !== license.customer_id ||
+            (fields.billingStatus !== 'active' && fields.billingStatus !== 'past_due') ||
+            !fields.currentPeriodEnd ||
+            (fields.billingStatus === 'active' && fields.currentPeriodEnd <= at)) {
+            throw invalid;
+        }
+        const owner = await service.billing.resolveWebhookBillingId(
+            fields.metadataBillingId, fields.subscriptionId,
+        );
+        if (owner && owner !== auth.billingId) {
+            throw conflict;
+        }
+        const claimed = await service.billing.claimLicense(keyHash, newInstanceId, {
+            billing_id: auth.billingId,
+            billing_status: fields.billingStatus,
+            plan_slug: plan,
+            dodo_customer_id: fields.customerId,
+            dodo_subscription_id: fields.subscriptionId,
+            dodo_product_id: fields.productId,
+            grace_ends_at: null,
+            current_period_end: fields.currentPeriodEnd,
+            cancel_at_period_end: fields.cancelAtPeriodEnd,
+            updated_at: at,
+        });
+        if (!claimed) {
+            throw conflict;
+        }
+        newInstanceId = undefined;
+    } catch (error) {
+        if (newInstanceId) {
+            await client.licenses.deactivate({
+                license_key: key, license_key_instance_id: newInstanceId,
+            }).catch(() => {});
+        }
+        if (error instanceof HttpError) {
+            throw error;
+        }
+        const status = record(error) ? error.status : null;
+        if (status === 400 || status === 404 || status === 422) {
+            throw invalid;
+        }
+        throw new HttpError(502, 'Could not verify the license with Dodo Payments. Try again.');
+    }
+    return entitlementForAuth(service, auth);
+}
+
 async function billingCheckoutStatus(service: Service, sessionId: string) {
     const auth = await authenticate(service, 'ingest');
     const owned = await service.billing.checkoutSession(auth.billingId, sessionId);
@@ -745,8 +884,23 @@ async function verifyDodoWebhook(
 
 async function dodoWebhook(service: Service) {
     const { webhookId, type, data } = await verifyDodoWebhook(service);
+    if (await service.billing.hasDodoWebhook(webhookId)) {
+        return { received: true, duplicate: true };
+    }
     const receivedAt = now();
     if (!isSubscriptionWebhookType(type)) {
+        let refundedSubscriptionIds: string[] = [];
+        if (type === 'refund.succeeded' && data.is_partial === false &&
+            typeof data.payment_id === 'string' && data.payment_id) {
+            const client = createDodoClient(service.env, { requireApiKey: true });
+            try {
+                const payment = await client.payments.retrieve(data.payment_id);
+                refundedSubscriptionIds = payment.subscription_ids ??
+                    (payment.subscription_id ? [payment.subscription_id] : []);
+            } catch {
+                throw new HttpError(503, 'Could not verify refunded payment');
+            }
+        }
         const res = await service.billing.applyDodoWebhookEvent({
             webhookId,
             eventType: type,
@@ -754,6 +908,7 @@ async function dodoWebhook(service: Service) {
             billingId: null,
             dodoRow: null,
             receivedAt,
+            refundedSubscriptionIds,
         });
         return { received: true, duplicate: res.duplicate };
     }

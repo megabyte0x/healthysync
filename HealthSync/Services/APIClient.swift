@@ -446,6 +446,23 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
         return request
     }
 
+    static func makeHostedLicenseRedemptionRequest(
+        baseURL: String, token: String, licenseKey: String
+    ) throws -> URLRequest {
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else { throw APIClientError.missingToken }
+        let endpoint = try validatedRootURL(from: baseURL)
+            .appendingPathComponent("api")
+            .appendingPathComponent("hosted")
+            .appendingPathComponent("billing")
+            .appendingPathComponent("redeem-license")
+        var request = postRequest(url: endpoint, timeoutSeconds: hostedRequestTimeoutSeconds)
+        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try hostedRequestEncoder().encode(["license_key": licenseKey])
+        return request
+    }
+
     /// Builds a POST request with an explicit cache policy and timeout. The cache policy is the
     /// protocol default, written out so that the request never depends on Foundation's default.
     private static func postRequest(url: URL, timeoutSeconds: TimeInterval) -> URLRequest {
@@ -663,6 +680,15 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
             baseURL: baseURL, token: token, signedTransaction: signedTransaction
         )
         return try await hostedResponse(AppleHostedPlanResponse.self, for: request)
+    }
+
+    func redeemHostedLicense(
+        baseURL: String, token: String, licenseKey: String
+    ) async throws -> HostedBillingStatusResponse {
+        let request = try Self.makeHostedLicenseRedemptionRequest(
+            baseURL: baseURL, token: token, licenseKey: licenseKey
+        )
+        return try await hostedResponse(HostedBillingStatusResponse.self, for: request)
     }
 
     /// Sends one hosted workspace request once, without retries, and decodes the response. A

@@ -19,6 +19,7 @@ const navLinks = [
   { href: "/#how-it-works", label: "How it works" },
   { href: "/#features", label: "Features" },
   { href: "/#developers", label: "Developers" },
+  { href: "/billing", label: "Plus" },
   { href: "/docs", label: "Docs" },
   { href: "/support", label: "Support" }
 ];
@@ -60,6 +61,7 @@ const footerColumns = [
       { href: "/#how-it-works", label: "How it works" },
       { href: "/#features", label: "Features" },
       { href: "/#data-types", label: "What syncs" },
+      { href: "/billing", label: "HealthSync Plus" },
       { href: APP_STORE_URL, label: "App Store" }
     ]
   },

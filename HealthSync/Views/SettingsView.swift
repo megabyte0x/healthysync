@@ -198,6 +198,7 @@ struct SettingsView: View {
     @State private var isSupportPromptPresented = false
     @State private var isResetHostedStorageConfirmationPresented = false
     @State private var isUseHostedStorageConfirmationPresented = false
+    @State private var isLicenseRedemptionPresented = false
     @State private var storageModeDraft: StorageMode?
     @State private var backendURLDraft: String?
     @State private var tokenDraft = ""
@@ -240,6 +241,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $isSupportPromptPresented) {
                 SupportDevelopmentSheet(prompt: .current)
+            }
+            .sheet(isPresented: $isLicenseRedemptionPresented) {
+                HostedLicenseRedemptionSheet()
             }
             .alert("Use hosted storage?", isPresented: $isUseHostedStorageConfirmationPresented) {
                 Button("Use hosted storage") {
@@ -1045,6 +1049,14 @@ struct SettingsView: View {
             hostedStorageStatus
 
             hostedBillingControls
+
+            Button {
+                isLicenseRedemptionPresented = true
+            } label: {
+                Label("Have a license key?", systemImage: "key")
+            }
+            .buttonStyle(SettingsActionButtonStyle(color: .secondary, filled: false))
+            .disabled(destinationControlsDisabled || appState.isBillingBusy)
 
             hostedStorageSetupButton
 

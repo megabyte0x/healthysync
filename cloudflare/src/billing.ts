@@ -4,6 +4,7 @@ import { workspacesPerSubscription } from './release';
 import { HttpError, now, type Row } from './store';
 
 type Entitlement = ReturnType<typeof entitlement>;
+type LicenseClaim = { billing_id: string; instance_id: string; subscription_id: string };
 
 export class Billing {
     constructor(private db: D1Database) {}
@@ -166,6 +167,15 @@ export class Billing {
         metadataId: string | null,
         subscriptionId: string | null,
     ): Promise<string | null> {
+        if (subscriptionId) {
+            const bySub = await this.db.prepare(
+                'SELECT billing_id FROM dodo_subscriptions WHERE dodo_subscription_id=? ' +
+                'UNION ALL SELECT billing_id FROM dodo_license_claims WHERE subscription_id=?',
+            ).bind(subscriptionId, subscriptionId).first<{ billing_id: string }>();
+            if (bySub) {
+                return bySub.billing_id;
+            }
+        }
         if (metadataId) {
             const direct = await this.db.prepare(
                 'SELECT id FROM billing_workspaces WHERE id=?',
@@ -180,15 +190,55 @@ export class Billing {
                 return mapped.billing_id;
             }
         }
-        if (subscriptionId) {
-            const bySub = await this.db.prepare(
-                'SELECT billing_id FROM dodo_subscriptions WHERE dodo_subscription_id=?',
-            ).bind(subscriptionId).first<{ billing_id: string }>();
-            if (bySub) {
-                return bySub.billing_id;
-            }
-        }
         return null;
+    }
+
+    async licenseClaim(keyHash: string) {
+        return this.db.prepare(
+            'SELECT billing_id,instance_id,subscription_id FROM dodo_license_claims ' +
+            'WHERE key_hash=?',
+        ).bind(keyHash).first<LicenseClaim>();
+    }
+
+    async claimLicense(keyHash: string, instanceId: string, r: DodoSubscriptionRow) {
+        const [claim] = await this.db.batch([
+            this.db.prepare(
+                'INSERT OR IGNORE INTO dodo_license_claims ' +
+                '(key_hash,instance_id,subscription_id,billing_id) SELECT ?,?,?,? ' +
+                'WHERE NOT EXISTS (SELECT 1 FROM dodo_refunded_subscriptions WHERE subscription_id=?) ' +
+                'AND NOT EXISTS (SELECT 1 FROM dodo_subscriptions WHERE ' +
+                '(dodo_subscription_id=? AND billing_id<>?) OR ' +
+                '(billing_id=? AND dodo_subscription_id<>? AND (' +
+                "billing_status='past_due' OR (billing_status='active' AND " +
+                '(current_period_end IS NULL OR current_period_end>?)) OR ' +
+                "(billing_status='cancelled' AND cancel_at_period_end=1 AND current_period_end>?))))",
+            ).bind(keyHash, instanceId, r.dodo_subscription_id, r.billing_id,
+                r.dodo_subscription_id, r.dodo_subscription_id, r.billing_id, r.billing_id,
+                r.dodo_subscription_id, r.updated_at, r.updated_at),
+            this.db.prepare(
+                'INSERT INTO dodo_subscriptions ' +
+                '(billing_id,billing_status,plan_slug,dodo_customer_id,dodo_subscription_id,' +
+                'dodo_product_id,current_period_end,cancel_at_period_end,updated_at) ' +
+                'SELECT ?,?,?,?,?,?,?,?,? FROM dodo_license_claims ' +
+                'WHERE key_hash=? AND instance_id=? ' +
+                'ON CONFLICT(billing_id) DO UPDATE SET ' +
+                'billing_status=excluded.billing_status,plan_slug=excluded.plan_slug,' +
+                'dodo_customer_id=excluded.dodo_customer_id,' +
+                'dodo_subscription_id=excluded.dodo_subscription_id,' +
+                'dodo_product_id=excluded.dodo_product_id,' +
+                'current_period_end=excluded.current_period_end,' +
+                'cancel_at_period_end=excluded.cancel_at_period_end,updated_at=excluded.updated_at',
+            ).bind(r.billing_id, r.billing_status, r.plan_slug, r.dodo_customer_id,
+                r.dodo_subscription_id, r.dodo_product_id, r.current_period_end,
+                r.cancel_at_period_end, r.updated_at, keyHash, instanceId),
+        ]);
+        return claim.meta.changes === 1;
+    }
+
+    async hasDodoWebhook(webhookId: string) {
+        return !!await this.db.prepare(
+            'SELECT 1 FROM dodo_webhook_events WHERE webhook_id=?',
+        ).bind(webhookId).first();
     }
 
     async applyDodoWebhookEvent(input: {
@@ -198,6 +248,7 @@ export class Billing {
         billingId: string | null;
         dodoRow: DodoSubscriptionRow | null;
         receivedAt: string;
+        refundedSubscriptionIds?: string[];
     }): Promise<{ duplicate: boolean }> {
         const statements: D1PreparedStatement[] = [
             this.db.prepare(
@@ -212,13 +263,27 @@ export class Billing {
                 input.receivedAt,
             ),
         ];
+        for (const id of input.refundedSubscriptionIds ?? []) {
+            statements.push(
+                this.db.prepare(
+                    'INSERT OR IGNORE INTO dodo_refunded_subscriptions VALUES (?)',
+                ).bind(id),
+                this.db.prepare(
+                    "UPDATE dodo_subscriptions SET billing_status='expired',cancel_at_period_end=0," +
+                    'updated_at=? WHERE dodo_subscription_id=?',
+                ).bind(input.receivedAt, id),
+            );
+        }
         if (input.dodoRow) {
             const r = input.dodoRow;
             statements.push(this.db.prepare(
                 'INSERT INTO dodo_subscriptions ' +
                 '(billing_id,billing_status,plan_slug,dodo_customer_id,dodo_subscription_id,' +
                 'dodo_product_id,grace_ends_at,current_period_end,cancel_at_period_end,' +
-                'updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ' +
+                'updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS ' +
+                '(SELECT 1 FROM dodo_refunded_subscriptions WHERE subscription_id=?) ' +
+                'AND NOT EXISTS (SELECT 1 FROM dodo_license_claims WHERE subscription_id=? ' +
+                'AND billing_id<>?) ' +
                 'ON CONFLICT(billing_id) DO UPDATE SET ' +
                 'billing_status=excluded.billing_status,' +
                 'plan_slug=COALESCE(excluded.plan_slug,dodo_subscriptions.plan_slug),' +
@@ -234,10 +299,12 @@ export class Billing {
                 'excluded.current_period_end,dodo_subscriptions.current_period_end),' +
                 'cancel_at_period_end=excluded.cancel_at_period_end,' +
                 'updated_at=excluded.updated_at ' +
-                'WHERE dodo_subscriptions.dodo_subscription_id IS NULL ' +
+                'WHERE (dodo_subscriptions.dodo_subscription_id IS NULL ' +
                 'OR dodo_subscriptions.dodo_subscription_id=excluded.dodo_subscription_id ' +
                 "OR excluded.billing_status IN ('active','past_due') " +
-                "OR dodo_subscriptions.billing_status NOT IN ('active','past_due')",
+                "OR dodo_subscriptions.billing_status NOT IN ('active','past_due')) " +
+                'AND (dodo_subscriptions.dodo_subscription_id IS excluded.dodo_subscription_id ' +
+                'OR NOT EXISTS (SELECT 1 FROM dodo_license_claims WHERE subscription_id=?))',
             ).bind(
                 r.billing_id,
                 r.billing_status,
@@ -249,6 +316,10 @@ export class Billing {
                 r.current_period_end,
                 r.cancel_at_period_end,
                 r.updated_at,
+                r.dodo_subscription_id,
+                r.dodo_subscription_id,
+                r.billing_id,
+                r.dodo_subscription_id,
             ));
         }
         try {

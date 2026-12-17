@@ -24,6 +24,7 @@ struct OnboardingDestinationView: View {
     @State private var testedBackendURL: String?
     @State private var confirmedHosted = false
     @State private var selectedHostedPlan: HostedBillingPlanSlug = .hostedYearly
+    @State private var isLicenseRedemptionPresented = false
 
     init(initialSettings: AppSettings) {
         _choice = State(initialValue: initialSettings.storageMode)
@@ -123,6 +124,9 @@ struct OnboardingDestinationView: View {
         .navigationTitle("Storage Destination")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isBusy)
+        .sheet(isPresented: $isLicenseRedemptionPresented) {
+            HostedLicenseRedemptionSheet()
+        }
     }
 
     private var ownBackendForm: some View {
@@ -244,6 +248,14 @@ struct OnboardingDestinationView: View {
             .disabled(isBusy)
             .accessibilityIdentifier("onboarding-create-hosted-storage")
 
+            Button {
+                isLicenseRedemptionPresented = true
+            } label: {
+                Label("Have a license key?", systemImage: "key")
+                    .font(.footnote.weight(.semibold))
+            }
+            .disabled(isBusy)
+
             if appState.hostedBillingStatus?.accessAllowed == false {
                 Button {
                     Task {
@@ -317,6 +329,55 @@ struct OnboardingDestinationView: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(HealthSyncTheme.successGreen)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct HostedLicenseRedemptionSheet: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var licenseKey = ""
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("License key", text: $licenseKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(appState.isBillingBusy)
+                    if let failure {
+                        Text(failure)
+                            .foregroundStyle(.red)
+                    }
+                    Button(appState.isBillingBusy ? "Redeeming…" : "Redeem License") {
+                        Task {
+                            failure = nil
+                            if await appState.redeemHostedLicense(licenseKey) {
+                                licenseKey = ""
+                                dismiss()
+                            } else {
+                                failure = appState.lastError ?? "Could not redeem your license. Try again."
+                            }
+                        }
+                    }
+                    .disabled(appState.isBillingBusy ||
+                              licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } footer: {
+                    Text("Enter the key from your purchase email to use HealthSync hosted storage "
+                         + "as your sync destination.")
+                }
+            }
+            .navigationTitle("Redeem License")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(appState.isBillingBusy)
+                }
+            }
+        }
+        .interactiveDismissDisabled(appState.isBillingBusy)
     }
 }
 
