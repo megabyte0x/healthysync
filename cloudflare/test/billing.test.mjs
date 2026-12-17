@@ -476,7 +476,8 @@ test('checkout enforces plan/return allowlists, auth, key guard, and ownership',
     assert.equal(dupCheckout.status, 409);
 });
 
-test('public license checkout needs no workspace and uses configured products and return URL', async () => {
+test('public license checkout needs no workspace and uses configured products and return URL',
+    async () => {
     const path = '/api/hosted/billing/license-checkout';
     const return_url = 'https://healthysync.app/billing/success';
     const billingEnv = enforcedEnv({
@@ -484,7 +485,8 @@ test('public license checkout needs no workspace and uses configured products an
     });
     const body = { plan: 'hosted_yearly', return_url };
     assert.equal((await call(path, { body, billingEnv: enforcedEnv() })).status, 503);
-    assert.equal((await call(path, { body: { ...body, plan: 'pdt_fake' }, billingEnv })).status, 400);
+    const fakePlan = { ...body, plan: 'pdt_fake' };
+    assert.equal((await call(path, { body: fakePlan, billingEnv })).status, 400);
     assert.equal((await call(path, {
         body: { ...body, return_url: 'https://other.example/billing/success' }, billingEnv,
     })).status, 400);
@@ -497,7 +499,8 @@ test('public license checkout needs no workspace and uses configured products an
     assert.ok(checkout.body.checkout_url);
 });
 
-test('verified license attaches to one billing workspace, follows lifecycle and cannot survive refund', async () => {
+test('verified license attaches to one billing workspace, follows lifecycle and cannot ' +
+    'survive refund', async () => {
     const billingEnv = enforcedEnv();
     const ws = await provision(billingEnv);
     const other = await provision(billingEnv);
@@ -556,11 +559,13 @@ test('verified license attaches to one billing workspace, follows lifecycle and 
     assert.deepEqual(replay.dodoRequests, []);
 
     const cancelled = { ...subscription, status: 'cancelled', cancel_at_next_billing_date: true };
-    assert.equal((await webhook('subscription.cancelled', cancelled, 'msg_license_cancel')).status, 200);
+    const cancelledHook = await webhook('subscription.cancelled', cancelled, 'msg_license_cancel');
+    assert.equal(cancelledHook.status, 200);
     assert.equal((await upload()).status, 200);
     assert.equal((await plan()).body.state, 'plus');
     const expired = { ...subscription, status: 'expired' };
-    assert.equal((await webhook('subscription.expired', expired, 'msg_license_expire')).status, 200);
+    const expiredHook = await webhook('subscription.expired', expired, 'msg_license_expire');
+    assert.equal(expiredHook.status, 200);
     assert.equal((await upload()).status, 402);
     const renewed = await webhook('subscription.renewed', subscription, 'msg_license_renew');
     assert.equal(renewed.status, 200);
@@ -570,7 +575,8 @@ test('verified license attaches to one billing workspace, follows lifecycle and 
     assert.equal((await webhook('refund.succeeded', { ...refund, is_partial: true },
         'msg_license_partial_refund', refundStub)).status, 200);
     assert.equal((await upload()).status, 200);
-    assert.equal((await webhook('refund.succeeded', refund, 'msg_license_refund', refundStub)).status, 200);
+    const refundHook = await webhook('refund.succeeded', refund, 'msg_license_refund', refundStub);
+    assert.equal(refundHook.status, 200);
     const duplicate = await webhook('refund.succeeded', refund, 'msg_license_refund', refundStub);
     assert.equal(duplicate.body.duplicate, true);
     assert.deepEqual(duplicate.dodoRequests, []);

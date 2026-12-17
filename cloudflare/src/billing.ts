@@ -205,13 +205,15 @@ export class Billing {
             this.db.prepare(
                 'INSERT OR IGNORE INTO dodo_license_claims ' +
                 '(key_hash,instance_id,subscription_id,billing_id) SELECT ?,?,?,? ' +
-                'WHERE NOT EXISTS (SELECT 1 FROM dodo_refunded_subscriptions WHERE subscription_id=?) ' +
+                'WHERE NOT EXISTS (SELECT 1 FROM dodo_refunded_subscriptions ' +
+                'WHERE subscription_id=?) ' +
                 'AND NOT EXISTS (SELECT 1 FROM dodo_subscriptions WHERE ' +
                 '(dodo_subscription_id=? AND billing_id<>?) OR ' +
                 '(billing_id=? AND dodo_subscription_id<>? AND (' +
                 "billing_status='past_due' OR (billing_status='active' AND " +
                 '(current_period_end IS NULL OR current_period_end>?)) OR ' +
-                "(billing_status='cancelled' AND cancel_at_period_end=1 AND current_period_end>?))))",
+                "(billing_status='cancelled' AND cancel_at_period_end=1 AND " +
+                'current_period_end>?))))',
             ).bind(keyHash, instanceId, r.dodo_subscription_id, r.billing_id,
                 r.dodo_subscription_id, r.dodo_subscription_id, r.billing_id, r.billing_id,
                 r.dodo_subscription_id, r.updated_at, r.updated_at),
@@ -269,7 +271,8 @@ export class Billing {
                     'INSERT OR IGNORE INTO dodo_refunded_subscriptions VALUES (?)',
                 ).bind(id),
                 this.db.prepare(
-                    "UPDATE dodo_subscriptions SET billing_status='expired',cancel_at_period_end=0," +
+                    "UPDATE dodo_subscriptions SET billing_status='expired'," +
+                    'cancel_at_period_end=0,' +
                     'updated_at=? WHERE dodo_subscription_id=?',
                 ).bind(input.receivedAt, id),
             );

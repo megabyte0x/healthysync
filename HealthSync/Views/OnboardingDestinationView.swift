@@ -363,7 +363,8 @@ struct HostedLicenseRedemptionSheet: View {
                                 licenseKey = ""
                                 dismiss()
                             } else {
-                                failure = appState.lastError ?? "Could not redeem your license. Try again."
+                                failure = appState.lastError
+                                    ?? "Could not redeem your license. Try again."
                             }
                         }
                     }
