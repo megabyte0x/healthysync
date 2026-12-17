@@ -19,6 +19,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session, sessionmaker
 
+from . import repository as sql_repository
 from .auth import (
     AuthContext,
     bearer_token,
@@ -29,15 +30,8 @@ from .auth import (
 from .config import Settings
 from .database import create_engine_for_url, create_session_factory
 from .repository import (
-    get_agent_catalog,
-    list_metric_summary_items,
-    list_metrics,
-    list_sync_batches,
     list_workout_routes,
-    list_workout_summary_items,
-    list_workouts,
     persist_workout_route_part,
-    persist_sync_payload,
     provision_hosted_workspace,
     readiness_check,
     reset_hosted_workspace,
@@ -85,6 +79,7 @@ class AppDependencies:
     use these exact callables. Then an auth dependency and its route share one database session.
     """
 
+    repository: Any
     get_db: Callable[[], Generator[Session]]
     require_self_hosted_auth: Callable[..., AuthContext]
     require_sync_auth: Callable[..., AuthContext]
@@ -95,8 +90,12 @@ def create_app(
     settings: Settings | None = None,
     *,
     session_factory: sessionmaker[Session] | None = None,
+    storage_adapter: Any = None,
+    request_dependencies: list[Any] | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
+    if storage_adapter is not None:
+        session_factory = storage_adapter.session
     if session_factory is None:
         engine = create_engine_for_url(settings.database_url)
         session_factory = create_session_factory(engine)
@@ -104,8 +103,10 @@ def create_app(
     assert settings.default_page_size >= PAGE_LIMIT_MIN, "The default page must hold an item."
     assert settings.default_page_size <= settings.max_page_size, "The default page is too large."
 
-    app = FastAPI(title="HealthSync Backend", version="1.0.0")
-    dependencies = create_app_dependencies(settings, session_factory)
+    app = FastAPI(
+        title="HealthSync Backend", version="1.0.0", dependencies=request_dependencies
+    )
+    dependencies = create_app_dependencies(settings, session_factory, storage_adapter)
 
     create_app_register_status_routes(app, session_factory)
     create_app_register_hosted_routes(app, settings, dependencies)
@@ -120,10 +121,13 @@ def create_app(
 def create_app_dependencies(
     settings: Settings,
     session_factory: sessionmaker[Session],
+    storage_adapter: Any = None,
 ) -> AppDependencies:
     def require_self_hosted_auth(
         authorization: Annotated[str | None, Header()] = None,
     ) -> AuthContext:
+        if storage_adapter is not None:
+            return storage_adapter.resolve_auth(authorization, "agent_read")
         token = bearer_token(authorization)
         token_bytes = token.encode("utf-8")
         api_token_bytes = settings.api_token.encode("utf-8")
@@ -147,15 +151,20 @@ def create_app_dependencies(
         authorization: Annotated[str | None, Header()] = None,
         db: Session = Depends(get_db),
     ) -> AuthContext:
+        if storage_adapter is not None:
+            return storage_adapter.resolve_auth(authorization, "ingest")
         return resolve_sync_auth(db, settings, authorization)
 
     def require_agent_auth(
         authorization: Annotated[str | None, Header()] = None,
         db: Session = Depends(get_db),
     ) -> AuthContext:
+        if storage_adapter is not None:
+            return storage_adapter.resolve_auth(authorization, "agent_read")
         return resolve_agent_auth(db, settings, authorization)
 
     return AppDependencies(
+        repository=storage_adapter if storage_adapter is not None else sql_repository,
         get_db=get_db,
         require_self_hosted_auth=require_self_hosted_auth,
         require_sync_auth=require_sync_auth,
@@ -264,7 +273,7 @@ def create_app_register_upload_routes(app: FastAPI, dependencies: AppDependencie
                 status_code=SYNC_PAYLOAD_TOO_LARGE_STATUS_CODE,
                 detail="Too many records",
             )
-        result = persist_sync_payload(
+        result = dependencies.repository.persist_sync_payload(
             db,
             payload,
             x_app_version,
@@ -318,7 +327,7 @@ def create_app_register_self_hosted_read_routes(
         limit: int = page_limit_query(settings),
         offset: int = page_offset_query(),
     ) -> MetricListResponse:
-        return list_metrics(
+        return dependencies.repository.list_metrics(
             db,
             workspace_id=auth.workspace_id,
             device_id=device_id,
@@ -340,7 +349,7 @@ def create_app_register_self_hosted_read_routes(
         limit: int = page_limit_query(settings),
         offset: int = page_offset_query(),
     ) -> WorkoutListResponse:
-        return list_workouts(
+        return dependencies.repository.list_workouts(
             db,
             workspace_id=auth.workspace_id,
             device_id=device_id,
@@ -382,7 +391,7 @@ def create_app_register_self_hosted_route_and_sync_routes(
         limit: int = page_limit_query(settings),
         offset: int = page_offset_query(),
     ) -> SyncBatchListResponse:
-        return list_sync_batches(
+        return dependencies.repository.list_sync_batches(
             db,
             workspace_id=auth.workspace_id,
             device_id=device_id,
@@ -406,7 +415,7 @@ def create_app_register_agent_routes(
         limit: int = page_limit_query(settings),
         offset: int = page_offset_query(),
     ) -> MetricListResponse:
-        return list_metrics(
+        return dependencies.repository.list_metrics(
             db,
             workspace_id=auth.workspace_id,
             metric_type=metric_type,
@@ -426,7 +435,7 @@ def create_app_register_agent_routes(
         limit: int = page_limit_query(settings),
         offset: int = page_offset_query(),
     ) -> WorkoutListResponse:
-        return list_workouts(
+        return dependencies.repository.list_workouts(
             db,
             workspace_id=auth.workspace_id,
             activity_type=activity_type,
@@ -450,7 +459,7 @@ def create_app_register_agent_sync_routes(
         limit: int = page_limit_query(settings),
         offset: int = page_offset_query(),
     ) -> SyncBatchListResponse:
-        return list_sync_batches(
+        return dependencies.repository.list_sync_batches(
             db,
             workspace_id=auth.workspace_id,
             device_id=device_id,
@@ -470,6 +479,7 @@ def create_app_register_agent_sync_routes(
     ) -> AgentHealthDataResponse:
         return agent_health_data_response(
             db,
+            repository=dependencies.repository,
             workspace_id=auth.workspace_id,
             metric_type=metric_type,
             from_at=from_at,
@@ -482,6 +492,7 @@ def create_app_register_agent_sync_routes(
 def agent_health_data_response(
     db: Session,
     *,
+    repository: Any = sql_repository,
     workspace_id: str,
     metric_type: str | None,
     from_at: datetime | None,
@@ -493,6 +504,11 @@ def agent_health_data_response(
     assert limit >= PAGE_LIMIT_MIN
     assert offset >= PAGE_OFFSET_MIN
 
+    if repository is not sql_repository:
+        return repository.health_data(
+            workspace_id, metric_type, from_at, to, limit, offset, AGENT_SCHEMA_VERSION
+        )
+
     metrics, workouts, syncs = agent_health_data_pages(
         db,
         workspace_id=workspace_id,
@@ -502,14 +518,14 @@ def agent_health_data_response(
         limit=limit,
         offset=offset,
     )
-    metric_summary_items = list_metric_summary_items(
+    metric_summary_items = sql_repository.list_metric_summary_items(
         db,
         workspace_id=workspace_id,
         metric_type=metric_type,
         start_at=from_at,
         end_at=to,
     )
-    workout_summary_items = list_workout_summary_items(
+    workout_summary_items = sql_repository.list_workout_summary_items(
         db,
         workspace_id=workspace_id,
         start_at=from_at,
@@ -522,7 +538,7 @@ def agent_health_data_response(
         workspace_id=workspace_id,
         range=AgentRange(from_at=from_at, to=to),
         page=metrics.page.model_copy(update={"has_more": has_more}),
-        catalog=get_agent_catalog(db, workspace_id),
+        catalog=repository.get_agent_catalog(db, workspace_id),
         metrics=metrics.items,
         workouts=workouts.items,
         syncs=syncs.items,
@@ -542,7 +558,7 @@ def agent_health_data_pages(
     offset: int,
 ) -> tuple[MetricListResponse, WorkoutListResponse, SyncBatchListResponse]:
     """Read the same page window of metrics, workouts and sync batches."""
-    metrics = list_metrics(
+    metrics = sql_repository.list_metrics(
         db,
         workspace_id=workspace_id,
         metric_type=metric_type,
@@ -551,7 +567,7 @@ def agent_health_data_pages(
         limit=limit,
         offset=offset,
     )
-    workouts = list_workouts(
+    workouts = sql_repository.list_workouts(
         db,
         workspace_id=workspace_id,
         start_at=from_at,
@@ -559,7 +575,7 @@ def agent_health_data_pages(
         limit=limit,
         offset=offset,
     )
-    syncs = list_sync_batches(
+    syncs = sql_repository.list_sync_batches(
         db,
         workspace_id=workspace_id,
         start_at=from_at,
