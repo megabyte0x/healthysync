@@ -22,94 +22,77 @@ const appleFixture = {
     signedDate: Date.parse('2026-01-01T00:00:00Z'),
 };
 
+const appleBillingSource = fileURLToPath(new URL('../src/apple-billing.ts', import.meta.url));
+
+// Each synthetic JWS input maps to the decoded payload the test expects from Apple.
+const appleFixtureModule = `
+    import { verifyAppleJws as verify } from ${JSON.stringify(appleBillingSource)};
+    export { entitlement } from ${JSON.stringify(appleBillingSource)};
+    const purchased = ${JSON.stringify(appleFixture)};
+    const notification = signedTransactionInfo => ({ data: { signedTransactionInfo } });
+    const sandboxTerm = input => {
+        const signedDate = Date.now();
+        return {
+            ...purchased, signedDate, environment: 'Sandbox',
+            originalTransactionId: input === 'synthetic-sandbox-yearly'
+                ? 'synthetic-yearly-sandbox' : 'synthetic-term-sub',
+            productId: input === 'synthetic-sandbox-yearly'
+                ? 'yearly_hosted_storage' : 'monthly',
+            expiresDate: signedDate + 60 * 86400000,
+            revocationDate: input === 'synthetic-sandbox-refund'
+                ? signedDate : undefined,
+        };
+    };
+    const fixtures = {
+        'synthetic-purchase': () => purchased,
+        'synthetic-renewal': () => ({
+            ...purchased, signedDate: purchased.signedDate + 1000,
+            productId: purchased.productId.replace('lifetime', 'yearly'),
+            expiresDate: Date.now() + 86400000,
+        }),
+        'synthetic-revocation': () => ({
+            ...purchased, signedDate: purchased.signedDate + 2000,
+            revocationDate: purchased.signedDate + 2000,
+        }),
+        'synthetic-renewal-notification': () => notification('synthetic-renewal'),
+        'synthetic-sandbox-purchase': () => ({ ...purchased, environment: 'Sandbox' }),
+        'synthetic-sandbox-monthly': () => sandboxTerm('synthetic-sandbox-monthly'),
+        'synthetic-sandbox-yearly': () => sandboxTerm('synthetic-sandbox-yearly'),
+        'synthetic-sandbox-refund': () => sandboxTerm('synthetic-sandbox-refund'),
+        'synthetic-sandbox-refund-notification': () =>
+            notification('synthetic-sandbox-refund'),
+        'synthetic-term1': () => ({
+            ...purchased, originalTransactionId: 'synthetic-term-sub', productId: 'monthly',
+            signedDate: purchased.signedDate + 1000, expiresDate: Date.now() + 5 * 86400000,
+        }),
+        'synthetic-term2': () => ({
+            ...purchased, originalTransactionId: 'synthetic-term-sub',
+            productId: 'yearly_hosted_storage', signedDate: purchased.signedDate + 2000,
+            expiresDate: Date.now() + 35 * 86400000,
+        }),
+        'synthetic-term1-refund': () => ({
+            ...purchased, originalTransactionId: 'synthetic-term-sub', productId: 'monthly',
+            signedDate: purchased.signedDate + 9000, expiresDate: Date.now() + 5 * 86400000,
+            revocationDate: purchased.signedDate + 9000,
+        }),
+        'synthetic-term1-refund-notification': () => notification('synthetic-term1-refund'),
+        'synthetic-notification': () => notification('synthetic-revocation'),
+    };
+    export async function verifyAppleJws(input) {
+        return Object.hasOwn(fixtures, input) ? fixtures[input]() : verify(input);
+    }
+`;
+
 const billingFixtures = {
     name: 'synthetic-apple-signatures',
     setup(build) {
-        const original = fileURLToPath(new URL('../src/apple-billing.ts', import.meta.url));
         build.onResolve({ filter: /^\.\/apple-billing$/ }, ({ importer }) =>
-            importer.endsWith('/src/index.ts') ? { path: original, namespace: 'apple-fixtures' }
+            importer.endsWith('/src/index.ts')
+                ? { path: appleBillingSource, namespace: 'apple-fixtures' }
                 : undefined);
         build.onLoad({ filter: /.*/, namespace: 'apple-fixtures' }, () => ({
             resolveDir: new URL('../src/', import.meta.url).pathname,
-            contents: `
-                import { verifyAppleJws as verify } from ${JSON.stringify(original)};
-                export { entitlement } from ${JSON.stringify(original)};
-                const purchased = ${JSON.stringify(appleFixture)};
-                export async function verifyAppleJws(input) {
-                    if (input === 'synthetic-purchase') return purchased;
-                    if (input === 'synthetic-renewal') {
-                        const signedDate = purchased.signedDate + 1000;
-                        return {
-                            ...purchased, signedDate,
-                            productId: purchased.productId.replace('lifetime', 'yearly'),
-                            expiresDate: Date.now() + 86400000,
-                        };
-                    }
-                    if (input === 'synthetic-revocation') {
-                        const signedDate = purchased.signedDate + 2000;
-                        return { ...purchased, signedDate, revocationDate: signedDate };
-                    }
-                    if (input === 'synthetic-renewal-notification') {
-                        return { data: { signedTransactionInfo: 'synthetic-renewal' } };
-                    }
-                    if (input === 'synthetic-sandbox-purchase') {
-                        return { ...purchased, environment: 'Sandbox' };
-                    }
-                    if (input === 'synthetic-sandbox-monthly' ||
-                        input === 'synthetic-sandbox-yearly' ||
-                        input === 'synthetic-sandbox-refund') {
-                        const signedDate = Date.now();
-                        return {
-                            ...purchased, signedDate, environment: 'Sandbox',
-                            originalTransactionId: input === 'synthetic-sandbox-yearly'
-                                ? 'synthetic-yearly-sandbox' : 'synthetic-term-sub',
-                            productId: input === 'synthetic-sandbox-yearly'
-                                ? 'yearly_hosted_storage' : 'monthly',
-                            expiresDate: signedDate + 60 * 86400000,
-                            revocationDate: input === 'synthetic-sandbox-refund'
-                                ? signedDate : undefined,
-                        };
-                    }
-                    if (input === 'synthetic-sandbox-refund-notification') {
-                        return { data: { signedTransactionInfo: 'synthetic-sandbox-refund' } };
-                    }
-                    if (input === 'synthetic-term1') {
-                        return {
-                            ...purchased,
-                            originalTransactionId: 'synthetic-term-sub',
-                            productId: 'monthly',
-                            signedDate: purchased.signedDate + 1000,
-                            expiresDate: Date.now() + 5 * 86400000,
-                        };
-                    }
-                    if (input === 'synthetic-term2') {
-                        return {
-                            ...purchased,
-                            originalTransactionId: 'synthetic-term-sub',
-                            productId: 'yearly_hosted_storage',
-                            signedDate: purchased.signedDate + 2000,
-                            expiresDate: Date.now() + 35 * 86400000,
-                        };
-                    }
-                    if (input === 'synthetic-term1-refund') {
-                        return {
-                            ...purchased,
-                            originalTransactionId: 'synthetic-term-sub',
-                            productId: 'monthly',
-                            signedDate: purchased.signedDate + 9000,
-                            expiresDate: Date.now() + 5 * 86400000,
-                            revocationDate: purchased.signedDate + 9000,
-                        };
-                    }
-                    if (input === 'synthetic-term1-refund-notification') {
-                        return { data: { signedTransactionInfo: 'synthetic-term1-refund' } };
-                    }
-                    if (input === 'synthetic-notification') {
-                        return { data: { signedTransactionInfo: 'synthetic-revocation' } };
-                    }
-                    return verify(input);
-                }
-            `,
+            contents: appleFixtureModule,
         }));
     },
 };
@@ -469,7 +452,9 @@ test('local D1 bootstrap, shard allocation and resumable moves preserve existing
                 assert.equal(production.body.state, 'plus');
 
                 const { body: monthly } = await call(provisionPath, null, {});
-                const monthlyPlan = await purchase(monthly.ingest_token, 'synthetic-sandbox-monthly');
+                const monthlyPlan = await purchase(
+                    monthly.ingest_token, 'synthetic-sandbox-monthly',
+                );
                 assert.equal(monthlyPlan.status, 200);
                 assert.equal(monthlyPlan.body.state, 'plus');
                 assert.equal(monthlyPlan.body.paywall_enforced, false);
