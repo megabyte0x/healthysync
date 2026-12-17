@@ -2030,7 +2030,9 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
     private static var pausedResponses: [() -> Void] = []
     private static var pausesHostedReset = false
     private static var hostedApplePlan = "plus"
-    static var requests: [String] { lock.withLock { recorded.map { $0.url?.absoluteString ?? "" } } }
+    static var requests: [String] {
+        lock.withLock { recorded.map { $0.url?.absoluteString ?? "" } }
+    }
     static var requestMethods: [String?] { lock.withLock { recorded.map(\.httpMethod) } }
     static var hasDelayedRejection: Bool { lock.withLock { delayedRejection != nil } }
     static var pausedRequestCount: Int { lock.withLock { pausedResponses.count } }
@@ -2147,7 +2149,9 @@ private final class MemoryKeychain: TokenProviding {
     func readHostedIngestToken() -> String? { hostedIngestToken }
     func readHostedAgentToken() -> String? { hostedAgentToken }
     func saveHostedAgentToken(_ token: String) { hostedAgentToken = token }
-    func readPendingHostedWorkspace() -> HostedWorkspaceProvisioningResponse? { pendingHostedWorkspace }
+    func readPendingHostedWorkspace() -> HostedWorkspaceProvisioningResponse? {
+        pendingHostedWorkspace
+    }
     func savePendingHostedWorkspace(_ workspace: HostedWorkspaceProvisioningResponse?) {
         pendingHostedWorkspace = workspace
     }
