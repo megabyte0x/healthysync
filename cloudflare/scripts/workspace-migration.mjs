@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 
-const pageRows = 64;
+// Large pages keep a multi-million-row move to a few thousand remote round trips; a byte budget
+// still caps each page. Tests pass a small pageRows to exercise multi-page moves.
+const pageRowsDefault = 2000;
+const pageBytesMax = 900_000;
+const parametersMax = 100;
+const batchStatementsMax = 50;
 const deleteRows = 500;
 const legacy = 'DB';
 const tombstoneSchema =
@@ -37,7 +42,7 @@ const first = (db, sql, ...args) => statement(db, sql, ...args).first();
 const run = (db, sql, ...args) => statement(db, sql, ...args).run();
 const marks = count => Array(count).fill('?').join(',');
 
-async function* pages(db, table, keys, columns, predicate, args, limit = pageRows) {
+async function* pages(db, table, keys, columns, predicate, args, limit = pageRowsDefault) {
     const order = keys.join(',');
     const projection = columns.join(',');
     let cursor = [];
@@ -48,10 +53,10 @@ async function* pages(db, table, keys, columns, predicate, args, limit = pageRow
             `ORDER BY ${order} LIMIT ${limit}`;
         const sql = columns.includes('metadata')
             ? `WITH candidates AS (${query}), windowed AS (SELECT *, ` +
-                `SUM(length(CAST(metadata AS BLOB))+4096) OVER (ORDER BY ${order} ` +
+                `SUM(${rowBytes(columns)}) OVER (ORDER BY ${order} ` +
                 `ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_bytes ` +
                 `FROM candidates) SELECT ${projection} FROM windowed ` +
-                `WHERE coalesce(prior_bytes,0)<900000 ORDER BY ${order}`
+                `WHERE coalesce(prior_bytes,0)<${pageBytesMax} ORDER BY ${order}`
             : query;
         const { results } = await statement(db, sql, ...args, ...cursor).all();
         if (!results.length) return;
@@ -59,6 +64,10 @@ async function* pages(db, table, keys, columns, predicate, args, limit = pageRow
         cursor = keys.map(key => results.at(-1)[key]);
     }
 }
+
+// Every column's stored size plus a per-column allowance, so the byte budget tracks real rows.
+const rowBytes = columns => columns.map(column => `coalesce(length(CAST(${column} AS BLOB)),0)`)
+    .join('+') + `+${16 * columns.length}`;
 
 const locked = async directory => {
     const state = await first(directory,
@@ -134,14 +143,14 @@ async function copyBilling(directory, source) {
     }
 }
 
-async function* workspacePages(db, table, id, allowMissingTombstones) {
+async function* workspacePages(db, table, id, allowMissingTombstones, limit) {
     if (table.name === 'ingest_deletions' && allowMissingTombstones &&
         !await first(db, tombstoneSchema)) {
         return;
     }
     const scope = table.scope ? `${table.scope}=?` :
         'device_id IN (SELECT device_id FROM workspace_devices WHERE workspace_id=?)';
-    yield* pages(db, table.name, table.keys, table.columns, scope, [id]);
+    yield* pages(db, table.name, table.keys, table.columns, scope, [id], limit);
 }
 
 function addRows(hash, columns, rows) {
@@ -155,12 +164,12 @@ function addRows(hash, columns, rows) {
     }
 }
 
-async function fingerprint(db, id) {
+async function fingerprint(db, id, limit) {
     const byTable = new Map();
     for (const table of tables) {
         const hash = createHash('sha256');
         let count = 0;
-        for await (const rows of workspacePages(db, table, id, true)) {
+        for await (const rows of workspacePages(db, table, id, true, limit)) {
             count += rows.length;
             addRows(hash, table.columns, rows);
         }
@@ -176,28 +185,83 @@ function assertUnchanged(before, table, after) {
     if (before.get(table) !== after) throw new Error(`Source changed while locking: ${table}`);
 }
 
-async function copyAndVerify(source, target, id, fromLegacy, drained) {
+// SQLite orders these TEXT keys with BINARY collation, which is UTF-8 byte order.
+function compareValues(left, right) {
+    if (typeof left === 'number' && typeof right === 'number') return left - right;
+    if (typeof left === 'string' && typeof right === 'string') {
+        return Buffer.compare(Buffer.from(left), Buffer.from(right));
+    }
+    throw new Error('Unrepresentable column value');
+}
+
+function compareKeys(row, keys, last) {
+    for (const [index, key] of keys.entries()) {
+        const order = compareValues(row[key], last[index]);
+        if (order !== 0) return order;
+    }
+    return 0;
+}
+
+// A previous run copied each table in key order, so the target holds a prefix of the source.
+// Rows at or below the target's last key are skipped; full verification still covers them.
+async function lastCopiedKey(target, table, id) {
+    if (!table.scope) return null;
+    const order = table.keys.map(key => `${key} DESC`).join(',');
+    const row = await first(target, `SELECT ${table.keys.join(',')} FROM ${table.name} ` +
+        `WHERE ${table.scope}=? ORDER BY ${order} LIMIT 1`, id);
+    return row ? table.keys.map(key => row[key]) : null;
+}
+
+function copyStatements(target, table, rows, id) {
+    const columns = table.columns.join(',');
+    if (table.name === 'devices') {
+        const insert = `INSERT INTO devices (${columns}) VALUES (${marks(table.columns.length)}) ` +
+            'ON CONFLICT(device_id) DO UPDATE SET first_seen_at=excluded.first_seen_at,' +
+            'last_seen_at=excluded.last_seen_at,app_version=excluded.app_version ' +
+            'WHERE NOT EXISTS (SELECT 1 FROM workspace_devices ' +
+            'WHERE device_id=excluded.device_id AND workspace_id<>?)';
+        return rows.map(row => statement(target, insert,
+            ...table.columns.map(column => row[column]), id));
+    }
+    const perStatement = Math.floor(parametersMax / table.columns.length);
+    const statements = [];
+    for (let from = 0; from < rows.length; from += perStatement) {
+        const chunk = rows.slice(from, from + perStatement);
+        const values = chunk.map(() => `(${marks(table.columns.length)})`).join(',');
+        statements.push(statement(target,
+            `INSERT INTO ${table.name} (${columns}) VALUES ${values} ON CONFLICT DO NOTHING`,
+            ...chunk.flatMap(row => table.columns.map(column => row[column]))));
+    }
+    return statements;
+}
+
+async function copyRows(target, table, rows, id) {
+    const statements = copyStatements(target, table, rows, id);
+    // Batches run in key order, so an interrupted page still leaves a prefix on the target.
+    for (let from = 0; from < statements.length; from += batchStatementsMax) {
+        await target.batch(statements.slice(from, from + batchStatementsMax));
+    }
+}
+
+async function copyTable(source, target, table, id, fromLegacy, limit) {
+    const sourceHash = createHash('sha256');
+    let copied = 0;
+    const resumeAfter = await lastCopiedKey(target, table, id);
+    for await (const rows of workspacePages(source, table, id, fromLegacy, limit)) {
+        addRows(sourceHash, table.columns, rows);
+        copied += rows.length;
+        const pending = resumeAfter
+            ? rows.filter(row => compareKeys(row, table.keys, resumeAfter) > 0) : rows;
+        if (pending.length) await copyRows(target, table, pending, id);
+    }
+    return { copied, digest: sourceHash.digest('hex') };
+}
+
+async function copyAndVerify(source, target, id, fromLegacy, drained, limit) {
     const expected = new Map();
     const verified = [];
     for (const table of tables) {
-        const sourceHash = createHash('sha256');
-        let copied = 0;
-        const isDevice = table.name === 'devices';
-        const onConflict = isDevice
-            ? 'ON CONFLICT(device_id) DO UPDATE SET first_seen_at=excluded.first_seen_at,' +
-                'last_seen_at=excluded.last_seen_at,app_version=excluded.app_version ' +
-                'WHERE NOT EXISTS (SELECT 1 FROM workspace_devices ' +
-                'WHERE device_id=excluded.device_id AND workspace_id<>?)'
-            : 'ON CONFLICT DO NOTHING';
-        const insert = `INSERT INTO ${table.name} (${table.columns.join(',')}) ` +
-            `VALUES (${marks(table.columns.length)}) ${onConflict}`;
-        for await (const rows of workspacePages(source, table, id, fromLegacy)) {
-            addRows(sourceHash, table.columns, rows);
-            copied += rows.length;
-            await target.batch(rows.map(row => statement(target, insert,
-                ...table.columns.map(column => row[column]), ...(isDevice ? [id] : []))));
-        }
-        const digest = sourceHash.digest('hex');
+        const { copied, digest } = await copyTable(source, target, table, id, fromLegacy, limit);
         if (drained) assertUnchanged(drained, table.name, `${copied}:${digest}`);
         expected.set(table.name, { copied, digest });
     }
@@ -205,7 +269,7 @@ async function copyAndVerify(source, target, id, fromLegacy, drained) {
         const { copied, digest } = expected.get(table.name);
         const targetHash = createHash('sha256');
         let checked = 0;
-        for await (const rows of workspacePages(target, table, id, false)) {
+        for await (const rows of workspacePages(target, table, id, false, limit)) {
             addRows(targetHash, table.columns, rows);
             checked += rows.length;
         }
@@ -258,9 +322,12 @@ async function moveState(env, id, source, target, online = false) {
 }
 
 export async function moveWorkspace(env, id, source, target,
-    { afterVerify, afterFlip, retainSource = false, drain = waitForDrain } = {}) {
-    if (retainSource) return moveRetainingSource(env, id, source, target, drain, afterVerify,
-        afterFlip);
+    { afterVerify, afterFlip, retainSource = false, drain = waitForDrain,
+        pageRows = pageRowsDefault } = {}) {
+    if (retainSource) {
+        return moveRetainingSource(env, id, source, target,
+            { drain, afterVerify, afterFlip, pageRows });
+    }
     const { directory, route, move } = await moveState(env, id, source, target);
     if (route.binding === target && !move) return { state: 'complete' };
     let verified;
@@ -272,7 +339,8 @@ export async function moveWorkspace(env, id, source, target,
             await run(directory,
                 "INSERT INTO workspace_moves VALUES (?,?,?,'copy')", id, source, target);
         }
-        verified = await copyAndVerify(env[source], env[target], id, source === legacy);
+        verified = await copyAndVerify(env[source], env[target], id, source === legacy,
+            undefined, pageRows);
         await afterVerify?.();
         await directory.batch([
             statement(directory,
@@ -298,7 +366,8 @@ async function checkDrained(directory, id) {
     }
 }
 
-async function moveRetainingSource(env, id, source, target, drain, afterVerify, afterFlip) {
+async function moveRetainingSource(env, id, source, target,
+    { drain, afterVerify, afterFlip, pageRows }) {
     if (source !== legacy) throw new Error('Retained cutover moves must originate on DB');
     const { directory, route, move } = await moveState(env, id, source, target, true);
     if (route.binding === target && !move) return { state: 'complete' };
@@ -314,7 +383,7 @@ async function moveRetainingSource(env, id, source, target, drain, afterVerify, 
     if (!move && await first(env[target], 'SELECT 1 FROM workspaces WHERE id=?', id)) {
         throw new Error('Destination already has an untracked workspace');
     }
-    const before = await fingerprint(env[source], id);
+    const before = await fingerprint(env[source], id, pageRows);
     if (!move) {
         await directory.batch([
             statement(directory, "INSERT INTO workspace_moves VALUES (?,?,?,'copy')",
@@ -325,9 +394,10 @@ async function moveRetainingSource(env, id, source, target, drain, afterVerify, 
     }
     await drain();
     await checkDrained(directory, id);
-    const drained = await fingerprint(env[source], id);
+    const drained = await fingerprint(env[source], id, pageRows);
     for (const [table, value] of drained) assertUnchanged(before, table, value);
-    const verified = await copyAndVerify(env[source], env[target], id, true, drained);
+    const verified = await copyAndVerify(env[source], env[target], id, true, drained,
+        pageRows);
     await afterVerify?.();
     const [flipped] = await directory.batch([
         statement(directory, "UPDATE workspace_routes SET binding=?,state='active' " +
