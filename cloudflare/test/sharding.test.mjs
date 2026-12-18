@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
     abortMove, bootstrap, moveWorkspace, setRoutingActive, unlockWorkspace,
 } from '../scripts/workspace-migration.mjs';
+import { moveMany } from '../scripts/batch-moves.mjs';
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url));
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
@@ -574,7 +575,7 @@ test('bootstrap and move from the legacy 0005 schema without deleting source dat
         await setRoutingActive(DIRECTORY, true);
     });
 
-async function seedStalledMove(DB, DIRECTORY, SHARD_1, id, rows, copiedRows) {
+async function seedWorkspace(DB, id, rows) {
     const device = id + '-device', batch = id + '-batch';
     await DB.batch([
         DB.prepare('INSERT INTO workspaces (id,created_at,label) VALUES (?,?,NULL)')
@@ -593,6 +594,10 @@ async function seedStalledMove(DB, DIRECTORY, SHARD_1, id, rows, copiedRows) {
             "SELECT ?,?,'metric-'||i,'steps',i,'count',?,?,'Synthetic',NULL,'{}',? FROM seq")
             .bind(rows, id, device, stamp, stamp, batch),
     ]);
+}
+
+async function seedStalledMove(DB, DIRECTORY, SHARD_1, id, rows, copiedRows) {
+    await seedWorkspace(DB, id, rows);
     await bootstrap(DIRECTORY, DB);
     await setRoutingActive(DIRECTORY, true);
     // Reproduce an interrupted run: the move is recorded, the route is locked and the target
@@ -668,3 +673,38 @@ test('a retried retained move resumes after the copied prefix and still verifies
         /Row count or checksum mismatch: health_metrics/);
         assert.equal(await routedTo(DIRECTORY, 'synthetic-tampered'), 'DB');
     });
+
+test('concurrent planned retained moves to two shards each verify and flip', async t => {
+    const bindings = ['DB', 'DIRECTORY', 'SHARD_1', 'SHARD_2'];
+    const mf = new Miniflare(convertV4MiniflareOptions({
+        modules: true, script: 'export default { fetch() { return new Response(); } };',
+        compatibilityDate: '2026-11-07',
+        d1Databases: Object.fromEntries(bindings.map(name => [name, 'many-' + name])),
+        outboundService: () => new Response('Network disabled', { status: 502 }),
+    }));
+    t.after(() => mf.dispose());
+    const env = Object.fromEntries(await Promise.all(bindings.map(
+        async name => [name, await mf.getD1Database(name)],
+    )));
+    await Promise.all([migrations(env.DB, '../migrations/'),
+        migrations(env.DIRECTORY, '../directory/'), migrations(env.SHARD_1, '../migrations/'),
+        migrations(env.SHARD_2, '../migrations/')]);
+    const plan = Array.from({ length: 6 }, (_, i) => ({
+        id: `synthetic-many-${i}`, target: i % 2 ? 'SHARD_2' : 'SHARD_1',
+    }));
+    for (const [i, { id }] of plan.entries()) await seedWorkspace(env.DB, id, 20 + i);
+    await bootstrap(env.DIRECTORY, env.DB);
+    await setRoutingActive(env.DIRECTORY, true);
+    await env.DIRECTORY.prepare("UPDATE shards SET provision=0,writable=0 WHERE binding='DB'")
+        .run();
+    const { failed, results } = await moveMany(env, plan, 4,
+        { options: { drain: async () => {}, pageRows: 8 } });
+    assert.equal(failed, false);
+    assert.equal(results.length, 6);
+    for (const [i, { id, target }] of plan.entries()) {
+        assert.equal(await routedTo(env.DIRECTORY, id), target);
+        assert.equal(await metricsCount(env[target], id), 20 + i);
+        assert.equal(await metricsCount(env.DB, id), 20 + i);
+    }
+    assert.equal(await env.DIRECTORY.prepare('SELECT * FROM workspace_moves').first(), null);
+});
