@@ -22,11 +22,15 @@ checkout route is disabled unless `DODO_LICENSE_CHECKOUT_ENABLED=true`, and Dodo
 defaults to `test_mode`. Use separate Dodo credentials, products and D1 data for sandbox
 verification; never send test subscriptions to a production Worker or directory.
 
-1. In the Dodo **test-mode** dashboard, create recurring USD products for HealthSync Plus:
-   $5 billed monthly and $15 billed yearly. Attach a **License Key** entitlement to both
-   products with **Automatic** fulfillment, no separate key expiry and one activation.
-   Dodo emails the key. Set the activation message to direct customers to
-   HealthSync → Settings → Hosted Storage → Have a license key?
+1. Turn on **Adaptive Currency** in the Dodo test-mode dashboard (Settings → Pricing), and
+   review the **Purchasing power parity** country percentages there. Then run
+   `DODO_PAYMENTS_API_KEY=<test key> node cloudflare/scripts/dodo-setup-products.mjs`
+   after `npm --prefix cloudflare ci`. It creates (or updates) a **License Key** entitlement
+   with one activation and no separate expiry, plus recurring USD products for HealthSync
+   Plus: $5 billed monthly and $15 billed yearly, both with purchasing power parity on and
+   the entitlement attached. Dodo emails the key, and the activation message points to
+   HealthSync → Settings → Hosted Storage → Have a license key? The script prints the two
+   product IDs for step 2. It refuses live mode unless you pass `--live`.
 2. Apply `directory/0004_dodo_license_redemption.sql` in the isolated **directory** D1
    (not the health shards). Set Worker secrets `DODO_PAYMENTS_API_KEY` and
    `DODO_PAYMENTS_WEBHOOK_KEY` from the same Dodo environment. Set
@@ -46,7 +50,13 @@ verification; never send test subscriptions to a production Worker or directory.
    workspace and survives a hosted workspace reset. A full subscription-payment refund
    revokes access for the refunded subscription; a partial refund does not. If terminating a
    subscription after a refund, also cancel renewal in Dodo.
-5. After explicit launch approval, repeat setup with live-mode products, keys and webhook
+5. Check PPP: `GET /api/hosted/billing/prices` returns each plan's local price for the
+   visitor's Cloudflare country, from Dodo's checkout preview (cached per country for an hour,
+   five minutes after a failed lookup). The website shows it on `/billing`; checkout itself
+   is priced by Dodo from the billing country, so the page never sends a price. With checkout
+   off, an unknown country or a failed lookup, the route returns the $5 and $15 list prices.
+   A subscriber renews at the price they signed up at.
+6. After explicit launch approval, repeat setup with live-mode products, keys and webhook
    signing secret, apply the directory migration to the approved target, and only then
    enable checkout with `DODO_PAYMENTS_ENVIRONMENT=live_mode`. Apple In-App Purchase is
    independent of Dodo credentials and remains available in the iOS app.

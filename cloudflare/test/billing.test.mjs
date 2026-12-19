@@ -53,6 +53,23 @@ function signWebhook(rawBody, webhookId, timestampSeconds = Math.floor(Date.now(
 // Wraps the real Worker so each test can override billing env vars and stub the Dodo HTTP
 // transport (__DODO_FETCH) while exercising the real dodopayments SDK + Standard Webhooks crypto.
 const runtimeWrapperSource = `import worker from './src/index.ts';
+function previewResponse(dodoStub, bodyText) {
+  const body = JSON.parse(bodyText);
+  const country = body.billing_address?.country;
+  const local = (dodoStub.previewByCountry || {})[country];
+  if (!local) return new Response('unsupported country', { status: 422 });
+  const subtotal = body.product_cart[0].product_id.includes('yearly')
+    ? local.yearly : local.monthly;
+  return Response.json({
+    billing_country: country,
+    currency: local.currency,
+    current_breakup: { discount: 0, subtotal, total_amount: subtotal + 7, tax: 7 },
+    is_byop: false,
+    payment_method_required: true,
+    product_cart: [],
+    total_price: subtotal + 7,
+  });
+}
 export default {
   async fetch(request, env, ctx) {
     const envOverrideHeader = request.headers.get('X-Test-Billing-Env');
@@ -65,6 +82,9 @@ export default {
       const method = (init && init.method) || 'GET';
       const bodyText = init && typeof init.body === 'string' ? init.body : null;
       capturedDodoRequests.push({ url, method, body: bodyText ? JSON.parse(bodyText) : null });
+      if (method === 'POST' && url.endsWith('/checkouts/preview')) {
+        return previewResponse(dodoStub, bodyText);
+      }
       if (method === 'POST' && url.endsWith('/checkouts')) {
         if (dodoStub.checkoutError) return new Response('upstream error', { status: 500 });
         return Response.json(dodoStub.checkoutResponse || {
@@ -123,7 +143,7 @@ export default {
 
 async function call(
     path,
-    { method, token, body, rawBody, billingEnv, dodoStub, extraHeaders } = {},
+    { method, token, body, rawBody, billingEnv, dodoStub, extraHeaders, cf } = {},
 ) {
     const hasBody = rawBody !== undefined || body !== undefined;
     const headers = {
@@ -135,6 +155,7 @@ async function call(
     const response = await mf.dispatchFetch('https://example.test' + path, {
         method: method ?? (hasBody ? 'POST' : 'GET'),
         headers,
+        ...(cf ? { cf } : {}),
         body: rawBody !== undefined
             ? rawBody
             : (body !== undefined ? JSON.stringify(body) : undefined),
@@ -497,6 +518,50 @@ test('public license checkout needs no workspace and uses configured products an
     });
     assert.equal(checkout.dodoRequests[0].url, 'https://test.dodopayments.com/checkouts');
     assert.ok(checkout.body.checkout_url);
+});
+
+test('web prices follow the visitor country through Dodo PPP and fall back to list prices',
+    async () => {
+    const path = '/api/hosted/billing/prices';
+    const billingEnv = enforcedEnv({ DODO_LICENSE_CHECKOUT_ENABLED: 'true' });
+    const dodoStub = {
+        previewByCountry: { IN: { currency: 'INR', monthly: 12900, yearly: 38700 } },
+    };
+    const list = [
+        { slug: 'hosted_monthly', interval: 'month', list_price_cents: 500 },
+        { slug: 'hosted_yearly', interval: 'year', list_price_cents: 1500 },
+    ];
+    const local = await call(path, { billingEnv, dodoStub, cf: { country: 'IN' } });
+    assert.equal(local.status, 200);
+    assert.equal(local.body.country, 'IN');
+    assert.deepEqual(local.body.plans.map((p) => [p.slug, p.local]), [
+        ['hosted_monthly', { currency: 'INR', amount: 12900 }],
+        ['hosted_yearly', { currency: 'INR', amount: 38700 }],
+    ]);
+    assert.deepEqual(local.dodoRequests.map((r) => r.body.product_cart[0].product_id).sort(),
+        ['pdt_test_monthly_5', 'pdt_test_yearly_15']);
+    assert.ok(local.dodoRequests.every((r) => r.url.endsWith('/checkouts/preview') &&
+        r.body.billing_address.country === 'IN'));
+    // The second visitor from the same country is served from the cache.
+    const again = await call(path, { billingEnv, dodoStub, cf: { country: 'IN' } });
+    assert.equal(again.dodoRequests.length, 0);
+    assert.equal(again.body.plans[0].local.amount, 12900);
+    for (const options of [
+        { billingEnv, dodoStub, cf: { country: 'KP' } },
+        { billingEnv, dodoStub, cf: { country: 'T1' } },
+        { billingEnv, dodoStub },
+        { billingEnv: enforcedEnv(), dodoStub, cf: { country: 'BR' } },
+    ]) {
+        const fallback = await call(path, options);
+        assert.equal(fallback.status, 200);
+        assert.deepEqual(fallback.body.plans.map((p) => ({
+            slug: p.slug, interval: p.interval, list_price_cents: p.list_price_cents,
+        })), list);
+        assert.ok(fallback.body.plans.every((p) => p.local === null &&
+            p.list_currency === 'USD'));
+    }
+    const failed = await call(path, { billingEnv, dodoStub, cf: { country: 'KP' } });
+    assert.equal(failed.dodoRequests.length, 0);
 });
 
 test('verified license attaches to one billing workspace, follows lifecycle and cannot ' +

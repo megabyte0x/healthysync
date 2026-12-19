@@ -40,7 +40,8 @@ export default function BillingPage() {
           <p className="lp-kicker">Hosted Storage</p>
           <h1 id="billing-title">HealthSync Plus hosted storage</h1>
           <p className="lp-lede">
-            Choose $5/month or $15/year on the web with Dodo Payments, or subscribe inside the
+            Choose $5/month or $15/year on the web with Dodo Payments, with lower prices in many
+            countries, or subscribe inside the
             HealthSync iOS app with Apple In-App Purchase. Both unlock the same hosted service.
             Self-hosted backends remain completely free.
           </p>

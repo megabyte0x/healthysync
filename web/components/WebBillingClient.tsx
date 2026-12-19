@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useLocalPrices } from "./localPrices";
 
 const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "https://api.healthysync.app"
@@ -217,6 +218,7 @@ const licensePlans = [
 function LicenseCheckout() {
   const [busy, setBusy] = useState<PlanSlug | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const localPrices = useLocalPrices(API_BASE_URL);
 
   async function startCheckout(plan: PlanSlug) {
     setBusy(plan);
@@ -242,23 +244,31 @@ function LicenseCheckout() {
         license key. In HealthSync on iPhone, open Settings → Hosted Storage → Have a license key?
         to redeem it.
       </p>
+      <p>
+        Prices adjust to your country, and you pay in your local currency where Dodo supports
+        it. Checkout shows the final amount, including any local tax.
+      </p>
       <div className="kb-mode-grid">
-        {licensePlans.map((plan) => (
-          <div className="kb-mode" key={plan.slug}>
-            <div className="kb-mode-head">
-              <h3>{plan.name}</h3>
-              <span>{plan.price}</span>
+        {licensePlans.map((plan) => {
+          const price = localPrices[plan.slug] ?? plan.price;
+          return (
+            <div className="kb-mode" key={plan.slug}>
+              <div className="kb-mode-head">
+                <h3>{plan.name}</h3>
+                <span>{price}</span>
+              </div>
+              {price !== plan.price && <p>Usually {plan.price}</p>}
+              <button
+                type="button"
+                className="hs-nav-cta"
+                disabled={busy !== null}
+                onClick={() => void startCheckout(plan.slug)}
+              >
+                {busy === plan.slug ? "Redirecting to Dodo…" : `Subscribe ${price}`}
+              </button>
             </div>
-            <button
-              type="button"
-              className="hs-nav-cta"
-              disabled={busy !== null}
-              onClick={() => void startCheckout(plan.slug)}
-            >
-              {busy === plan.slug ? "Redirecting to Dodo…" : `Subscribe ${plan.price}`}
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {error && <p className="kb-callout warn" role="alert">{error}</p>}
     </section>

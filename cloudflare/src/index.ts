@@ -1,6 +1,7 @@
 import { assert } from './assert';
 import { entitlement, verifyAppleJws } from './apple-billing';
 import { Billing } from './billing';
+import { priceSheet } from './prices';
 import { Directory } from './directory';
 import {
     billingEnforcementMode,
@@ -264,6 +265,10 @@ async function routeResult(service: Service, url: URL, state: RequestState) {
         if (path === '/api/hosted/plan') {
             state.route = 'plan';
             return planFor(service, await authenticate(service, 'ingest'));
+        }
+        if (path === '/api/hosted/billing/prices') {
+            state.route = 'billing_prices';
+            return priceSheet(env, (request as { cf?: unknown }).cf);
         }
         if (path === '/api/hosted/billing/status') {
             state.route = 'billing_status';
