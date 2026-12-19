@@ -27,7 +27,8 @@ import {
 // other error, including an AssertionError, becomes a 500 that leaks no state.
 
 type WorkerEnv = BillingEnv & {
-    DB: D1Database;
+    // The original database is retired; DB stays optional for local tooling and tests only.
+    DB?: D1Database;
     DIRECTORY: D1Database;
     SHARD_1: D1Database;
     SHARD_2: D1Database;
@@ -115,13 +116,13 @@ async function fetchRoute(
     state: RequestState,
 ): Promise<Response> {
     const url = new URL(request.url);
-    const { DB, SHARD_1, SHARD_2 } = env;
-    const store = new Store(DB);
-    const directory = new Directory(env.DIRECTORY, { DB, SHARD_1, SHARD_2 });
+    const shards = shardDatabases(env);
+    const store = new Store();
+    const directory = new Directory(env.DIRECTORY, shards);
     if (url.pathname === '/health') {
         if (request.method === 'GET') {
             state.route = 'health';
-            return health(env, store, directory);
+            return health(env, directory, shards);
         }
     }
     const service = await serviceReady(request, env, store, directory);
@@ -143,11 +144,22 @@ async function fetchRoute(
     return response;
 }
 
-async function health(env: WorkerEnv, store: Store, directory: Directory): Promise<Response> {
+// Every bound shard database, keyed by binding name; unbound names are left out.
+function shardDatabases(env: WorkerEnv): Record<string, D1Database> {
+    const shards: Record<string, D1Database> = {};
+    for (const name of ['DB', 'SHARD_1', 'SHARD_2'] as const) {
+        const db = env[name];
+        if (db) shards[name] = db;
+    }
+    return shards;
+}
+
+async function health(env: WorkerEnv, directory: Directory,
+    shards: Record<string, D1Database>): Promise<Response> {
     let database = false;
     let active = false;
     try {
-        await store.health();
+        for (const db of Object.values(shards)) await new Store(db).health();
         const routingActive = await directory.active();
         active = env.MIGRATION_STATE === 'active' && routingActive;
         database = true;
