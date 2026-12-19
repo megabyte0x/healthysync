@@ -708,3 +708,57 @@ test('concurrent planned retained moves to two shards each verify and flip', asy
     }
     assert.equal(await env.DIRECTORY.prepare('SELECT * FROM workspace_moves').first(), null);
 });
+
+test('the Worker serves health, provisioning and reads with no original DB binding', async t => {
+    const bundle = await build({
+        stdin: { resolveDir: new URL('..', import.meta.url).pathname, contents: `
+            import worker from './src/index.ts';
+            export default { fetch(request, env) {
+                env = { ...env, PROVISION_LIMITER: ${limiter}, TOKEN_LIMITER: ${limiter},
+                    USAGE: { writeDataPoint() {} } };
+                return worker.fetch(request, env);
+            } };
+        ` },
+        bundle: true, write: false, format: 'esm', platform: 'browser', logLevel: 'silent',
+        plugins: [billingFixtures],
+    });
+    const bound = ['DIRECTORY', 'SHARD_1', 'SHARD_2'];
+    const mf = new Miniflare(convertV4MiniflareOptions({
+        modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-07',
+        d1Databases: Object.fromEntries(bound.map(name => [name, 'retired-' + name])),
+        bindings: {
+            TOKEN_HASH_SECRET: 'synthetic-retired-secret', MIGRATION_STATE: 'active',
+            MINIMUM_APP_VERSION: '1.0', LATEST_APP_VERSION: '1.0.3', PAYWALL_STATE: 'off',
+        },
+        outboundService: () => new Response('Network disabled', { status: 502 }),
+    }));
+    t.after(() => mf.dispose());
+    const env = Object.fromEntries(await Promise.all(bound.map(
+        async name => [name, await mf.getD1Database(name)],
+    )));
+    await Promise.all([migrations(env.DIRECTORY, '../directory/'),
+        migrations(env.SHARD_1, '../migrations/'), migrations(env.SHARD_2, '../migrations/')]);
+    await env.DIRECTORY.prepare('UPDATE routing_state SET active=1,bootstrapped=1 WHERE id=1')
+        .run();
+    const call = async (path, token, body) => {
+        const response = await mf.dispatchFetch('https://synthetic.test' + path, {
+            method: body === undefined ? 'GET' : 'POST',
+            headers: token ? { authorization: 'Bearer ' + token } : {},
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: response.status, body: await response.json() };
+    };
+    const health = await call('/health');
+    assert.equal(health.status, 200);
+    assert.deepEqual(health.body, { ok: true, ready: true, database: true,
+        migration_state: 'active' });
+    const created = await call('/api/hosted/workspaces', null, { label: 'Synthetic' });
+    assert.equal(created.status, 200);
+    const shard = await routedTo(env.DIRECTORY, created.body.workspace_id);
+    assert.ok(['SHARD_1', 'SHARD_2'].includes(shard));
+    assert.equal((await call('/api/agent/metrics', created.body.agent_token)).status, 200);
+    // A route left on the retired binding fails closed instead of reaching another database.
+    await env.DIRECTORY.prepare("UPDATE workspace_routes SET binding='DB' WHERE workspace_id=?")
+        .bind(created.body.workspace_id).run();
+    assert.equal((await call('/api/agent/metrics', created.body.agent_token)).status, 503);
+});
