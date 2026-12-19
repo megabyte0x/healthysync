@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
     abortMove, bootstrap, moveWorkspace, setRoutingActive, unlockWorkspace,
 } from '../scripts/workspace-migration.mjs';
+import { moveMany } from '../scripts/batch-moves.mjs';
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url));
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
@@ -573,3 +574,137 @@ test('bootstrap and move from the legacy 0005 schema without deleting source dat
         assert.equal(await SHARD_1.prepare('SELECT workspace_id FROM entitlements').first(), null);
         await setRoutingActive(DIRECTORY, true);
     });
+
+async function seedWorkspace(DB, id, rows) {
+    const device = id + '-device', batch = id + '-batch';
+    await DB.batch([
+        DB.prepare('INSERT INTO workspaces (id,created_at,label) VALUES (?,?,NULL)')
+            .bind(id, stamp),
+        DB.prepare('INSERT INTO devices (device_id,first_seen_at,last_seen_at,app_version) ' +
+            'VALUES (?,?,?,NULL)').bind(device, stamp, stamp),
+        DB.prepare('INSERT INTO workspace_devices (workspace_id,device_id,created_at,' +
+            'last_seen_at,label) VALUES (?,?,?,?,NULL)').bind(id, device, stamp, stamp),
+        DB.prepare('INSERT INTO sync_batches (workspace_id,export_id,device_id,generated_at,' +
+            'received_at,schema_version,timezone,source,date_range_start,date_range_end,' +
+            "metrics_count,workouts_count) VALUES (?,?,?,?,?,1,'UTC','Synthetic',?,?,?,0)")
+            .bind(id, batch, device, stamp, stamp, stamp, stamp, rows),
+        DB.prepare('WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq ' +
+            'WHERE i<?) INSERT INTO health_metrics (workspace_id,device_id,id,type,value,unit,' +
+            'start_at,end_at,source_name,source_bundle_id,metadata,export_id) ' +
+            "SELECT ?,?,'metric-'||i,'steps',i,'count',?,?,'Synthetic',NULL,'{}',? FROM seq")
+            .bind(rows, id, device, stamp, stamp, batch),
+    ]);
+}
+
+async function seedStalledMove(DB, DIRECTORY, SHARD_1, id, rows, copiedRows) {
+    await seedWorkspace(DB, id, rows);
+    await bootstrap(DIRECTORY, DB);
+    await setRoutingActive(DIRECTORY, true);
+    // Reproduce an interrupted run: the move is recorded, the route is locked and the target
+    // holds every earlier table plus a key-ordered prefix of the metrics.
+    await DIRECTORY.batch([
+        DIRECTORY.prepare("INSERT INTO workspace_moves VALUES (?,'DB','SHARD_1','copy')").bind(id),
+        DIRECTORY.prepare("UPDATE workspace_routes SET state='moving' WHERE workspace_id=?")
+            .bind(id),
+    ]);
+    for (const [table, order, limit] of [['workspaces', 'id', -1], ['devices', 'device_id', -1],
+        ['workspace_devices', 'device_id', -1], ['sync_batches', 'export_id', -1],
+        ['health_metrics', 'device_id,id', copiedRows]]) {
+        const scope = table === 'workspaces' ? 'id=?' : table === 'devices'
+            ? 'device_id IN (SELECT device_id FROM workspace_devices WHERE workspace_id=?)'
+            : 'workspace_id=?';
+        const { results } = await DB.prepare(`SELECT * FROM ${table} WHERE ${scope} ` +
+            `ORDER BY ${order} LIMIT ?`).bind(id, limit).all();
+        await SHARD_1.batch(results.map(row => SHARD_1.prepare(
+            `INSERT INTO ${table} (${Object.keys(row).join(',')}) ` +
+            `VALUES (${Object.keys(row).map(() => '?').join(',')})`,
+        ).bind(...Object.values(row))));
+    }
+}
+
+test('a retried retained move resumes after the copied prefix and still verifies every row',
+    async t => {
+        const bindings = ['DB', 'DIRECTORY', 'SHARD_1'];
+        const mf = new Miniflare(convertV4MiniflareOptions({
+            modules: true, script: 'export default { fetch() { return new Response(); } };',
+            compatibilityDate: '2026-11-07',
+            d1Databases: Object.fromEntries(bindings.map(name => [name, 'resume-' + name])),
+            outboundService: () => new Response('Network disabled', { status: 502 }),
+        }));
+        t.after(() => mf.dispose());
+        const [DB, DIRECTORY, SHARD_1] = await Promise.all(bindings.map(
+            name => mf.getD1Database(name),
+        ));
+        await Promise.all([migrations(DB, '../migrations/'),
+            migrations(DIRECTORY, '../directory/'), migrations(SHARD_1, '../migrations/')]);
+        await seedStalledMove(DB, DIRECTORY, SHARD_1, 'synthetic-stalled', 300, 120);
+        let insertedMetrics = 0;
+        const target = {
+            prepare(sql) {
+                const prepared = SHARD_1.prepare(sql);
+                return { bind(...args) {
+                    if (sql.startsWith('INSERT INTO health_metrics')) {
+                        insertedMetrics += args.length / 12;
+                    }
+                    return prepared.bind(...args);
+                } };
+            },
+            batch: statements => SHARD_1.batch(statements),
+        };
+        const env = { DB, DIRECTORY, SHARD_1: target };
+        const moved = await moveWorkspace(env, 'synthetic-stalled', 'DB', 'SHARD_1', {
+            retainSource: true, drain: async () => {}, pageRows: 16,
+        });
+        assert.equal(insertedMetrics, 180);
+        assert.deepEqual(moved.verified.find(row => row.table === 'health_metrics'),
+            { table: 'health_metrics', rows: 300 });
+        assert.equal(await routedTo(DIRECTORY, 'synthetic-stalled'), 'SHARD_1');
+        assert.equal(await metricsCount(DB, 'synthetic-stalled'), 300);
+
+        await DIRECTORY.prepare("UPDATE shards SET provision=0,writable=0 WHERE binding='DB'")
+            .run();
+        await setRoutingActive(DIRECTORY, false);
+        await DIRECTORY.prepare('UPDATE routing_state SET bootstrapped=0').run();
+        await seedStalledMove(DB, DIRECTORY, SHARD_1, 'synthetic-tampered', 50, 20);
+        await SHARD_1.prepare("UPDATE health_metrics SET value=-1 WHERE workspace_id=? " +
+            "AND id='metric-1'").bind('synthetic-tampered').run();
+        await assert.rejects(moveWorkspace({ DB, DIRECTORY, SHARD_1 }, 'synthetic-tampered',
+            'DB', 'SHARD_1', { retainSource: true, drain: async () => {}, pageRows: 16 }),
+        /Row count or checksum mismatch: health_metrics/);
+        assert.equal(await routedTo(DIRECTORY, 'synthetic-tampered'), 'DB');
+    });
+
+test('concurrent planned retained moves to two shards each verify and flip', async t => {
+    const bindings = ['DB', 'DIRECTORY', 'SHARD_1', 'SHARD_2'];
+    const mf = new Miniflare(convertV4MiniflareOptions({
+        modules: true, script: 'export default { fetch() { return new Response(); } };',
+        compatibilityDate: '2026-11-07',
+        d1Databases: Object.fromEntries(bindings.map(name => [name, 'many-' + name])),
+        outboundService: () => new Response('Network disabled', { status: 502 }),
+    }));
+    t.after(() => mf.dispose());
+    const env = Object.fromEntries(await Promise.all(bindings.map(
+        async name => [name, await mf.getD1Database(name)],
+    )));
+    await Promise.all([migrations(env.DB, '../migrations/'),
+        migrations(env.DIRECTORY, '../directory/'), migrations(env.SHARD_1, '../migrations/'),
+        migrations(env.SHARD_2, '../migrations/')]);
+    const plan = Array.from({ length: 6 }, (_, i) => ({
+        id: `synthetic-many-${i}`, target: i % 2 ? 'SHARD_2' : 'SHARD_1',
+    }));
+    for (const [i, { id }] of plan.entries()) await seedWorkspace(env.DB, id, 20 + i);
+    await bootstrap(env.DIRECTORY, env.DB);
+    await setRoutingActive(env.DIRECTORY, true);
+    await env.DIRECTORY.prepare("UPDATE shards SET provision=0,writable=0 WHERE binding='DB'")
+        .run();
+    const { failed, results } = await moveMany(env, plan, 4,
+        { options: { drain: async () => {}, pageRows: 8 } });
+    assert.equal(failed, false);
+    assert.equal(results.length, 6);
+    for (const [i, { id, target }] of plan.entries()) {
+        assert.equal(await routedTo(env.DIRECTORY, id), target);
+        assert.equal(await metricsCount(env[target], id), 20 + i);
+        assert.equal(await metricsCount(env.DB, id), 20 + i);
+    }
+    assert.equal(await env.DIRECTORY.prepare('SELECT * FROM workspace_moves').first(), null);
+});

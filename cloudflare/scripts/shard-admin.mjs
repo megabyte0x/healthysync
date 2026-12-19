@@ -3,22 +3,38 @@ import { createRequire } from 'node:module';
 import {
     abortMove, bootstrap, moveWorkspace, setRoutingActive, unlockWorkspace,
 } from './workspace-migration.mjs';
+import { moveMany, parsePlan } from './batch-moves.mjs';
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url));
 const { getPlatformProxy } = require('wrangler');
 const [mode, configPath, action, ...args] = process.argv.slice(2);
 const bindings = ['DB', 'DIRECTORY', 'SHARD_1', 'SHARD_2'];
 
+function argumentCount(action) {
+    if (['move', 'move-retain-source', 'abort'].includes(action)) return 3;
+    if (action === 'move-retain-source-many') return 2;
+    return action === 'unlock-workspace' ? 1 : 0;
+}
+
+// Prints one JSON line per finished move; exits non-zero if any move failed.
+async function moveFromPlan(env, planPath, concurrency) {
+    const plan = parsePlan(await readFile(planPath, 'utf8'));
+    const { failed } = await moveMany(env, plan, Number(concurrency), {
+        report: result => console.log(JSON.stringify(result)),
+    });
+    if (failed) throw new Error('One or more planned moves failed');
+}
+
 async function main() {
     const move = action === 'move' || action === 'move-retain-source';
     if (!['--local', '--team-approved-remote'].includes(mode) || !configPath ||
         !['bootstrap', 'lock', 'unlock', 'move', 'move-retain-source', 'abort',
-            'unlock-workspace'].includes(action) ||
-        args.length !== (move || action === 'abort' ? 3 : action === 'unlock-workspace' ? 1 : 0)) {
+            'unlock-workspace', 'move-retain-source-many'].includes(action) ||
+        args.length !== argumentCount(action)) {
         console.error('Usage: shard-admin.mjs --local|--team-approved-remote CONFIG.json ' +
             'bootstrap|lock|unlock|move WORKSPACE SOURCE TARGET|' +
             'move-retain-source WORKSPACE DB TARGET|abort WORKSPACE SOURCE TARGET|' +
-            'unlock-workspace WORKSPACE');
+            'unlock-workspace WORKSPACE|move-retain-source-many PLAN CONCURRENCY');
         process.exitCode = 2;
         return;
     }
@@ -43,6 +59,7 @@ async function main() {
             });
             console.log(JSON.stringify(result));
         }
+        if (action === 'move-retain-source-many') await moveFromPlan(env, ...args);
         if (action === 'abort') await abortMove(env, ...args);
         if (action === 'unlock-workspace') await unlockWorkspace(env, ...args);
         console.log(`Shard administration: ${action} complete`);
@@ -72,6 +89,9 @@ try {
         'Workspace has undrained Worker requests',
         'Source workspace is missing',
         'No pending retained move to unlock',
+        'Invalid move plan',
+        'Invalid move concurrency',
+        'One or more planned moves failed',
     ];
     const canPrint = safe.includes(message) ||
         /^(Row count or checksum mismatch|Source changed while locking): [a-z_]+$/.test(message);
