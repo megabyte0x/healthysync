@@ -99,7 +99,9 @@ export default {
             return await fetchRoute(request, env, state);
         } catch (error) {
             const status = error instanceof HttpError ? error.status : 500;
-            console.error('healthsync_request_failed', { route: state.route, status });
+            console.error('healthsync_request_failed', {
+                route: state.route, status, ...unexpectedError(error),
+            });
             countUsage(env.USAGE, request, 'request', state.route, status);
             const detail = error instanceof HttpError ? error.message : 'Internal server error';
             const body = error instanceof HttpError && error.extra
@@ -109,6 +111,19 @@ export default {
         }
     },
 };
+
+const errorMessageLogLimit = 200;
+
+// Names an unexpected error in the log only; the client still sees a generic 500.
+// D1 messages carry the SQLite error and constraint names, not bound values.
+function unexpectedError(error: unknown): { error_name?: string; error_message?: string } {
+    if (error instanceof HttpError) return {};
+    if (!(error instanceof Error)) return { error_name: typeof error };
+    return {
+        error_name: error.name,
+        error_message: error.message.slice(0, errorMessageLogLimit),
+    };
+}
 
 async function fetchRoute(
     request: Request,
