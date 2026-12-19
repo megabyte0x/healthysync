@@ -402,9 +402,10 @@ export class Store {
     firstSyncToday = false;
     private started = Date.now();
     private writable = false;
-    private shard = 'DB';
+    private shard = '';
 
-    constructor(private db: D1Database) { }
+    // The shard is chosen per request with use(); a store without one cannot query.
+    constructor(private db?: D1Database) { }
 
     get binding() {
         return this.shard;
@@ -429,7 +430,12 @@ export class Store {
             postgresUnicode(value);
         }
         this.stats.maxBindings = Math.max(this.stats.maxBindings, values.length);
-        return this.db.prepare(sql).bind(...values);
+        return this.database().prepare(sql).bind(...values);
+    }
+
+    private database(): D1Database {
+        assert(this.db !== undefined, 'A store queries only after its shard is chosen');
+        return this.db;
     }
 
     async health() {
@@ -636,7 +642,7 @@ export class Store {
         if (this.stats.statements > capacity.statements) {
             throw new HttpError(503, 'Request query capacity exceeded');
         }
-        const results = await this.db.batch<Row>(statements);
+        const results = await this.database().batch<Row>(statements);
         for (const result of results) {
             this.stats.rowsRead += result.meta.rows_read ?? 0;
             this.stats.rowsWritten += result.meta.rows_written ?? 0;

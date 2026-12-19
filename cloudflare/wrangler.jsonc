@@ -36,12 +36,6 @@
   ],
   "d1_databases": [
     {
-      "binding": "DB",
-      "database_name": "healthsync-hosted",
-      "database_id": "d66fac78-02c1-4012-9bfa-2f3e38644852",
-      "migrations_dir": "migrations"
-    },
-    {
       "binding": "DIRECTORY",
       "database_name": "healthsync-directory",
       "database_id": "4c6e6b7a-d655-4e24-8e95-b22715c226b2",
