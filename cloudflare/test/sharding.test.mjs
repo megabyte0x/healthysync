@@ -762,3 +762,56 @@ test('the Worker serves health, provisioning and reads with no original DB bindi
         .bind(created.body.workspace_id).run();
     assert.equal((await call('/api/agent/metrics', created.body.agent_token)).status, 503);
 });
+
+test('an unexpected error is named in the log but not in the response', async t => {
+    const bundle = await build({
+        stdin: { resolveDir: new URL('..', import.meta.url).pathname, contents: `
+            import worker from './src/index.ts';
+            const logs = [];
+            console.error = (message, fields) => logs.push({ message, ...fields });
+            export default { fetch(request, env) {
+                if (new URL(request.url).pathname === '/test/logs') {
+                    return Response.json(logs);
+                }
+                env = { ...env, PROVISION_LIMITER: ${limiter}, TOKEN_LIMITER: ${limiter},
+                    USAGE: { writeDataPoint() {} } };
+                return worker.fetch(request, env);
+            } };
+        ` },
+        bundle: true, write: false, format: 'esm', platform: 'browser', logLevel: 'silent',
+        plugins: [billingFixtures],
+    });
+    const bound = ['DIRECTORY', 'SHARD_1', 'SHARD_2'];
+    const mf = new Miniflare(convertV4MiniflareOptions({
+        modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-11-07',
+        d1Databases: Object.fromEntries(bound.map(name => [name, 'logged-' + name])),
+        bindings: {
+            TOKEN_HASH_SECRET: 'synthetic-logged-secret', MIGRATION_STATE: 'active',
+            MINIMUM_APP_VERSION: '1.0', LATEST_APP_VERSION: '1.0.3', PAYWALL_STATE: 'off',
+        },
+        outboundService: () => new Response('Network disabled', { status: 502 }),
+    }));
+    t.after(() => mf.dispose());
+    const env = Object.fromEntries(await Promise.all(bound.map(
+        async name => [name, await mf.getD1Database(name)],
+    )));
+    await Promise.all([migrations(env.DIRECTORY, '../directory/'),
+        migrations(env.SHARD_1, '../migrations/'), migrations(env.SHARD_2, '../migrations/')]);
+    await env.DIRECTORY.prepare('UPDATE routing_state SET active=1,bootstrapped=1 WHERE id=1')
+        .run();
+    const created = await (await mf.dispatchFetch('https://synthetic.test/api/hosted/workspaces',
+        { method: 'POST', body: JSON.stringify({ label: 'Synthetic' }) })).json();
+    const shard = await routedTo(env.DIRECTORY, created.workspace_id);
+    await env[shard].prepare('DROP TABLE health_workouts').run();
+    const response = await mf.dispatchFetch('https://synthetic.test/api/agent/workouts',
+        { headers: { authorization: 'Bearer ' + created.agent_token } });
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { detail: 'Internal server error' });
+    const logs = await (await mf.dispatchFetch('https://synthetic.test/test/logs')).json();
+    const failed = logs.find(entry => entry.message === 'healthsync_request_failed');
+    assert.equal(failed.route, 'workouts');
+    assert.equal(failed.status, 500);
+    assert.equal(typeof failed.error_name, 'string');
+    assert.match(failed.error_message, /no such table/);
+    assert.ok(failed.error_message.length <= 200);
+});
