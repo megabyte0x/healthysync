@@ -14,7 +14,7 @@ const tombstoneSchema =
 const billingKeys = ['original_transaction_id', 'workspace_id'];
 const billingColumns = [...billingKeys, 'product_id', 'environment', 'expires_at', 'revoked_at',
     'signed_at', 'updated_at'];
-const tables = [
+export const tables = [
     ['workspaces', 'id', 'id', 'id created_at label'],
     ['devices', 'device_id', null, 'device_id first_seen_at last_seen_at app_version'],
     ['workspace_devices', 'device_id', 'workspace_id',
@@ -37,12 +37,12 @@ const tables = [
     name, keys: keys.split(' '), scope, columns: columns.split(' '),
 }));
 
-const statement = (db, sql, ...args) => db.prepare(sql).bind(...args);
-const first = (db, sql, ...args) => statement(db, sql, ...args).first();
-const run = (db, sql, ...args) => statement(db, sql, ...args).run();
+export const statement = (db, sql, ...args) => db.prepare(sql).bind(...args);
+export const first = (db, sql, ...args) => statement(db, sql, ...args).first();
+export const run = (db, sql, ...args) => statement(db, sql, ...args).run();
 const marks = count => Array(count).fill('?').join(',');
 
-async function* pages(db, table, keys, columns, predicate, args, limit = pageRowsDefault) {
+export async function* pages(db, table, keys, columns, predicate, args, limit = pageRowsDefault) {
     const order = keys.join(',');
     const projection = columns.join(',');
     let cursor = [];
@@ -143,7 +143,7 @@ async function copyBilling(directory, source) {
     }
 }
 
-async function* workspacePages(db, table, id, allowMissingTombstones, limit) {
+export async function* workspacePages(db, table, id, allowMissingTombstones, limit) {
     if (table.name === 'ingest_deletions' && allowMissingTombstones &&
         !await first(db, tombstoneSchema)) {
         return;
@@ -153,7 +153,7 @@ async function* workspacePages(db, table, id, allowMissingTombstones, limit) {
     yield* pages(db, table.name, table.keys, table.columns, scope, [id], limit);
 }
 
-function addRows(hash, columns, rows) {
+export function addRows(hash, columns, rows) {
     for (const row of rows) {
         const values = columns.map(column => row[column]);
         if (values.some(value => value === undefined ||
@@ -164,7 +164,7 @@ function addRows(hash, columns, rows) {
     }
 }
 
-async function fingerprint(db, id, limit) {
+export async function fingerprint(db, id, limit) {
     const byTable = new Map();
     for (const table of tables) {
         const hash = createHash('sha256');
@@ -181,7 +181,7 @@ async function fingerprint(db, id, limit) {
     return byTable;
 }
 
-function assertUnchanged(before, table, after) {
+export function assertUnchanged(before, table, after) {
     if (before.get(table) !== after) throw new Error(`Source changed while locking: ${table}`);
 }
 
@@ -243,7 +243,7 @@ async function copyRows(target, table, rows, id) {
     }
 }
 
-async function copyTable(source, target, table, id, fromLegacy, limit) {
+export async function copyTable(source, target, table, id, fromLegacy, limit) {
     const sourceHash = createHash('sha256');
     let copied = 0;
     const resumeAfter = await lastCopiedKey(target, table, id);
@@ -357,9 +357,9 @@ export async function moveWorkspace(env, id, source, target,
     return { state: 'complete', verified };
 }
 
-const waitForDrain = () => setTimeout(120_000);
+export const waitForDrain = () => setTimeout(120_000);
 
-async function checkDrained(directory, id) {
+export async function checkDrained(directory, id) {
     if (await first(directory, 'SELECT 1 FROM workspace_requests WHERE workspace_id=? LIMIT 1',
         id)) {
         throw new Error('Workspace has undrained Worker requests');

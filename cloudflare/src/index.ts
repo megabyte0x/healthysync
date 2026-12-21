@@ -479,9 +479,9 @@ async function authenticate(service: Service, kind: Kind): Promise<RoutedAuth> {
     const hash = await tokenHash(token, service.secret);
     await admit(service.env.TOKEN_LIMITER, hash);
     const route = await service.directory.resolve(hash);
-    if (route.binding === 'DB') {
+    if (route.binding === 'DB' || route.draining === 1) {
         service.releaseLegacyRequest = await service.directory.admitLegacyRequest(
-            route.workspace_id,
+            route.workspace_id, route.binding,
         );
     }
     service.store.use(

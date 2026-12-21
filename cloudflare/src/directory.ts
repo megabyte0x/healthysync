@@ -2,7 +2,7 @@ import { HttpError } from './store';
 
 export const shardProvisionBytes = 8_000_000_000;
 
-type Shard = { binding: string; writable: number; schema: 1 | 2 };
+type Shard = { binding: string; writable: number; schema: 1 | 2; draining?: number };
 type Route = Shard & { workspace_id: string; billing_id: string; state: string };
 
 export class Directory {
@@ -16,7 +16,7 @@ export class Directory {
 
     async resolve(hash: string) {
         const route = await this.db.prepare(
-            'SELECT w.workspace_id,w.binding,w.state,s.writable,s.schema,b.billing_id ' +
+            'SELECT w.workspace_id,w.binding,w.state,s.writable,s.schema,s.draining,b.billing_id ' +
             'FROM token_routes t ' +
             'JOIN workspace_routes w USING(workspace_id) JOIN shards s USING(binding) ' +
             'JOIN workspace_billing b USING(workspace_id) ' +
@@ -31,13 +31,14 @@ export class Directory {
         return route;
     }
 
-    async admitLegacyRequest(workspaceId: string) {
+    // Records a request on a shard whose workspaces are moving, so that a move can wait for it.
+    async admitLegacyRequest(workspaceId: string, binding = 'DB') {
         const requestId = crypto.randomUUID();
         const result = await this.db.prepare(
             'INSERT INTO workspace_requests SELECT workspace_id,? FROM workspace_routes ' +
-            "WHERE workspace_id=? AND binding='DB' AND state='active' " +
+            "WHERE workspace_id=? AND binding=? AND state='active' " +
             'AND EXISTS(SELECT 1 FROM routing_state WHERE id=1 AND active=1)',
-        ).bind(requestId, workspaceId).run();
+        ).bind(requestId, workspaceId, binding).run();
         if (result.meta.changes !== 1) {
             throw new HttpError(503, 'Workspace migration in progress; retry later');
         }

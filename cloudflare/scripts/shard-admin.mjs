@@ -4,16 +4,36 @@ import {
     abortMove, bootstrap, moveWorkspace, setRoutingActive, unlockWorkspace,
 } from './workspace-migration.mjs';
 import { moveMany, parsePlan } from './batch-moves.mjs';
+import { abortV2Move, moveToV2 } from './v2-migration.mjs';
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url));
 const { getPlatformProxy } = require('wrangler');
 const [mode, configPath, action, ...args] = process.argv.slice(2);
 const bindings = ['DB', 'DIRECTORY', 'SHARD_1', 'SHARD_2'];
 
+const v2Actions = ['move-to-v2', 'move-to-v2-many', 'abort-v2'];
+
 function argumentCount(action) {
-    if (['move', 'move-retain-source', 'abort'].includes(action)) return 3;
-    if (action === 'move-retain-source-many') return 2;
-    return action === 'unlock-workspace' ? 1 : 0;
+    if (['move', 'move-retain-source', 'abort', 'move-to-v2'].includes(action)) return 3;
+    if (['move-retain-source-many', 'move-to-v2-many'].includes(action)) return 2;
+    return ['unlock-workspace', 'abort-v2'].includes(action) ? 1 : 0;
+}
+
+// Moves the plan's workspaces to v2 one at a time and stops starting moves once the next one
+// could pass the write budget, so the month's included writes are never exceeded.
+async function moveToV2FromPlan(env, planPath, writes) {
+    const plan = parsePlan(await readFile(planPath, 'utf8'));
+    const limit = Number(writes);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid write budget');
+    const budget = { used: 0, limit };
+    for (const { id, target } of plan) {
+        const route = await env.DIRECTORY.prepare(
+            'SELECT binding FROM workspace_routes WHERE workspace_id=?').bind(id).first();
+        if (!route) throw new Error('Invalid move plan');
+        const result = await moveToV2(env, id, route.binding, target, { budget });
+        console.log(JSON.stringify({ id, target, state: result.state, writes: budget.used }));
+        if (result.state === 'skipped') break;
+    }
 }
 
 // Prints one JSON line per finished move; exits non-zero if any move failed.
@@ -29,21 +49,30 @@ async function main() {
     const move = action === 'move' || action === 'move-retain-source';
     if (!['--local', '--team-approved-remote'].includes(mode) || !configPath ||
         !['bootstrap', 'lock', 'unlock', 'move', 'move-retain-source', 'abort',
-            'unlock-workspace', 'move-retain-source-many'].includes(action) ||
+            'unlock-workspace', 'move-retain-source-many', ...v2Actions].includes(action) ||
         args.length !== argumentCount(action)) {
         console.error('Usage: shard-admin.mjs --local|--team-approved-remote CONFIG.json ' +
             'bootstrap|lock|unlock|move WORKSPACE SOURCE TARGET|' +
             'move-retain-source WORKSPACE DB TARGET|abort WORKSPACE SOURCE TARGET|' +
-            'unlock-workspace WORKSPACE|move-retain-source-many PLAN CONCURRENCY');
+            'unlock-workspace WORKSPACE|move-retain-source-many PLAN CONCURRENCY|' +
+            'move-to-v2 WORKSPACE SOURCE TARGET|move-to-v2-many PLAN WRITE_BUDGET|' +
+            'abort-v2 WORKSPACE');
         process.exitCode = 2;
         return;
     }
     const config = JSON.parse(await readFile(configPath, 'utf8'));
     const remote = mode === '--team-approved-remote';
     const databases = config.d1_databases ?? [];
-    if (databases.length !== bindings.length || bindings.some(binding =>
-        !databases.some(db => db.binding === binding && typeof db.database_id === 'string' &&
-            (!remote || (db.remote === true && !db.database_id.startsWith('00000000-')))))) {
+    // A v2 move needs the directory and the shards it names; the other actions keep the four
+    // original bindings.
+    const required = v2Actions.includes(action)
+        ? ['DIRECTORY', ...databases.map(db => db.binding).filter(name => name !== 'DIRECTORY')]
+        : bindings;
+    const valid = db => typeof db.database_id === 'string' &&
+        (!remote || (db.remote === true && !db.database_id.startsWith('00000000-')));
+    if ((!v2Actions.includes(action) && databases.length !== bindings.length) ||
+        required.length < 2 || required.some(binding =>
+            !databases.some(db => db.binding === binding && valid(db)))) {
         throw new Error('Invalid shard-admin binding configuration');
     }
     const proxy = await getPlatformProxy({ configPath, remoteBindings: remote, envFiles: [] });
@@ -61,6 +90,9 @@ async function main() {
         }
         if (action === 'move-retain-source-many') await moveFromPlan(env, ...args);
         if (action === 'abort') await abortMove(env, ...args);
+        if (action === 'move-to-v2') console.log(JSON.stringify(await moveToV2(env, ...args)));
+        if (action === 'move-to-v2-many') await moveToV2FromPlan(env, ...args);
+        if (action === 'abort-v2') await abortV2Move(env, ...args);
         if (action === 'unlock-workspace') await unlockWorkspace(env, ...args);
         console.log(`Shard administration: ${action} complete`);
     } finally {
@@ -92,6 +124,8 @@ try {
         'Invalid move plan',
         'Invalid move concurrency',
         'One or more planned moves failed',
+        'Invalid write budget',
+        'Unconvertible row',
     ];
     const canPrint = safe.includes(message) ||
         /^(Row count or checksum mismatch|Source changed while locking): [a-z_]+$/.test(message);
