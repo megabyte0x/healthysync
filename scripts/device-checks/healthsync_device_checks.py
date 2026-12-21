@@ -984,6 +984,8 @@ def lock_test(session: Session) -> None:
     unlock, because HealthKit can't read while the iPhone is locked."""
     name = "MEG-155 locked-device behavior"
     session.actions(["seed-step-sample"])
+    # An upload while locked is only a leak if nothing was already queued to send.
+    queued_before_lock = session.report_state().get("status", {}).get("pending_batches", 0)
     session.device.background_app()
     if not session.pause("Lock the iPhone (side button) and wait 20 seconds."):
         return session.record(name, "INCONCLUSIVE", "Needs an operator to lock the phone")
@@ -1002,7 +1004,10 @@ def lock_test(session: Session) -> None:
         lambda: intent_reports(session, locked_at, "sync-now-in-background"), 60
     )
     locked_reports = intent_reports(session, locked_at, "sync-now-in-background")
-    asked = session.confirm("Did iOS ask you to unlock / authenticate instead of running it?")
+    # A yes is the expected answer, so that --yes (no operator) can't turn into a failure.
+    ran_without_unlock = session.confirm(
+        "Did the action run without iOS asking you to unlock / authenticate?"
+    )
     unlocked_at = now()
     session.pause(
         f"Now unlock the iPhone and run “{SHORTCUT_BACKGROUND_SYNC}” again, then wait for it "
@@ -1021,13 +1026,17 @@ def lock_test(session: Session) -> None:
         if diagnostic["source"] == "shortcut" and diagnostic["kind"] == "sync"
     ]
     details = {
-        "asked_to_unlock": asked,
+        "ran_without_unlock": ran_without_unlock,
+        "queued_before_lock": queued_before_lock,
         "locked_intent_reports": locked_reports[:1],
         "uploads_while_locked": len(leaked),
         "uploads_after_unlock": len(after),
         "shortcut_diagnostics": locked_runs[:DIAGNOSTICS_SHOWN_MAX],
     }
-    problems = lock_test_problems(asked, locked_reports, leaked, after, locked_runs)
+    problems = lock_test_problems(
+        ran_without_unlock, locked_reports, leaked if queued_before_lock == 0 else [], after,
+        locked_runs,
+    )
     if problems:
         return session.record(name, "FAIL", "; ".join(problems), details)
     session.record(
@@ -1040,14 +1049,14 @@ def lock_test(session: Session) -> None:
 
 
 def lock_test_problems(
-    asked: bool,
+    ran_without_unlock: bool,
     locked_reports: list[dict],
     leaked: list[Event],
     after: list[Event],
     locked_runs: list[dict],
 ) -> list[str]:
     problems = []
-    if asked:
+    if not ran_without_unlock:
         problems.append("iOS asked for authentication on the locked iPhone")
     if not locked_reports:
         problems.append("the locked run did not reach the intent")

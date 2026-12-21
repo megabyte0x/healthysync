@@ -28,7 +28,8 @@ struct SyncNowIntent: AppIntent {
             assert(!message.isEmpty, "A successful outcome must explain itself.")
             return message
         case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
-             .initialImportRequired, .alreadyRunning, .interrupted, .uploadsPending, .failed:
+             .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart,
+             .interrupted, .uploadsPending, .failed:
             throw SyncNowIntentFailure(message: outcome.dialogMessage)
         }
     }

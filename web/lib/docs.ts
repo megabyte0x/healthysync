@@ -250,8 +250,8 @@ export const guides: Guide[] = [
             text:
               "In Apple's Shortcuts app, add an action from HealthSync. Confirm your " +
               "destination, grant Apple Health read access, and finish initial import " +
-              "before using the sync actions. Every run shows in Background Wake " +
-              "Diagnostics with its result, including runs that stopped early."
+              "before using the sync actions. Runs show in Background Wake Diagnostics " +
+              "with their result, including runs that stopped early."
           },
           {
             kind: "table",

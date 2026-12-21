@@ -3311,8 +3311,8 @@ final class SyncNowOutcomeTests: XCTestCase {
 
     func testShortcutOnlyReturnsSuccessForCompletedNoNewDataOrLockedRun() throws {
         let succeeded: [SyncNowOutcome] = [
-            .completed, .noNewData, .readsWaitForUnlock(sentQueuedUploads: true),
-            .readsWaitForUnlock(sentQueuedUploads: false)
+            .completed, .noNewData, .readsWaitForUnlock(sentQueuedUploads: true, stillQueued: 0),
+            .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 2)
         ]
         for outcome in succeeded {
             XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
@@ -3320,7 +3320,8 @@ final class SyncNowOutcomeTests: XCTestCase {
 
         let incomplete: [SyncNowOutcome] = [
             .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
-            .initialImportRequired, .alreadyRunning, .interrupted, .uploadsPending(1),
+            .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart,
+            .interrupted, .uploadsPending(1),
             .failed("The backend rejected the saved credential.")
         ]
         for outcome in incomplete {
@@ -3394,7 +3395,7 @@ final class SyncNowOutcomeTests: XCTestCase {
             requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
         )
 
-        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: true))
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: true, stillQueued: 0))
         XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
         let reads = await reader.incrementalReadCount
         XCTAssertEqual(reads, 0)
@@ -3419,7 +3420,7 @@ final class SyncNowOutcomeTests: XCTestCase {
             requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
         )
 
-        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: false))
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 0))
         XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
         let reads = await reader.incrementalReadCount
         XCTAssertEqual(reads, 0)
@@ -3450,6 +3451,72 @@ final class SyncNowOutcomeTests: XCTestCase {
         )
         let pending = try await store.pendingBatches()
         XCTAssertEqual(pending.count, 1)
+    }
+
+    func testLockedBackgroundSyncSucceedsWhenTheRetryCooldownHoldsAnUpload() async throws {
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            reader: MaintenanceHealthReader(), isUnlocked: false
+        )
+        let batch = pendingBatch(destination: "https://mine.example")
+        try await store.enqueueBatch(batch)
+        try await store.markBatchFailed(
+            id: batch.id, errorMessage: "Recent failure", attemptedAt: Date()
+        )
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 1))
+        XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
+        XCTAssertTrue(outcome.dialogMessage.hasSuffix("1 upload still waits for a retry."))
+        XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+        let pending = try await store.pendingBatches()
+        XCTAssertEqual(pending.map(\.id), [batch.id])
+    }
+
+    func testBackgroundSyncThatLocksDuringTheReadSendsQueuedUploads() async throws {
+        let reader = MaintenanceHealthReader(lockedRead: true)
+        let (appState, store) = try await makeConfiguredSyncNowState(reader: reader)
+        try await store.enqueueBatch(pendingBatch(destination: "https://mine.example"))
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: true, stillQueued: 0))
+        let reads = await reader.incrementalReadCount
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(
+            NetworkRecordingURLProtocol.requests, ["https://mine.example/api/apple-health/sync"]
+        )
+        let logs = try await store.recentLogs()
+        XCTAssertFalse(logs.contains { $0.level == .error })
+    }
+
+    func testShortcutBeforeFirstUnlockWaitsAndBootstrapRetriesLater() async throws {
+        // A regular file where the database folder should be makes the open fail, as the
+        // closed data protection class does before the first unlock after a restart.
+        let blocker = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SyncNow-blocker-\(UUID())")
+        try Data().write(to: blocker)
+        let url = blocker.appendingPathComponent("store.sqlite")
+        var isUnlocked = false
+        let appState = AppState(
+            storeURL: url, keychain: MemoryKeychain(), healthDataAvailable: { true },
+            protectedDataAvailable: { isUnlocked }
+        )
+
+        let background = await appState.syncNow(whenLocked: .sendQueuedUploads)
+        let foreground = await appState.syncNow()
+
+        XCTAssertEqual(background, .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 0))
+        XCTAssertEqual(foreground, .deviceLocked)
+        try FileManager.default.removeItem(at: blocker)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        isUnlocked = true
+        let afterUnlock = await appState.syncNow()
+        XCTAssertEqual(afterUnlock, .permissionsRequired)
     }
 
     func testShortcutRecordsARunThatStopsBeforeSyncing() async throws {
@@ -3520,7 +3587,7 @@ final class SyncNowOutcomeTests: XCTestCase {
         XCTAssertFalse(logs.contains { $0.level == .error })
     }
 
-    func testBackgroundSyncDoesNotSendQueuedRecordsIfHealthKitReadIsLocked() async throws {
+    func testRefusingSyncNowDoesNotSendQueuedRecordsIfHealthKitReadIsLocked() async throws {
         let reader = MaintenanceHealthReader(lockedRead: true)
         let (appState, store) = try await makeConfiguredSyncNowState(reader: reader)
         let batch = SyncBatch(

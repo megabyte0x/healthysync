@@ -293,9 +293,13 @@ enum SyncNowLockedPolicy: Equatable {
 
 enum SyncNowOutcome: Equatable {
     case deviceLocked
-    /// The iPhone was locked, so only uploads already queued could go out. The value says
-    /// whether any upload was sent.
-    case readsWaitForUnlock(sentQueuedUploads: Bool)
+    /// The iPhone was locked, so only uploads already queued could go out. The values say
+    /// whether any upload was sent and how many are still queued for a later retry.
+    case readsWaitForUnlock(sentQueuedUploads: Bool, stillQueued: Int)
+    /// HealthSync was saving a settings change, so the run did not start.
+    case settingsUpdating
+    /// The run could not claim the sync, for example because another one started first.
+    case couldNotStart
     case healthDataUnavailable
     case permissionsRequired
     case healthTypesRequired
@@ -311,12 +315,12 @@ enum SyncNowOutcome: Equatable {
         switch self {
         case .deviceLocked:
             "Unlock your iPhone and run Sync Now again; sync requires access to protected data."
-        case .readsWaitForUnlock(sentQueuedUploads: true):
-            "Your iPhone is locked, so HealthSync sent the uploads that were waiting. "
-                + "New Apple Health data syncs after you unlock."
-        case .readsWaitForUnlock(sentQueuedUploads: false):
-            "Your iPhone is locked, so HealthSync can't read Apple Health yet. "
-                + "New data syncs after you unlock."
+        case let .readsWaitForUnlock(sentQueuedUploads, stillQueued):
+            Self.readsWaitForUnlockMessage(sent: sentQueuedUploads, stillQueued: stillQueued)
+        case .settingsUpdating:
+            "HealthSync is updating its settings. Try Sync Now again shortly."
+        case .couldNotStart:
+            "Sync couldn't start. Try again."
         case .healthDataUnavailable:
             "Apple Health isn't available on this device. Use a device that supports HealthKit."
         case .permissionsRequired:
@@ -340,6 +344,18 @@ enum SyncNowOutcome: Equatable {
         case let .failed(message):
             message
         }
+    }
+
+    private static func readsWaitForUnlockMessage(sent: Bool, stillQueued: Int) -> String {
+        assert(stillQueued >= 0, "A queue count never goes negative.")
+        let start = sent
+            ? "Your iPhone is locked, so HealthSync sent the uploads that were waiting. "
+                + "New Apple Health data syncs after you unlock."
+            : "Your iPhone is locked, so HealthSync can't read Apple Health yet. "
+                + "New data syncs after you unlock."
+        guard stillQueued > 0 else { return start }
+        let waiting = stillQueued == 1 ? "upload still waits" : "uploads still wait"
+        return start + " \(stillQueued) \(waiting) for a retry."
     }
 
     private static func uploadsPendingMessage(count: Int) -> String {
@@ -617,6 +633,11 @@ final class AppState: ObservableObject {
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
             await self.performBootstrap()
+            // A launch before the first unlock after a restart can't open the local store. Let
+            // the next call try again instead of keeping this process without its data.
+            if self.store == nil && !self.isSyntheticDiagnosticsFixture {
+                self.bootstrapTask = nil
+            }
         }
         bootstrapTask = task
         await task.value
@@ -1816,8 +1837,12 @@ final class AppState: ObservableObject {
         let appStateAtStart = diagnosticsAppState
         await bootstrap()
         guard let store else {
-            // Before the first unlock after a restart, iOS keeps the local data closed.
-            guard protectedDataAvailable() else { return .deviceLocked }
+            // Before the first unlock after a restart, iOS keeps the local data closed, so a
+            // background run can't send anything either. It is a wait, not a failure.
+            guard protectedDataAvailable() else {
+                guard whenLocked == .sendQueuedUploads else { return .deviceLocked }
+                return .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 0)
+            }
             return .failed(
                 "HealthSync couldn't open its local sync data. Open the app and try again."
             )
@@ -1847,9 +1872,7 @@ final class AppState: ObservableObject {
         guard settings.hasRequestedHealthPermissions else { return .permissionsRequired }
         guard !approvedTypes.isEmpty else { return .healthTypesRequired }
         guard !isBusy else { return .alreadyRunning }
-        guard !isSavingSettings else {
-            return .failed("HealthSync is updating its settings. Try Sync Now again shortly.")
-        }
+        guard !isSavingSettings else { return .settingsUpdating }
         if isLocked {
             assert(whenLocked == .sendQueuedUploads, "A refused locked run returned above.")
             return await syncNowSendingQueuedUploads(store: store)
@@ -1863,9 +1886,15 @@ final class AppState: ObservableObject {
                 outcome = try await syncNowOperation(
                     store: store, requiresReadableHealthData: requiresReadableHealthData
                 )
+            } catch where whenLocked == .sendQueuedUploads && Self.isLockedHealthDataError(error) {
+                // The iPhone locked during the read: finish as a locked run would.
+                outcome = try await sendQueuedUploadsOutcome(store: store)
             } catch {
                 outcome = .failed(SyncNowOutcome.failureMessage(from: error))
                 throw error
+            }
+            if outcome == .deviceLocked && whenLocked == .sendQueuedUploads {
+                outcome = try await sendQueuedUploadsOutcome(store: store)
             }
         }
         return Self.syncNowResult(operation: operation, outcome: outcome)
@@ -1877,24 +1906,25 @@ final class AppState: ObservableObject {
         var outcome: SyncNowOutcome?
         let operation = await runBusy(stoppable: true) { [self] in
             do {
-                let configuration = try await uploadConfiguration()
-                guard !needsInitialImport else {
-                    outcome = .initialImportRequired
-                    return
-                }
-                let sent = try await sendQueuedUploadsWhileLocked(configuration: configuration)
-                let remaining = try await store.pendingUploadCount(
-                    destination: configuration.destination
-                )
-                outcome = remaining > 0
-                    ? .uploadsPending(remaining)
-                    : .readsWaitForUnlock(sentQueuedUploads: sent)
+                outcome = try await sendQueuedUploadsOutcome(store: store)
             } catch {
                 outcome = .failed(SyncNowOutcome.failureMessage(from: error))
                 throw error
             }
         }
         return Self.syncNowResult(operation: operation, outcome: outcome)
+    }
+
+    /// Sends the queued uploads for a locked Sync Now run inside the busy operation, and
+    /// returns its outcome. Uploads left for a later retry (by the retry's cooldown and batch
+    /// limits) are part of the outcome, not a failure; an upload the backend rejects throws.
+    private func sendQueuedUploadsOutcome(store: SQLiteLocalStore) async throws -> SyncNowOutcome {
+        let configuration = try await uploadConfiguration()
+        guard !needsInitialImport else { return .initialImportRequired }
+        let sent = try await sendQueuedUploadsWhileLocked(configuration: configuration)
+        let remaining = try await store.pendingUploadCount(destination: configuration.destination)
+        assert(remaining >= 0, "A queue count never goes negative.")
+        return .readsWaitForUnlock(sentQueuedUploads: sent, stillQueued: remaining)
     }
 
     /// Sends the uploads already queued for the destination without reading Apple Health, for
@@ -1952,7 +1982,7 @@ final class AppState: ObservableObject {
             return .interrupted
         case .skipped:
             assert(outcome == nil, "A skipped operation never ran, so it has no outcome.")
-            return .failed("Sync couldn't start. Try again.")
+            return .couldNotStart
         case .completed, .failed:
             return outcome ?? .failed("Sync finished without a confirmed result. Try again.")
         }
@@ -1966,10 +1996,10 @@ final class AppState: ObservableObject {
         case .noNewData: .noData
         case .interrupted: .interrupted
         case .uploadsPending: .pending
-        case .readsWaitForUnlock(let sent): sent ? SyncDiagnosticOutcome.completed : .skipped
+        case .readsWaitForUnlock(let sent, _): sent ? SyncDiagnosticOutcome.completed : .skipped
         // These runs stopped before they tried to sync.
         case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
-             .initialImportRequired, .alreadyRunning:
+             .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart:
             .skipped
         case .failed: .failed
         }
@@ -1982,7 +2012,8 @@ final class AppState: ObservableObject {
         case .completed, .noNewData, .interrupted, .uploadsPending, .failed:
             return nil
         case .deviceLocked, .readsWaitForUnlock, .healthDataUnavailable, .permissionsRequired,
-             .healthTypesRequired, .initialImportRequired, .alreadyRunning:
+             .healthTypesRequired, .initialImportRequired, .alreadyRunning, .settingsUpdating,
+             .couldNotStart:
             return result.dialogMessage
         }
     }
@@ -2765,7 +2796,9 @@ final class AppState: ObservableObject {
             busyOperation = nil
             canStopSync = false
             isStoppingSync = false
-            if shouldRerun {
+            // A rerun on a locked iPhone would only fail its HealthKit read, so the waiting
+            // syncs are skipped and the next wake after unlock reads the data.
+            if shouldRerun && protectedDataAvailable() {
                 Task { @MainActor [weak self] in
                     let result = await self?.syncIncremental() ?? .skipped
                     waiters.forEach { $0.resume(returning: result) }
