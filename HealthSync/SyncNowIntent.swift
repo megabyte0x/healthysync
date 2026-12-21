@@ -23,7 +23,7 @@ struct SyncNowIntent: AppIntent {
 
     static func successMessage(for outcome: SyncNowOutcome) throws -> String {
         switch outcome {
-        case .completed, .noNewData:
+        case .completed, .noNewData, .readsWaitForUnlock:
             let message = outcome.dialogMessage
             assert(!message.isEmpty, "A successful outcome must explain itself.")
             return message
@@ -38,20 +38,23 @@ struct BackgroundSyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now in Background"
     static var description = IntentDescription(
         """
-        Sync new health data in the background when available. \
-        Unlock your device and complete HealthSync setup first.
+        Sync new health data in the background. While your iPhone is locked, HealthSync sends \
+        uploads that are waiting and reads new data after you unlock. Complete setup first.
         """
     )
-    static var authenticationPolicy: IntentAuthenticationPolicy {
-        .requiresLocalDeviceAuthentication
-    }
+    /// The action runs without an unlock, so a Shortcuts automation can fire on a locked iPhone.
+    /// HealthKit can't read while the iPhone is locked, so a locked run sends only the uploads
+    /// already queued and leaves new Apple Health data for a run after unlock.
+    static var authenticationPolicy: IntentAuthenticationPolicy { .alwaysAllowed }
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
     #endif
 
     func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
-        let outcome = await AppState.shared.syncNow(requiresReadableHealthData: true)
+        let outcome = await AppState.shared.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
         #if HEALTHSYNC_DEVICE_CHECKS
         await DeviceCheckHooks.reportIntent(
             "sync-now-in-background", message: outcome.dialogMessage

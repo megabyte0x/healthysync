@@ -232,10 +232,12 @@ export const guides: Guide[] = [
           {
             kind: "paragraph",
             text:
-              "Recent diagnostic history shows the source and outcome of recorded syncs. " +
-              "Diagnostics store timestamps and status, not health values or credentials. " +
-              "Low Power Mode, a locked iPhone, rebooting, or force-quitting can delay " +
-              "background work."
+              "Recent diagnostic history shows the source and outcome of recorded syncs, " +
+              "including Shortcuts runs and the reason a run was skipped. Diagnostics store " +
+              "timestamps and status, not health values or credentials. Apple Health can't " +
+              "be read while the iPhone is locked, so a locked wake only sends uploads that " +
+              "were already waiting and new data syncs after you unlock. Low Power Mode, " +
+              "rebooting, or force-quitting can also delay background work."
           }
         ]
       },
@@ -248,20 +250,23 @@ export const guides: Guide[] = [
             text:
               "In Apple's Shortcuts app, add an action from HealthSync. Confirm your " +
               "destination, grant Apple Health read access, and finish initial import " +
-              "before using the sync actions. Unlock your iPhone first."
+              "before using the sync actions. Every run shows in Background Wake " +
+              "Diagnostics with its result, including runs that stopped early."
           },
           {
             kind: "table",
             headers: ["Action", "What it does"],
             rows: [
               ["Sync Now", "Opens HealthSync and runs an incremental sync."],
-              ["Sync Now in Background", "Requests the same incremental sync without opening " +
-                "HealthSync. iOS can require an unlock or skip an automation, and HealthKit " +
-                "may block reads if the phone locks. A Shortcuts trigger does not guarantee " +
-                "delivery."],
+              ["Sync Now in Background", "Runs the same incremental sync without opening " +
+                "HealthSync, also from an automation on a locked iPhone. Apple Health can't " +
+                "be read while the iPhone is locked, so a locked run only sends uploads that " +
+                "were already waiting; new data syncs on the next run after you unlock. A " +
+                "Shortcuts trigger does not guarantee delivery."],
               ["Get Last Sync Status", "Returns the timestamp and result of the most recent " +
                 "recorded finished sync, regardless of how it started. It does not start " +
-                "a sync or return health records, credentials, or server addresses."]
+                "a sync or return health records, credentials, or server addresses. It " +
+                "requires an unlocked iPhone."]
             ]
           }
         ]
