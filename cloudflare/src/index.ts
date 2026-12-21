@@ -486,6 +486,7 @@ async function authenticate(service: Service, kind: Kind): Promise<RoutedAuth> {
     }
     service.store.use(
         service.directory.database(route.binding), route.binding, route.writable === 1,
+        route.schema,
     );
     const auth = await service.store.authenticate(hash, kind, route.workspace_id);
     assert(auth.hash === hash, 'Authentication keeps the token hash');
@@ -510,7 +511,8 @@ async function create(service: Service, payload: Row, oldAuth?: RoutedAuth) {
     const label = typeof payload.label === 'string' ? payload.label : null;
     if (!oldAuth) {
         const shard = await service.directory.allocate();
-        service.store.use(service.directory.database(shard.binding), shard.binding, true);
+        service.store.use(service.directory.database(shard.binding), shard.binding, true,
+            shard.schema);
     }
     service.store.requireWritable();
     if (oldAuth) {

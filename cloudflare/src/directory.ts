@@ -2,7 +2,7 @@ import { HttpError } from './store';
 
 export const shardProvisionBytes = 8_000_000_000;
 
-type Shard = { binding: string; writable: number };
+type Shard = { binding: string; writable: number; schema: 1 | 2 };
 type Route = Shard & { workspace_id: string; billing_id: string; state: string };
 
 export class Directory {
@@ -16,7 +16,8 @@ export class Directory {
 
     async resolve(hash: string) {
         const route = await this.db.prepare(
-            'SELECT w.workspace_id,w.binding,w.state,s.writable,b.billing_id FROM token_routes t ' +
+            'SELECT w.workspace_id,w.binding,w.state,s.writable,s.schema,b.billing_id ' +
+            'FROM token_routes t ' +
             'JOIN workspace_routes w USING(workspace_id) JOIN shards s USING(binding) ' +
             'JOIN workspace_billing b USING(workspace_id) ' +
             'WHERE t.token_hash=?',
@@ -49,7 +50,7 @@ export class Directory {
 
     async allocate(): Promise<Shard> {
         const { results } = await this.db.prepare(
-            'SELECT binding,writable FROM shards WHERE provision=1 ORDER BY binding',
+            'SELECT binding,writable,schema FROM shards WHERE provision=1 ORDER BY binding',
         ).all<Shard>();
         const sizes = await Promise.allSettled(results.map(async shard => ({
             shard,
