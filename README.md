@@ -20,6 +20,7 @@ HealthSync reads Apple Health on-device through HealthKit. It never writes to Ap
 | --- | --- |
 | iOS app | [Build, test, and understand sync](HealthSync/README.md) |
 | Self-hosted FastAPI and Postgres backend | [Setup and read APIs](backend/README.md) · [Upload contract](backend/UPLOAD_API.md) |
+| Tencent CloudBase self-hosting | [PostgreSQL and optional MCP with Casdoor](cloudrun/health-sync-api/README.md) |
 | Hosted API | [Cloudflare Worker and D1 development](cloudflare/README.md) |
 | Public website and user guides | [Next.js development](web/README.md) |
 
