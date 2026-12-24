@@ -53,6 +53,23 @@ function signWebhook(rawBody, webhookId, timestampSeconds = Math.floor(Date.now(
 // Wraps the real Worker so each test can override billing env vars and stub the Dodo HTTP
 // transport (__DODO_FETCH) while exercising the real dodopayments SDK + Standard Webhooks crypto.
 const runtimeWrapperSource = `import worker from './src/index.ts';
+function previewResponse(dodoStub, bodyText) {
+  const body = JSON.parse(bodyText);
+  const country = body.billing_address?.country;
+  const local = (dodoStub.previewByCountry || {})[country];
+  if (!local) return new Response('unsupported country', { status: 422 });
+  const subtotal = body.product_cart[0].product_id.includes('yearly')
+    ? local.yearly : local.monthly;
+  return Response.json({
+    billing_country: country,
+    currency: local.currency,
+    current_breakup: { discount: 0, subtotal, total_amount: subtotal + 7, tax: 7 },
+    is_byop: false,
+    payment_method_required: true,
+    product_cart: [],
+    total_price: subtotal + 7,
+  });
+}
 export default {
   async fetch(request, env, ctx) {
     const envOverrideHeader = request.headers.get('X-Test-Billing-Env');
@@ -65,6 +82,9 @@ export default {
       const method = (init && init.method) || 'GET';
       const bodyText = init && typeof init.body === 'string' ? init.body : null;
       capturedDodoRequests.push({ url, method, body: bodyText ? JSON.parse(bodyText) : null });
+      if (method === 'POST' && url.endsWith('/checkouts/preview')) {
+        return previewResponse(dodoStub, bodyText);
+      }
       if (method === 'POST' && url.endsWith('/checkouts')) {
         if (dodoStub.checkoutError) return new Response('upstream error', { status: 500 });
         return Response.json(dodoStub.checkoutResponse || {
@@ -84,6 +104,21 @@ export default {
           return Response.json(dodoStub.subscriptionRetrieveResponse);
         }
         return new Response('not found', { status: 404 });
+      }
+      if (url.endsWith('/licenses/validate')) {
+        return Response.json({ valid: dodoStub.licenseValid ?? true });
+      }
+      if (url.endsWith('/licenses/activate')) {
+        return Response.json({ id: dodoStub.instanceId || 'lki_test', license_key_id: 'lk_test' });
+      }
+      if (url.endsWith('/licenses/deactivate')) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/license_keys/lk_test')) {
+        return Response.json(dodoStub.licenseResponse);
+      }
+      if (method === 'GET' && url.includes('/payments/')) {
+        return Response.json(dodoStub.paymentResponse);
       }
       if (method === 'POST' && url.includes('/customer-portal/session')) {
         return Response.json(dodoStub.portalResponse || {
@@ -108,7 +143,7 @@ export default {
 
 async function call(
     path,
-    { method, token, body, rawBody, billingEnv, dodoStub, extraHeaders } = {},
+    { method, token, body, rawBody, billingEnv, dodoStub, extraHeaders, cf } = {},
 ) {
     const hasBody = rawBody !== undefined || body !== undefined;
     const headers = {
@@ -120,6 +155,7 @@ async function call(
     const response = await mf.dispatchFetch('https://example.test' + path, {
         method: method ?? (hasBody ? 'POST' : 'GET'),
         headers,
+        ...(cf ? { cf } : {}),
         body: rawBody !== undefined
             ? rawBody
             : (body !== undefined ? JSON.stringify(body) : undefined),
@@ -459,6 +495,159 @@ test('checkout enforces plan/return allowlists, auth, key guard, and ownership',
         billingEnv: env,
     });
     assert.equal(dupCheckout.status, 409);
+});
+
+test('public license checkout needs no workspace and uses configured products and return URL',
+    async () => {
+    const path = '/api/hosted/billing/license-checkout';
+    const return_url = 'https://healthysync.app/billing/success';
+    const billingEnv = enforcedEnv({
+        DODO_LICENSE_CHECKOUT_ENABLED: 'true', BILLING_ALLOWED_RETURN_URLS: return_url,
+    });
+    const body = { plan: 'hosted_yearly', return_url };
+    assert.equal((await call(path, { body, billingEnv: enforcedEnv() })).status, 503);
+    const fakePlan = { ...body, plan: 'pdt_fake' };
+    assert.equal((await call(path, { body: fakePlan, billingEnv })).status, 400);
+    assert.equal((await call(path, {
+        body: { ...body, return_url: 'https://other.example/billing/success' }, billingEnv,
+    })).status, 400);
+    const checkout = await call(path, { body, billingEnv });
+    assert.equal(checkout.status, 200);
+    assert.deepEqual(checkout.dodoRequests[0].body, {
+        product_cart: [{ product_id: 'pdt_test_yearly_15', quantity: 1 }], return_url,
+    });
+    assert.equal(checkout.dodoRequests[0].url, 'https://test.dodopayments.com/checkouts');
+    assert.ok(checkout.body.checkout_url);
+});
+
+test('web prices follow the visitor country through Dodo PPP and fall back to list prices',
+    async () => {
+    const path = '/api/hosted/billing/prices';
+    const billingEnv = enforcedEnv({ DODO_LICENSE_CHECKOUT_ENABLED: 'true' });
+    const dodoStub = {
+        previewByCountry: { IN: { currency: 'INR', monthly: 12900, yearly: 38700 } },
+    };
+    const list = [
+        { slug: 'hosted_monthly', interval: 'month', list_price_cents: 500 },
+        { slug: 'hosted_yearly', interval: 'year', list_price_cents: 1500 },
+    ];
+    const local = await call(path, { billingEnv, dodoStub, cf: { country: 'IN' } });
+    assert.equal(local.status, 200);
+    assert.equal(local.body.country, 'IN');
+    assert.deepEqual(local.body.plans.map((p) => [p.slug, p.local]), [
+        ['hosted_monthly', { currency: 'INR', amount: 12900 }],
+        ['hosted_yearly', { currency: 'INR', amount: 38700 }],
+    ]);
+    assert.deepEqual(local.dodoRequests.map((r) => r.body.product_cart[0].product_id).sort(),
+        ['pdt_test_monthly_5', 'pdt_test_yearly_15']);
+    assert.ok(local.dodoRequests.every((r) => r.url.endsWith('/checkouts/preview') &&
+        r.body.billing_address.country === 'IN'));
+    // The second visitor from the same country is served from the cache.
+    const again = await call(path, { billingEnv, dodoStub, cf: { country: 'IN' } });
+    assert.equal(again.dodoRequests.length, 0);
+    assert.equal(again.body.plans[0].local.amount, 12900);
+    for (const options of [
+        { billingEnv, dodoStub, cf: { country: 'KP' } },
+        { billingEnv, dodoStub, cf: { country: 'T1' } },
+        { billingEnv, dodoStub },
+        { billingEnv: enforcedEnv(), dodoStub, cf: { country: 'BR' } },
+    ]) {
+        const fallback = await call(path, options);
+        assert.equal(fallback.status, 200);
+        assert.deepEqual(fallback.body.plans.map((p) => ({
+            slug: p.slug, interval: p.interval, list_price_cents: p.list_price_cents,
+        })), list);
+        assert.ok(fallback.body.plans.every((p) => p.local === null &&
+            p.list_currency === 'USD'));
+    }
+    const failed = await call(path, { billingEnv, dodoStub, cf: { country: 'KP' } });
+    assert.equal(failed.dodoRequests.length, 0);
+});
+
+test('verified license attaches to one billing workspace, follows lifecycle and cannot ' +
+    'survive refund', async () => {
+    const billingEnv = enforcedEnv();
+    const ws = await provision(billingEnv);
+    const other = await provision(billingEnv);
+    const path = '/api/hosted/billing/redeem-license';
+    const subscription = {
+        subscription_id: 'sub_license_lifecycle', product_id: 'pdt_test_monthly_5',
+        customer: { customer_id: 'cus_license' }, status: 'active',
+        next_billing_date: new Date(Date.now() + 86400000).toISOString(),
+    };
+    const dodoStub = {
+        licenseResponse: {
+            subscription_id: subscription.subscription_id, product_id: subscription.product_id,
+            customer_id: 'cus_license', source: 'auto', status: 'active',
+        },
+        subscriptionRetrieveResponse: subscription,
+    };
+    const body = { license_key: 'synthetic-license-key' };
+    const opts = { body, billingEnv, dodoStub, token: ws.ingest_token };
+    assert.equal((await call(path, { ...opts, token: ws.agent_token })).status, 403);
+    assert.equal((await call(path, {
+        ...opts, dodoStub: { ...dodoStub, licenseValid: false },
+    })).status, 422);
+    const foreign = await call(path, {
+        ...opts, dodoStub: {
+            ...dodoStub, licenseResponse: { ...dodoStub.licenseResponse, product_id: 'pdt_other' },
+        },
+    });
+    assert.equal(foreign.status, 422);
+    assert.ok(foreign.dodoRequests.at(-1).url.endsWith('/licenses/deactivate'));
+
+    async function webhook(type, data, id, stub = {}) {
+        const rawBody = JSON.stringify({ type, data });
+        return call('/api/webhooks/dodo', {
+            rawBody, billingEnv, dodoStub: stub, extraHeaders: signWebhook(rawBody, id),
+        });
+    }
+    const plan = () => call('/api/hosted/plan', { token: ws.ingest_token, billingEnv });
+    const upload = () => call('/api/apple-health/sync', {
+        body: sampleSyncPayload(), token: ws.ingest_token, billingEnv,
+    });
+    await webhook('subscription.active', subscription, 'msg_unclaimed_license');
+    assert.equal((await upload()).status, 402);
+    const redeemed = await call(path, opts);
+    assert.equal(redeemed.status, 200);
+    assert.equal(redeemed.body.billing_provider, 'dodo');
+    assert.equal(redeemed.body.billing_status, 'active');
+    assert.equal(redeemed.body.access_allowed, true);
+    assert.equal((await upload()).status, 200);
+    assert.equal((await plan()).body.state, 'plus');
+    const retry = await call(path, opts);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.dodoRequests.length, 1);
+    assert.equal(retry.dodoRequests[0].body.license_key_instance_id, 'lki_test');
+    const replay = await call(path, { ...opts, token: other.ingest_token });
+    assert.equal(replay.status, 409);
+    assert.deepEqual(replay.dodoRequests, []);
+
+    const cancelled = { ...subscription, status: 'cancelled', cancel_at_next_billing_date: true };
+    const cancelledHook = await webhook('subscription.cancelled', cancelled, 'msg_license_cancel');
+    assert.equal(cancelledHook.status, 200);
+    assert.equal((await upload()).status, 200);
+    assert.equal((await plan()).body.state, 'plus');
+    const expired = { ...subscription, status: 'expired' };
+    const expiredHook = await webhook('subscription.expired', expired, 'msg_license_expire');
+    assert.equal(expiredHook.status, 200);
+    assert.equal((await upload()).status, 402);
+    const renewed = await webhook('subscription.renewed', subscription, 'msg_license_renew');
+    assert.equal(renewed.status, 200);
+    assert.equal((await upload()).status, 200);
+    const refund = { payment_id: 'pay_test_license', is_partial: false };
+    const refundStub = { paymentResponse: { subscription_ids: [subscription.subscription_id] } };
+    assert.equal((await webhook('refund.succeeded', { ...refund, is_partial: true },
+        'msg_license_partial_refund', refundStub)).status, 200);
+    assert.equal((await upload()).status, 200);
+    const refundHook = await webhook('refund.succeeded', refund, 'msg_license_refund', refundStub);
+    assert.equal(refundHook.status, 200);
+    const duplicate = await webhook('refund.succeeded', refund, 'msg_license_refund', refundStub);
+    assert.equal(duplicate.body.duplicate, true);
+    assert.deepEqual(duplicate.dodoRequests, []);
+    await webhook('subscription.active', subscription, 'msg_refunded_active');
+    assert.equal((await upload()).status, 402);
+    assert.equal((await call(path, opts)).status, 422);
 });
 
 test('webhook verifies signature, deduplicates, reconciles out-of-order events', async () => {

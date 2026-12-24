@@ -3,7 +3,7 @@ import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { WebBillingClient } from "@/components/WebBillingClient";
 import { absoluteUrl } from "@/lib/site";
 
-const pageTitle = "Hosted Storage Billing";
+const pageTitle = "HealthSync Plus";
 const pageDescription =
   "Subscribe to HealthSync hosted storage ($5/month or $15/year) on the web via Dodo Payments, " +
   "or manage your existing hosted workspace subscription.";
@@ -38,10 +38,11 @@ export default function BillingPage() {
       <section className="kb-hero" aria-labelledby="billing-title">
         <div className="lp-shell">
           <p className="lp-kicker">Hosted Storage</p>
-          <h1 id="billing-title">Manage your HealthSync hosted plan.</h1>
+          <h1 id="billing-title">HealthSync Plus hosted storage</h1>
           <p className="lp-lede">
-            Choose $5/month or $15/year on the web with Dodo Payments, or subscribe inside the
-            HealthSync iOS app with Apple In-App Purchase. Both unlock the same hosted workspace.
+            Choose $5/month or $15/year on the web with Dodo Payments, with lower prices in many
+            countries, or subscribe inside the
+            HealthSync iOS app with Apple In-App Purchase. Both unlock the same hosted service.
             Self-hosted backends remain completely free.
           </p>
         </div>

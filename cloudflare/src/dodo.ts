@@ -15,6 +15,7 @@ export type BillingStatus =
     | 'expired';
 
 export type BillingEnv = {
+    DODO_LICENSE_CHECKOUT_ENABLED?: string;
     DODO_PAYMENTS_API_KEY?: string;
     DODO_PAYMENTS_WEBHOOK_KEY?: string;
     DODO_PAYMENTS_ENVIRONMENT?: string;
@@ -84,6 +85,7 @@ const maxGraceDays = 90;
 const defaultAllowedReturnUrls = [
     'https://healthysync.app/billing',
     'https://healthysync.app/billing/',
+    'https://healthysync.app/billing/success',
 ];
 const subscriptionWebhookTypes = new Set([
     'subscription.active',
@@ -257,7 +259,7 @@ function evaluateDodoRow(
     const cancelAtPeriodEnd = row.cancel_at_period_end === 1;
     const periodEnd = row.current_period_end;
     if (row.billing_status === 'active') {
-        const ended = cancelAtPeriodEnd && periodEnd && currentTime >= periodEnd;
+        const ended = periodEnd !== null && currentTime >= periodEnd;
         return {
             status: ended ? 'expired' : 'active',
             entitled: !ended,
@@ -308,7 +310,8 @@ export function evaluateEntitlement(
     const mode = billingEnforcementMode(env);
     const grandfatheredEnd = grandfatheredGraceEnd(workspaceCreatedAt, env);
 
-    if (appleIsActive(appleExpiresAt, currentTime) && dodoRow?.billing_status !== 'active') {
+    if (appleIsActive(appleExpiresAt, currentTime) &&
+        (!dodoRow || evaluateDodoRow(dodoRow, grandfatheredEnd, currentTime).status !== 'active')) {
         const periodEnd = appleExpiresAt && appleExpiresAt !== 'lifetime'
             ? normalizeOptionalTimestamp(appleExpiresAt)
             : null;

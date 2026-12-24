@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useLocalPrices } from "./localPrices";
 
 const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "https://api.healthysync.app"
@@ -43,13 +44,13 @@ interface CheckoutSessionStatusResponse {
 
 async function apiRequest<T>(
   path: string,
-  token: string,
+  token: string | undefined,
   options: { method?: string; body?: unknown } = {}
 ): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: options.method || "GET",
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.body ? { "Content-Type": "application/json" } : {})
     },
     body: options.body ? JSON.stringify(options.body) : undefined
@@ -190,6 +191,7 @@ export function WebBillingClient() {
 
   return (
     <div className="kb-content" style={{ maxWidth: 760, margin: "0 auto", padding: "2rem 0 4rem" }}>
+      <LicenseCheckout />
       <TokenForm
         token={state.token} loading={state.loading} connected={state.status !== null}
         onChange={state.updateToken} onSubmit={() => void state.loadStatus(state.token)}
@@ -205,6 +207,71 @@ export function WebBillingClient() {
         />
       )}
     </div>
+  );
+}
+
+const licensePlans = [
+  { slug: "hosted_monthly", name: "Monthly", price: "$5/month" },
+  { slug: "hosted_yearly", name: "Yearly", price: "$15/year" }
+] as const;
+
+function LicenseCheckout() {
+  const [busy, setBusy] = useState<PlanSlug | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const localPrices = useLocalPrices(API_BASE_URL);
+
+  async function startCheckout(plan: PlanSlug) {
+    setBusy(plan);
+    setError(null);
+    try {
+      const result = await apiRequest<{ checkout_url: string }>(
+        "/api/hosted/billing/license-checkout",
+        undefined,
+        { method: "POST", body: { plan, return_url: `${window.location.origin}/billing/success` } }
+      );
+      window.location.assign(result.checkout_url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start Dodo checkout.");
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section aria-labelledby="license-plans-title" style={{ marginBottom: "2rem" }}>
+      <h2 id="license-plans-title">Buy HealthSync Plus</h2>
+      <p>
+        No workspace or token needed at checkout. After payment, Dodo Payments emails your
+        license key. In HealthSync on iPhone, open Settings → Hosted Storage → Have a license key?
+        to redeem it.
+      </p>
+      <p>
+        Prices adjust to your country, and you pay in your local currency where Dodo supports
+        it. Checkout shows the final amount, including any local tax.
+      </p>
+      <div className="kb-mode-grid">
+        {licensePlans.map((plan) => {
+          const price = localPrices[plan.slug] ?? plan.price;
+          return (
+            <div className="kb-mode" key={plan.slug}>
+              <div className="kb-mode-head">
+                <h3>{plan.name}</h3>
+                <span>{price}</span>
+              </div>
+              {price !== plan.price && <p>Usually {plan.price}</p>}
+              <button
+                type="button"
+                className="hs-nav-cta"
+                disabled={busy !== null}
+                onClick={() => void startCheckout(plan.slug)}
+              >
+                {busy === plan.slug ? "Redirecting to Dodo…" : `Subscribe ${price}`}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      {error && <p className="kb-callout warn" role="alert">{error}</p>}
+    </section>
   );
 }
 
