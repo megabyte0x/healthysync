@@ -19,13 +19,13 @@
     "PAYWALL_STATE": "off",
     "ALLOW_APPLE_SANDBOX_BILLING": "true",
     "MIGRATION_STATE": "active",
-    "DODO_PAYMENTS_ENVIRONMENT": "test_mode",
+    "DODO_PAYMENTS_ENVIRONMENT": "live_mode",
     "BILLING_ENFORCEMENT_MODE": "disabled",
     "BILLING_GRACE_DAYS": "7",
     "BILLING_LAUNCH_AT": "",
-    "DODO_PRODUCT_ID_MONTHLY": "",
-    "DODO_PRODUCT_ID_YEARLY": "",
-    "BILLING_ALLOWED_RETURN_URLS": "https://healthysync.app/billing,https://healthysync.app/billing/"
+    "DODO_PRODUCT_ID_MONTHLY": "pdt_0NuQaGbW2GXUppMnFc6FP",
+    "DODO_PRODUCT_ID_YEARLY": "pdt_0NuQaGfYsxNFoEdqZKB6y",
+    "BILLING_ALLOWED_RETURN_URLS": "https://healthysync.app/billing,https://healthysync.app/billing/,https://healthysync.app/billing/success"
   },
   "analytics_engine_datasets": [
     { "binding": "USAGE", "dataset": "healthsync_usage" }
