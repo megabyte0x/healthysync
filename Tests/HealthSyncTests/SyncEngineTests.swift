@@ -3309,14 +3309,19 @@ final class SyncNowOutcomeTests: XCTestCase {
         NetworkRecordingURLProtocol.reset()
     }
 
-    func testShortcutOnlyReturnsSuccessForCompletedOrNoNewData() throws {
-        for outcome in [SyncNowOutcome.completed, .noNewData] {
+    func testShortcutOnlyReturnsSuccessForCompletedNoNewDataOrLockedRun() throws {
+        let succeeded: [SyncNowOutcome] = [
+            .completed, .noNewData, .readsWaitForUnlock(sentQueuedUploads: true, stillQueued: 0),
+            .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 2)
+        ]
+        for outcome in succeeded {
             XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
         }
 
         let incomplete: [SyncNowOutcome] = [
             .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
-            .initialImportRequired, .alreadyRunning, .interrupted, .uploadsPending(1),
+            .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart,
+            .interrupted, .uploadsPending(1),
             .failed("The backend rejected the saved credential.")
         ]
         for outcome in incomplete {
@@ -3326,10 +3331,8 @@ final class SyncNowOutcomeTests: XCTestCase {
         }
     }
 
-    func testBackgroundActionsRequireLocalDeviceAuthentication() {
-        XCTAssertEqual(
-            BackgroundSyncNowIntent.authenticationPolicy, .requiresLocalDeviceAuthentication
-        )
+    func testBackgroundSyncRunsWithoutUnlockButLastStatusRequiresIt() {
+        XCTAssertEqual(BackgroundSyncNowIntent.authenticationPolicy, .alwaysAllowed)
         XCTAssertEqual(
             LastSyncStatusIntent.authenticationPolicy, .requiresLocalDeviceAuthentication
         )
@@ -3342,29 +3345,249 @@ final class SyncNowOutcomeTests: XCTestCase {
         #endif
     }
 
-    func testLockedBackgroundActionsDoNotOpenLocalDataOrReadCredentials() async throws {
+    func testLockedLastStatusDoesNotOpenLocalDataOrReadCredentials() async throws {
         let url = databaseURL()
-        let reader = MaintenanceHealthReader()
         let keychain = LockedMemoryKeychain()
         let appState = AppState(
-            storeURL: url, keychain: keychain, incrementalSyncReader: reader,
-            protectedDataAvailable: { false }
+            storeURL: url, keychain: keychain, protectedDataAvailable: { false }
         )
 
-        let outcome = await appState.syncNow(requiresReadableHealthData: true)
-        XCTAssertEqual(outcome, .deviceLocked)
         do {
             _ = try await appState.lastSyncStatus()
             XCTFail("Expected lock protection")
         } catch LastSyncStatusError.deviceLocked {}
-        let reads = await reader.incrementalReadCount
-        XCTAssertEqual(reads, 0)
         XCTAssertEqual(keychain.readAttempts, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
     }
 
-    func testBackgroundSyncDoesNotSendQueuedRecordsIfHealthKitReadIsLocked() async throws {
+    func testLockedForegroundSyncNowIsRefusedAndRecorded() async throws {
+        let reader = MaintenanceHealthReader()
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            reader: reader, isUnlocked: false
+        )
+        try await store.enqueueBatch(pendingBatch(destination: "https://mine.example"))
+
+        let outcome = await appState.syncNow()
+
+        XCTAssertEqual(outcome, .deviceLocked)
+        let reads = await reader.incrementalReadCount
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+        let shortcutRun = try await store.recentSyncDiagnostics().first
+        XCTAssertEqual(shortcutRun?.source, .shortcut)
+        XCTAssertEqual(shortcutRun?.outcome, .skipped)
+        XCTAssertEqual(shortcutRun?.detail, SyncNowOutcome.deviceLocked.dialogMessage)
+    }
+
+    func testLockedBackgroundSyncSendsQueuedUploadsWithoutReadingHealth() async throws {
+        let reader = MaintenanceHealthReader(
+            incremental: HealthKitIncrementalResult(
+                fetchResult: samples(1), anchors: [:], deletions: []
+            )
+        )
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            reader: reader, isUnlocked: false
+        )
+        try await store.enqueueBatch(pendingBatch(destination: "https://mine.example"))
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: true, stillQueued: 0))
+        XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
+        let reads = await reader.incrementalReadCount
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(
+            NetworkRecordingURLProtocol.requests, ["https://mine.example/api/apple-health/sync"]
+        )
+        let pending = try await store.pendingBatches()
+        XCTAssertTrue(pending.isEmpty)
+        let shortcutRun = try await store.recentSyncDiagnostics().first
+        XCTAssertEqual(shortcutRun?.source, .shortcut)
+        XCTAssertEqual(shortcutRun?.outcome, .completed)
+        XCTAssertEqual(shortcutRun?.detail, outcome.dialogMessage)
+    }
+
+    func testLockedBackgroundSyncWithNothingQueuedSucceedsAndRecordsSkip() async throws {
+        let reader = MaintenanceHealthReader()
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            reader: reader, isUnlocked: false
+        )
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 0))
+        XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
+        let reads = await reader.incrementalReadCount
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+        let shortcutRun = try await store.recentSyncDiagnostics().first
+        XCTAssertEqual(shortcutRun?.source, .shortcut)
+        XCTAssertEqual(shortcutRun?.outcome, .skipped)
+        XCTAssertEqual(shortcutRun?.detail, outcome.dialogMessage)
+        let logs = try await store.recentLogs()
+        XCTAssertFalse(logs.contains { $0.level == .error })
+    }
+
+    func testLockedBackgroundSyncReportsRejectedQueuedUpload() async throws {
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            reader: MaintenanceHealthReader(), backend: "https://reject.example",
+            isUnlocked: false
+        )
+        try await store.enqueueBatch(pendingBatch(destination: "https://reject.example"))
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        guard case .failed = outcome else { return XCTFail("Expected rejection, got \(outcome)") }
+        XCTAssertThrowsError(try SyncNowIntent.successMessage(for: outcome))
+        XCTAssertEqual(
+            NetworkRecordingURLProtocol.requests, ["https://reject.example/api/apple-health/sync"]
+        )
+        let pending = try await store.pendingBatches()
+        XCTAssertEqual(pending.count, 1)
+    }
+
+    func testLockedBackgroundSyncSucceedsWhenTheRetryCooldownHoldsAnUpload() async throws {
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            reader: MaintenanceHealthReader(), isUnlocked: false
+        )
+        let batch = pendingBatch(destination: "https://mine.example")
+        try await store.enqueueBatch(batch)
+        try await store.markBatchFailed(
+            id: batch.id, errorMessage: "Recent failure", attemptedAt: Date()
+        )
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 1))
+        XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
+        XCTAssertTrue(outcome.dialogMessage.hasSuffix("1 upload still waits for a retry."))
+        XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+        let pending = try await store.pendingBatches()
+        XCTAssertEqual(pending.map(\.id), [batch.id])
+    }
+
+    func testBackgroundSyncThatLocksDuringTheReadSendsQueuedUploads() async throws {
+        let reader = MaintenanceHealthReader(lockedRead: true)
+        let (appState, store) = try await makeConfiguredSyncNowState(reader: reader)
+        try await store.enqueueBatch(pendingBatch(destination: "https://mine.example"))
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        XCTAssertEqual(outcome, .readsWaitForUnlock(sentQueuedUploads: true, stillQueued: 0))
+        let reads = await reader.incrementalReadCount
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(
+            NetworkRecordingURLProtocol.requests, ["https://mine.example/api/apple-health/sync"]
+        )
+        let logs = try await store.recentLogs()
+        XCTAssertFalse(logs.contains { $0.level == .error })
+    }
+
+    func testShortcutBeforeFirstUnlockWaitsAndBootstrapRetriesLater() async throws {
+        // A regular file where the database folder should be makes the open fail, as the
+        // closed data protection class does before the first unlock after a restart.
+        let blocker = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SyncNow-blocker-\(UUID())")
+        try Data().write(to: blocker)
+        let url = blocker.appendingPathComponent("store.sqlite")
+        var isUnlocked = false
+        let appState = AppState(
+            storeURL: url, keychain: MemoryKeychain(), healthDataAvailable: { true },
+            protectedDataAvailable: { isUnlocked }
+        )
+
+        let background = await appState.syncNow(whenLocked: .sendQueuedUploads)
+        let foreground = await appState.syncNow()
+
+        XCTAssertEqual(background, .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 0))
+        XCTAssertEqual(foreground, .deviceLocked)
+        try FileManager.default.removeItem(at: blocker)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        isUnlocked = true
+        let afterUnlock = await appState.syncNow()
+        XCTAssertEqual(afterUnlock, .permissionsRequired)
+    }
+
+    func testShortcutRecordsARunThatStopsBeforeSyncing() async throws {
+        let url = databaseURL()
+        let appState = AppState(
+            storeURL: url, keychain: MemoryKeychain(), healthDataAvailable: { true },
+            protectedDataAvailable: { true }
+        )
+
+        let outcome = await appState.syncNow()
+
+        XCTAssertEqual(outcome, .permissionsRequired)
+        let shortcutRun = try await SQLiteLocalStore(url: url).recentSyncDiagnostics().first
+        XCTAssertEqual(shortcutRun?.source, .shortcut)
+        XCTAssertEqual(shortcutRun?.outcome, .skipped)
+        XCTAssertEqual(shortcutRun?.detail, SyncNowOutcome.permissionsRequired.dialogMessage)
+        XCTAssertNotNil(shortcutRun?.finishedAt)
+    }
+
+    func testLockedObserverWakeSendsQueuedUploadsWithoutLoggingAnError() async throws {
+        let reader = MaintenanceHealthReader()
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            // No observed types, so the test registers no HealthKit observers on the simulator.
+            reader: reader, syncFrequency: .hourlyBestEffort, selectedTypes: [],
+            isUnlocked: false
+        )
+        try await store.enqueueBatch(pendingBatch(destination: "https://mine.example"))
+
+        await appState.handleHealthKitObserverCallback(
+            at: Date(), appState: .background, failed: false
+        )
+
+        let reads = await reader.incrementalReadCount
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(
+            NetworkRecordingURLProtocol.requests, ["https://mine.example/api/apple-health/sync"]
+        )
+        let wake = try await store.recentSyncDiagnostics().first {
+            $0.source == .healthKitObserver && $0.kind == .sync
+        }
+        XCTAssertEqual(wake?.outcome, .completed)
+        XCTAssertTrue(wake?.detail?.hasPrefix("iPhone was locked") == true)
+        let logs = try await store.recentLogs()
+        XCTAssertFalse(logs.contains { $0.level == .error })
+    }
+
+    func testLockedObserverWakeWithNothingQueuedIsSkippedNotFailed() async throws {
+        let reader = MaintenanceHealthReader()
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            // No observed types, so the test registers no HealthKit observers on the simulator.
+            reader: reader, syncFrequency: .hourlyBestEffort, selectedTypes: [],
+            isUnlocked: false
+        )
+
+        await appState.handleHealthKitObserverCallback(
+            at: Date(), appState: .background, failed: false
+        )
+
+        let reads = await reader.incrementalReadCount
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+        let wake = try await store.recentSyncDiagnostics().first {
+            $0.source == .healthKitObserver && $0.kind == .sync
+        }
+        XCTAssertEqual(wake?.outcome, .skipped)
+        XCTAssertNil(wake?.failureCategory)
+        let logs = try await store.recentLogs()
+        XCTAssertFalse(logs.contains { $0.level == .error })
+    }
+
+    func testRefusingSyncNowDoesNotSendQueuedRecordsIfHealthKitReadIsLocked() async throws {
         let reader = MaintenanceHealthReader(lockedRead: true)
         let (appState, store) = try await makeConfiguredSyncNowState(reader: reader)
         let batch = SyncBatch(
@@ -3504,6 +3727,12 @@ final class SyncNowOutcomeTests: XCTestCase {
         let readCount = await reader.incrementalReadCount
         XCTAssertEqual(readCount, 1)
         XCTAssertTrue(NetworkRecordingURLProtocol.requests.isEmpty)
+        // HealthKit's own text for a locked read never reaches Recent Activity as an error.
+        let logs = appState.logs
+        XCTAssertTrue(logs.contains {
+            $0.level == .info && $0.message == AppState.lockedHealthDataMessage
+        })
+        XCTAssertFalse(logs.contains { $0.level == .error })
     }
 
     func testSyncNowReportsLockedKeychainAccess() async throws {
@@ -3642,7 +3871,10 @@ final class SyncNowOutcomeTests: XCTestCase {
     private func makeConfiguredSyncNowState(
         reader: any HealthKitSyncReading,
         keychain providedKeychain: (any TokenProviding)? = nil,
-        backend: String = "https://mine.example"
+        backend: String = "https://mine.example",
+        syncFrequency: SyncFrequency = .manualOnly,
+        selectedTypes: Set<HealthDataType> = [.stepCount],
+        isUnlocked: Bool = true
     ) async throws -> (AppState, SQLiteLocalStore) {
         let url = databaseURL()
         let store = try SQLiteLocalStore(url: url)
@@ -3652,8 +3884,8 @@ final class SyncNowOutcomeTests: XCTestCase {
         settings.backendURL = backend
         settings.customTokenID = tokenID
         settings.hasRequestedHealthPermissions = true
-        settings.selectedTypes = [.stepCount]
-        settings.syncFrequency = .manualOnly
+        settings.selectedTypes = selectedTypes
+        settings.syncFrequency = syncFrequency
         try await store.saveSettings(settings)
         try await store.setInitialImportCompleted(true)
 
@@ -3673,9 +3905,19 @@ final class SyncNowOutcomeTests: XCTestCase {
             apiSession: URLSession(configuration: sessionConfiguration),
             incrementalSyncReader: reader,
             healthDataAvailable: { true },
-            protectedDataAvailable: { true }
+            protectedDataAvailable: { isUnlocked }
         )
         return (appState, store)
+    }
+
+    private func pendingBatch(destination: String) -> SyncBatch {
+        SyncBatch(
+            payload: .empty(
+                deviceID: "device",
+                dateRange: SyncDateRange(start: .distantPast, end: .distantPast), timezone: "UTC"
+            ),
+            destination: destination
+        )
     }
 
     private func samples(_ count: Int) -> HealthKitFetchResult {
