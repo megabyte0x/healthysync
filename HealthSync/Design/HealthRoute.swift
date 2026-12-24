@@ -132,8 +132,10 @@ struct RouteStretchView: View {
                     .frame(width: RouteMetrics.columnWidth)
                     .accessibilityHidden(true)
             }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(note.map { "\(stretch.spokenStatus). \($0)" } ?? stretch.spokenStatus)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                note.map { "\(stretch.spokenStatus). \($0)" } ?? stretch.spokenStatus
+            )
     }
 
     @ViewBuilder

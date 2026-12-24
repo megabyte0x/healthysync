@@ -32,6 +32,24 @@ enum AppRoute: Hashable {
     case healthAccess
     case olderHistory
 
+    /// The name in the identifiers of the rows that lead here. UI tests find the rows by it.
+    var name: String {
+        switch self {
+        case .destination: "destination"
+        case .ownServer: "own-server"
+        case .plans: "plans"
+        case .plan: "plan"
+        case .licenseKey: "license-key"
+        case .whatLeaves: "what-leaves"
+        case .category(let category): "category-\(category.rawValue)"
+        case .howOften: "how-often"
+        case .agentAccess: "agent-access"
+        case .shortcuts: "shortcuts"
+        case .healthAccess: "health-access"
+        case .olderHistory: "older-history"
+        }
+    }
+
     @MainActor @ViewBuilder
     var screen: some View {
         switch self {

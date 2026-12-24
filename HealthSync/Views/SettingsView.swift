@@ -60,7 +60,6 @@ struct SettingsView: View {
                 if !appState.planState.isOn {
                     HealthRowDivider()
                     link(.licenseKey, HealthRow(title: "Have a license key?", icon: "ticket"))
-                        .accessibilityIdentifier("settings-license-key")
                 }
                 if appState.settings.storageMode == .hostedHealthSync {
                     HealthRowDivider()
@@ -121,6 +120,7 @@ struct SettingsView: View {
     private func link(_ route: AppRoute, _ row: HealthRow) -> some View {
         NavigationLink(value: route) { row }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("settings-\(route.name)")
     }
 
     private func webLink(

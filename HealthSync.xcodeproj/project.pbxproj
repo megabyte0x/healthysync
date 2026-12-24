@@ -34,6 +34,7 @@
 		11000000000000000000001A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000119 /* Assets.xcassets */; };
 		310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 310000000000000000000002 /* SyncDiagnosticsUITests.swift */; };
 		31000000000000000000000E /* OnboardingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31000000000000000000000F /* OnboardingUITests.swift */; };
+		7ED5165000000000000A0102 /* AccessibilityAuditUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED5165000000000000A0101 /* AccessibilityAuditUITests.swift */; };
 		11000000000000000000001C /* SyncNowIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011B /* SyncNowIntent.swift */; };
 		DC0000000000000000000001 /* DeviceCheckHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000002 /* DeviceCheckHooks.swift */; };
 		DC0000000000000000000003 /* DeviceCheckConsentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000004 /* DeviceCheckConsentUITests.swift */; };
@@ -121,6 +122,7 @@
 		110000000000000000000602 /* HealthSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		310000000000000000000002 /* SyncDiagnosticsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDiagnosticsUITests.swift; sourceTree = "<group>"; };
 		31000000000000000000000F /* OnboardingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingUITests.swift; sourceTree = "<group>"; };
+		7ED5165000000000000A0101 /* AccessibilityAuditUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityAuditUITests.swift; sourceTree = "<group>"; };
 		310000000000000000000003 /* HealthSyncUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		11000000000000000000011B /* SyncNowIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncNowIntent.swift; sourceTree = "<group>"; };
 		DC0000000000000000000002 /* DeviceCheckHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCheckHooks.swift; sourceTree = "<group>"; };
@@ -261,6 +263,7 @@
 			children = (
 				310000000000000000000002 /* SyncDiagnosticsUITests.swift */,
 				31000000000000000000000F /* OnboardingUITests.swift */,
+				7ED5165000000000000A0101 /* AccessibilityAuditUITests.swift */,
 				DC0000000000000000000004 /* DeviceCheckConsentUITests.swift */,
 				DC0000000000000000000006 /* DeviceCheckShortcutsUITests.swift */,
 			);
@@ -552,6 +555,7 @@
 			files = (
 				310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */,
 				31000000000000000000000E /* OnboardingUITests.swift in Sources */,
+				7ED5165000000000000A0102 /* AccessibilityAuditUITests.swift in Sources */,
 				DC0000000000000000000003 /* DeviceCheckConsentUITests.swift in Sources */,
 				DC0000000000000000000005 /* DeviceCheckShortcutsUITests.swift in Sources */,
 			);
