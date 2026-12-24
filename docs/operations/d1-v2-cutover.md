@@ -29,13 +29,15 @@
 
 ## Rows read
 
-Since December 20, SHARD_2 has read about 630M rows a day (about 19B a month; 25B are included). December 20 is when the original database, emptied by the December 16 to 18 moves, left the Worker (PR 61), so this is most likely the old database's read traffic landing on SHARD_2, not new traffic. v2 does not change it: v2 reads the same number of rows per request as v1 (the tests measure 606k against 604k on the same data). The reads come from how the agent route works, on either schema:
+Checked in Workers Logs on December 24 (the `healthsync_capacity` line each request writes). `GET /api/agent/health-data` reads almost all rows: 639M of about 643M in the 24 hours to 06:20 UTC, over 3,270 calls. It has read 490M to 660M a day since at least December 18, before PR 61, so it is not new traffic; it follows the workspaces it reads. That is about 19B a month against 25B included.
 
-- `GET /api/agent/health-data` recomputes summaries by scanning every row in the asked range, up to 300,000 rows, each with a lookup into `sync_batches`. The result is cached only in one Worker instance's memory, and any upload clears it, so most calls miss.
-- Each of its three lists pages with `OFFSET` (up to 100,000) and selects the page twice to check it, so later pages read every row before them.
-- The catalog reads up to 5,000 rows from each of three tables.
+The calls come in a burst a few minutes after every hour: one client pages through the whole history, each call a few seconds after the last. Each page costs about 1,000 to 3,000 rows more than the one before (up to about 513,000), because:
 
-One call on a large workspace can read close to a million rows, so several hundred agent calls a day reach SHARD_2's level. The `healthsync_capacity` log line on each request (route, `summaryRows`, cache hits and misses) shows which route it is. The moves themselves add only tens of millions of reads in all.
+- each of the three lists pages with `OFFSET` and selects its page twice, so a page reads every row before it, twice;
+- each page recomputes the summaries (about 19,000 to 68,000 rows, each with a lookup in `sync_batches`); the per-instance cache served 1,139 of the 3,270 calls;
+- each page reads the catalog again, up to 5,000 rows from each of three tables.
+
+v2 does not change this: it reads the same number of rows per request as v1 (606k against 604k in the tests). Two fixes would cut it by most of the way, in a separate change: page by cursor instead of `OFFSET`, and send the summaries and catalog only with the first page. Without a code change, the client could ask only for recent data with `from`. The moves themselves add only tens of millions of reads in all.
 
 ## Month 1: SHARD_2 (start on the renewal day)
 
