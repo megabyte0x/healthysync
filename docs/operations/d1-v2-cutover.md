@@ -5,7 +5,7 @@
 ## What is built
 
 - **Schema:** [`cloudflare/migrations-v2/0001_v2.sql`](../../cloudflare/migrations-v2/0001_v2.sql) creates an empty v2 shard. Its small tables match v1. Its health tables use per-shard integer keys, lookup tables for names, microsecond timestamps and 16-byte HealthKit IDs. It also has read-only views with v1's exact columns.
-- **Worker:** [`src/v2.ts`](../../cloudflare/src/v2.ts) and `src/store.ts` encode and decode at the D1 boundary, so the API is unchanged. Directory migration [`0004_shard_schema.sql`](../../cloudflare/directory/0004_shard_schema.sql) records each shard's `schema` and a `draining` flag. While a shard is draining, the Worker records each request on it so a move can wait for it.
+- **Worker:** [`src/v2.ts`](../../cloudflare/src/v2.ts) and `src/store.ts` encode and decode at the D1 boundary, so the API is unchanged. Directory migration [`0005_shard_schema.sql`](../../cloudflare/directory/0005_shard_schema.sql) records each shard's `schema` and a `draining` flag. While a shard is draining, the Worker records each request on it so a move can wait for it.
 - **Mover:** [`scripts/v2-migration.mjs`](../../cloudflare/scripts/v2-migration.mjs), run through `shard-admin.mjs`:
   - It locks one workspace, waits for its requests to finish, fingerprints the source twice, and copies.
   - It verifies every row by decoding the copy in SQL and comparing a digest with the source, then flips the route.
@@ -15,7 +15,7 @@
 
 ## Before month 1
 
-1. **Pick the code to deploy.** Production runs code from the `devin/1797449543-cutover-config` lineage (PR 53), not `main`. Deploying `main` with v2 would also ship `main`'s unreleased billing changes and directory migration `0003_dodo_billing.sql`. The safer choice is the production branch plus the v2 commits; `store.ts` differs there by about 16 lines. Confirm the live Worker version first, as [cloudflare-shards.md](cloudflare-shards.md) requires.
+1. **Deploy from `main`, after the Dodo deploy.** Production runs `main`: version 946f3c48 since December 20, per MEG-149 and MEG-150. Versions 293da5fb (PR 53) and earlier no longer start, because the stub database they bind was deleted. Merge the v2 branch into `main` only after PR 60's Dodo checkout has been deployed and checked on its own. Each change can then be watched and rolled back separately. The Dodo deploy applies directory migration `0004_dodo_license_redemption.sql`; v2 adds `0005_shard_schema.sql`, and the two don't touch the same tables. Confirm the live Worker version first, as [cloudflare-shards.md](cloudflare-shards.md) requires.
 2. **Read the dashboard** (Workers & Pages, then D1, then Metrics, and Billing):
    - The billing renewal day.
    - Rows written so far this billing month.
@@ -33,7 +33,7 @@ Run from the reviewed release, with the operator config described in [cloudflare
    ```sh
    "$wrangler" d1 create healthsync-shard-v2-1 --location enam
    "$wrangler" d1 migrations apply SHARD_V2_1 --config "$cfg" --remote
-   "$wrangler" d1 migrations apply DIRECTORY --config "$cfg" --remote   # applies 0004 only
+   "$wrangler" d1 migrations apply DIRECTORY --config "$cfg" --remote   # applies 0005 only
    ```
 
 2. Register the v2 shard, send new workspaces to it, and mark SHARD_2 as draining. New workspaces then never write v1 rows. While SHARD_2 drains, each request on it adds and removes one directory row, a few written rows per request, so drain it only while its moves run.
@@ -79,4 +79,5 @@ The same steps with SHARD_1: mark it draining, move its workspaces (about 23M to
 
 - **Before a workspace flips:** run `abort-v2 WORKSPACE`. The workspace stays on its source, and its partial copy is removed from the v2 shard. Removing the copy writes rows.
 - **After a flip:** new uploads go only to v2. Flipping back would lose them, so roll forward. The source keeps its copy until you delete the database.
+- **Worker rollback:** once any workspace is on a v2 shard, roll the Worker back only to a version that includes v2. An older version would read the v2 shard as v1 and fail for those workspaces.
 - **Stop conditions:** a checksum mismatch, `Unconvertible row`, undrained requests or a route mismatch. Each stops the move with the workspace still served from its source.
