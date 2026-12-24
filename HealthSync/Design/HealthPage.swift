@@ -6,7 +6,7 @@ struct HealthPage<Header: View, Content: View, Footer: View>: View {
     /// never uncovers another color.
     private static var overscroll: CGFloat { 1_200 }
 
-    let field: HealthField
+    var field = HealthField.paper
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
     @ViewBuilder let footer: Footer
