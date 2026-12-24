@@ -1,0 +1,64 @@
+name: Deploy hosted Worker
+
+# Deploys healthsync-api whenever a change to the Worker reaches main, and on demand from the
+# Actions tab. Tests and type checks run first; pending D1 migrations are applied before the
+# new code goes live, so the code never runs against a schema it does not expect.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cloudflare/**"
+      - "!cloudflare/**/*.md"
+      - ".github/workflows/deploy-worker.yml"
+  workflow_dispatch:
+
+# One deploy at a time, in order: never cancel a deploy halfway through its migrations.
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Test, migrate and deploy
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install the website's packages (they provide Wrangler)
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Install the Worker's packages
+        working-directory: cloudflare
+        run: npm ci --no-audit --no-fund
+      - name: Test and type-check the Worker
+        working-directory: cloudflare
+        run: |
+          npm test
+          npm run typecheck
+      - name: Apply pending D1 migrations
+        working-directory: cloudflare
+        run: |
+          for db in DIRECTORY SHARD_1 SHARD_2; do
+            ../web/node_modules/.bin/wrangler d1 migrations apply "$db" --remote
+          done
+      - name: Deploy the Worker
+        working-directory: cloudflare
+        run: ../web/node_modules/.bin/wrangler deploy
+      - name: Check the deployed Worker
+        run: |
+          sleep 5
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 \
+            https://api.healthysync.app/health
