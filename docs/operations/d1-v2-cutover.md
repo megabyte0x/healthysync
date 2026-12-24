@@ -6,12 +6,12 @@
 
 - **Schema:** [`cloudflare/migrations-v2/0001_v2.sql`](../../cloudflare/migrations-v2/0001_v2.sql) creates an empty v2 shard. Its small tables match v1. Its health tables use per-shard integer keys, lookup tables for names, microsecond timestamps and 16-byte HealthKit IDs. It also has read-only views with v1's exact columns.
 - **Worker:** [`src/v2.ts`](../../cloudflare/src/v2.ts) and `src/store.ts` encode and decode at the D1 boundary, so the API is unchanged. Directory migration [`0005_shard_schema.sql`](../../cloudflare/directory/0005_shard_schema.sql) records each shard's `schema` and a `draining` flag. While a shard is draining, the Worker records each request on it so a move can wait for it.
-- **Mover:** [`scripts/v2-migration.mjs`](../../cloudflare/scripts/v2-migration.mjs), run through `shard-admin.mjs`:
+- **Mover (kept off `main`):** the operator scripts that move data are not on `main`, so they never ship with the Worker. They are at commit `687e1ea5ef40` (`cloudflare/scripts/v2-migration.mjs`, run through `shard-admin.mjs`), in PR 69's history. Run them from a separate checkout of that commit (`git worktree add ../healthsync-movers 687e1ea5ef40`), with its own `npm ci`, and never merge them back:
   - It locks one workspace, waits for its requests to finish, fingerprints the source twice, and copies.
   - It verifies every row by decoding the copy in SQL and comparing a digest with the source, then flips the route.
   - It never changes the source. A rerun after an interruption writes nothing for rows already copied.
   - `move-to-v2-many` stops before a workspace that could pass the write budget you give it.
-- **Tests:** `npm --prefix cloudflare test` runs the whole hosted API suite against a v1 shard and again against a v2 shard (48 of 48 pass on each). `test/v2-migration.test.mjs` moves workspaces and checks that seven read routes, summaries included, return identical JSON before and after.
+- **Tests:** `npm --prefix cloudflare test` runs the whole hosted API suite against a v1 shard and again against a v2 shard (48 of 48 pass on each), and `test/v2-codec.test.mjs` checks the codec. The mover's own tests (identical JSON on seven read routes before and after a move, resume, budget, drain and abort) live with it at `687e1ea5ef40`; run `npm test` there before each month's move.
 
 ## Before month 1
 
@@ -41,7 +41,7 @@ v2 does not change this: it reads the same number of rows per request as v1 (606
 
 ## Month 1: SHARD_2 (start on the renewal day)
 
-Run from the reviewed release, with the operator config described in [cloudflare-shards.md](cloudflare-shards.md) plus the new binding.
+Run the movers from the checkout of the mover commit, with the operator config described in [cloudflare-shards.md](cloudflare-shards.md) plus the new binding.
 
 1. Create the v2 database and apply its schema by hand, before any change that binds it reaches `main`. Then add it to `cloudflare/wrangler.jsonc` as `SHARD_V2_1` with `"migrations_dir": "migrations-v2"`.
 
