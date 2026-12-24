@@ -13,7 +13,12 @@ const require = createRequire(new URL('../../web/package.json', import.meta.url)
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
 const { build } = require('esbuild');
 const { unstable_splitSqlQuery } = require('wrangler');
-let mf, db, directory;
+let mf, db, raw, directory;
+// HEALTHSYNC_SHARD_SCHEMA=2 runs every test against a schema v2 shard (MEG-152).
+const schema = process.env.HEALTHSYNC_SHARD_SCHEMA === '2' ? 2 : 1;
+// On a v2 shard, test SQL reads and writes health rows and batches through v1-shaped views.
+const v1Tables = /\b(health_metrics|health_workouts|sync_batches)\b(?!_v1)/g;
+const v1Sql = query => schema === 2 ? query.replace(v1Tables, '$1_v1') : query;
 const stamp = '2026-03-08T06:30:00.000001Z';
 const newer = '2026-03-08T06:30:00.000002Z';
 const metric = (id, extra = {}) => ({ id, type: 'steps', value: 1, unit: 'count', start_at: stamp,
@@ -42,6 +47,8 @@ import { SourceCollation } from './src/collation.ts';
 const summaryProjections = [
  's.timezone,r.type,r.unit,r.value',
  's.timezone,r.activity_type,r.duration_seconds',
+ 's.timezone,r.type _type,r.unit _unit,r.value',
+ 's.timezone,r.activity_type _activity,r.duration_seconds',
 ];
 const revokedAt = '2026-01-01T00:00:00.000000Z';
 const revokeSql = 'UPDATE access_tokens SET revoked_at=? WHERE workspace_id=?';
@@ -105,12 +112,15 @@ export default {async fetch(request, env, ctx) {
    return statement;
   };
   const any = (statements, test) => statements.some(s => test(sql.get(s) || ''));
-  const run = (query, ...values) => original.prepare(query).bind(...values).run();
+  const v1Sql = query => env.TEST_SHARD_SCHEMA === '2'
+   ? query.replace(/\\b(health_metrics|health_workouts|sync_batches)\\b(?!_v1)/g, '$1_v1') : query;
+  const run = (query, ...values) => original.prepare(v1Sql(query)).bind(...values).run();
   const batch = async statements => {
    const writing = any(statements, query => query.startsWith('INSERT INTO devices'));
    const fetching = any(statements, query => query.startsWith('WITH selected('));
    const reading = any(statements, query => query.includes('ORDER BY r.start_at DESC'));
-   const summary = any(statements, query => query.includes(summaryProjections[0]));
+   const summary = any(statements, query => query.includes(summaryProjections[0])
+    || query.includes(summaryProjections[2]));
    const revision = any(statements, query => {
     return query.startsWith('SELECT revision FROM workspace_summary_revisions');
    });
@@ -209,17 +219,28 @@ before(async () => {
                 TOKEN_HASH_SECRET: 'synthetic-test-secret',
                 HOSTED_PUBLIC_BASE_URL: 'https://api.healthysync.app',
                 MIGRATION_STATE: 'active',
+                TEST_SHARD_SCHEMA: String(schema),
             },
             outboundService: () => new Response('Network disabled', { status: 502 }),
         }),
         resourcePersistencePath: directory,
     });
-    db = await mf.getD1Database('DB');
-    const migrations = new URL('../migrations/', import.meta.url);
+    const shard = raw = await mf.getD1Database('DB');
+    db = new Proxy(shard, { get(target, key) {
+        if (key === 'prepare') return query => target.prepare(v1Sql(query));
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const migrations = new URL(schema === 2 ? '../migrations-v2/' : '../migrations/',
+        import.meta.url);
     const names = (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort();
     for (const name of names) {
         const sql = await readFile(new URL(name, migrations), 'utf8');
-        await db.batch(unstable_splitSqlQuery(sql).map(statement => db.prepare(statement)));
+        await shard.batch(unstable_splitSqlQuery(sql).map(statement => shard.prepare(statement)));
+    }
+    if (schema === 2) {
+        const sql = await readFile(new URL('v2-compat.sql', import.meta.url), 'utf8');
+        await shard.batch(unstable_splitSqlQuery(sql).map(statement => shard.prepare(statement)));
     }
     const routing = await mf.getD1Database('DIRECTORY');
     const routingMigrations = new URL('../directory/', import.meta.url);
@@ -230,7 +251,8 @@ before(async () => {
         await routing.batch(statements);
     }
     await routing.batch([
-        routing.prepare("UPDATE shards SET provision=1,writable=1 WHERE binding='DB'"),
+        routing.prepare("UPDATE shards SET provision=1,writable=1,schema=? WHERE binding='DB'")
+            .bind(schema),
         routing.prepare('UPDATE routing_state SET active=1,bootstrapped=1 WHERE id=1'),
     ]);
 });
@@ -1119,7 +1141,11 @@ test('PostgreSQL value guards cover INSERT and UPDATE on every original text col
      duration_seconds:60,source_name:'Synthetic'};
  assert.equal((await call('/api/apple-health/sync',a.ingest_token,
      payload([metric('guard-metric')],{workouts:[workout]}))).status,200);
+ const guardDb=schema===2?raw:db;
  for(const [table,columns] of Object.entries(limits)) {
+  // A v2 shard keeps these text columns only on its small tables; its own test covers the rest.
+  if(schema===2&&table.startsWith('health_')) continue;
+  const db=guardDb;
   const info=(await db.prepare(`PRAGMA table_info(${table})`).all()).results;
   const where=table==='devices'?'device_id=?':table==='workspaces'?'id=?':'workspace_id=?';
   const identity=table==='devices'?'test-device':a.workspace_id;
@@ -1153,6 +1179,31 @@ test('PostgreSQL value guards cover INSERT and UPDATE on every original text col
        .bind(...keyValues).first()).metadata,literal);
   }
  }
+});
+test('v2 shards guard record IDs, names and metadata like the v1 text columns',
+    { skip: schema !== 2 }, async () => {
+    const a = await provision();
+    const workout = { id: 'guard-workout', activity_type: 'walk', start_at: stamp, end_at: stamp,
+        duration_seconds: 60, source_name: 'Synthetic' };
+    assert.equal((await call('/api/apple-health/sync', a.ingest_token,
+        payload([metric('guard-metric')], { workouts: [workout] }))).status, 200);
+    for (const table of ['health_metrics', 'health_workouts']) {
+        const row = await raw.prepare(`SELECT row FROM ${table} LIMIT 1`).first();
+        for (const [column, value] of [['rid', 'a'.repeat(257)], ['rid', '😀'.repeat(257)],
+            ['rid', 'before\u0000after'], ['metadata', 'not json'], ['metadata', '{}'],
+            ['metadata', JSON.stringify({ nested: [{ ['nul\u0000key']: 'safe' }] })],
+            ['metadata', JSON.stringify({ nested: [{ value: 'bad\u0000text' }] })],
+            ['start_at', '2026-03-08T06:30:00.000001Z']]) {
+            await assert.rejects(raw.prepare(`UPDATE ${table} SET ${column}=? WHERE row=?`)
+                .bind(value, row.row).run(), /postgres value guard/, `${table}.${column}`);
+        }
+    }
+    for (const value of ['a'.repeat(129), '😀'.repeat(129), 'before\u0000after']) {
+        await assert.rejects(raw.prepare('INSERT INTO strings(value) VALUES (?)').bind(value)
+            .run(), /postgres value guard/);
+    }
+    await assert.rejects(raw.prepare('INSERT INTO sources(name,has_bundle,bundle_id) ' +
+        "VALUES (?,1,'')").bind('😀'.repeat(257)).run(), /postgres value guard/);
 });
 test('PostgreSQL integer schema versions reject invalid uploads without changing ingest state',
     async()=>{
