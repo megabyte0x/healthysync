@@ -37,7 +37,7 @@ enum SyncLogMessages {
     static func queued(_ payload: SyncPayload, destination: String) -> String {
         let counts = "\(payload.metrics.count) metrics, \(payload.workouts.count) workouts, "
             + "and \(payload.deletions.count) deletions"
-        return "Queued \(counts) for \(UploadConfiguration.host(of: destination))."
+        return "\(queuedPrefix)\(counts) for \(UploadConfiguration.host(of: destination))."
     }
 
     static func uploaded(_ batch: SyncBatch, result: UploadResult) -> String {
@@ -46,7 +46,29 @@ enum SyncLogMessages {
         let host = UploadConfiguration.host(of: batch.destination)
         let counts = "\(result.received) received, \(result.duplicates) duplicates, "
             + "\(result.deleted) deleted"
-        return "Uploaded batch \(exportID) to \(host)\(workspaceDetail) (\(counts))."
+        return "\(uploadedPrefix)\(exportID) to \(host)\(workspaceDetail) (\(counts))."
+    }
+
+    private static let queuedPrefix = "Queued "
+    private static let uploadedPrefix = "Uploaded batch "
+    /// One upload holds about a hundred records; a server that claims far more isn't believed.
+    private static let uploadedRecordsMax = 1_000_000
+
+    static func isQueued(_ message: String) -> Bool { message.hasPrefix(queuedPrefix) }
+
+    /// Reads back how many records an `uploaded` message counted, received and deleted, or `nil`
+    /// for any other message. A test writes and reads every form of the message.
+    static func uploadedRecordCount(in message: String) -> Int? {
+        guard message.hasPrefix(uploadedPrefix) else { return nil }
+        guard let counts = message.split(separator: "(").last else { return nil }
+        let parts = counts.split(separator: ",").map { $0.split(separator: " ") }
+        guard parts.count == 3 else { return nil }
+        guard let received = parts[0].first.flatMap({ Int($0) }) else { return nil }
+        guard let deleted = parts[2].first.flatMap({ Int($0) }) else { return nil }
+        // The counts came from a server, so one out of bounds is refused rather than asserted.
+        let valid = 0...uploadedRecordsMax
+        guard valid.contains(received), valid.contains(deleted) else { return nil }
+        return received + deleted
     }
 
     static func destinationMismatch(
