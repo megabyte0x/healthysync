@@ -5,7 +5,7 @@
 | Command | Linear | What it proves |
 |---|---|---|
 | `meg80` | MEG-80 | **Get Daily Health Statistics** returns HealthKit's merged day totals. It excludes samples that end after the read cutoff, splits samples that cross midnight, and leaves upload state unchanged. |
-| `meg81` | MEG-81 | Running **Sync Now in Background** from Shortcuts uploads without opening the app, and **Get Last Sync Status** returns the last finished sync. On a locked iPhone, iOS requires authentication and HealthSync sends nothing (guided step). |
+| `meg81` | MEG-81, MEG-155 | Running **Sync Now in Background** from Shortcuts uploads without opening the app, and **Get Last Sync Status** returns the last finished sync. On a locked iPhone, the action runs without authentication, reads no new Apple Health data, and records the run; the new sample uploads after unlock (guided step). |
 | `meg84` | MEG-84 | With routes off, the export has one workout and no route. With routes on, it sends one route with 4 synthetic points. Cleanup removes the fixture. |
 | `meg82` | MEG-82 | With the app left open, the hourly in-app timer runs and automatic upload works. With the app in the background, iOS wakes it and fresh samples upload. `--timer-seconds 120` is a fast mode: it shortens the timer (device-check builds only) and toggles the app between background and foreground to verify that scene transitions no longer postpone the timer. |
 | `all` | all | Build, install, setup, then `meg80`, `meg81`, `meg84`, `meg82` (about 4–5 hours), then cleanup. |
@@ -60,6 +60,6 @@ results and `receiver-events.jsonl`. The exit code is 0 only if every check pass
 - iOS decides when background work runs. A MEG-82 background window with no wake is INCONCLUSIVE, not
   FAIL. Hourly delivery is never guaranteed.
 - The phone stays unlocked during MEG-82, so HealthKit data is readable. Locked behavior is covered
-  only by the guided MEG-81 step.
+  only by the guided MEG-155 step of `meg81`.
 - `cleanup` removes the tagged fixtures and turns automatic sync off. Uninstall HealthSync afterwards
   to discard the run's token.

@@ -710,7 +710,9 @@ enum DeviceCheckHooks {
     }
 
     private static func syncNowInProcess(appState: AppState) async -> [String: Any] {
-        let outcome = await appState.syncNow(requiresReadableHealthData: true)
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
         return [
             "outcome": outcome.dialogMessage,
             "note": "In-process call, not a Shortcuts invocation"
