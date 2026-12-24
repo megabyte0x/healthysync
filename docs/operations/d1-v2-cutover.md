@@ -15,26 +15,41 @@
 
 ## Before month 1
 
-1. **Deploy from `main`, after the Dodo deploy.** Production runs `main`: version 946f3c48 since December 20, per MEG-149 and MEG-150. Versions 293da5fb (PR 53) and earlier no longer start, because the stub database they bind was deleted. Merge the v2 branch into `main` only after PR 60's Dodo checkout has been deployed and checked on its own. Each change can then be watched and rolled back separately. The Dodo deploy applies directory migration `0004_dodo_license_redemption.sql`; v2 adds `0005_shard_schema.sql`, and the two don't touch the same tables. Confirm the live Worker version first, as [cloudflare-shards.md](cloudflare-shards.md) requires.
+1. **Deploy from `main`.** Production runs `main`: version 946f3c48 since December 20, per MEG-149 and MEG-150, and dd4f8901 since the Dodo deploy on December 24 at 05:26 UTC. Versions 293da5fb (PR 53) and earlier no longer start, because the stub database they bind was deleted. The Dodo deploy applied directory migration `0004_dodo_license_redemption.sql` at 05:07 UTC, so v2 no longer waits on it. v2 adds `0005_shard_schema.sql`, which only adds two columns with defaults to `shards`. Confirm the live Worker version first, as [cloudflare-shards.md](cloudflare-shards.md) requires.
+   - **If PR 68 (deploy on push to `main`) is merged, merging v2 is the deploy.** The workflow tests, applies pending migrations to `DIRECTORY`, `SHARD_1` and `SHARD_2` (here only directory `0005`), deploys and checks `/health`. So merge v2 only when you are ready to deploy it, watch the Action, then smoke-test. Until a v2 shard is registered, the new code behaves exactly like v1.
+   - **If PR 68 is not merged,** merging changes nothing in Cloudflare. Deploy by hand: apply directory `0005`, then `wrangler deploy`.
+   - Either order of PR 68 and v2 works. Merging PR 68 first lets its first run prove itself with nothing to apply.
 2. **Read the dashboard** (Workers & Pages, then D1, then Metrics, and Billing):
-   - The billing renewal day.
-   - Rows written so far this billing month.
-   - Rows written in a normal month without moves.
+   - The billing renewal day. Still unknown on December 24: the subscriptions endpoint refused the token, so read it in Billing.
+   - Rows written so far this billing month. About 59M in calendar December, mostly the December 16 to 18 moves.
+   - Rows written in a normal month without moves. About 0.2M to 0.9M a day since then, near 0.4M on average, so about 12M a month.
    - Storage per database.
-   If normal months write more than about 20M rows, plan three months instead of two (split SHARD_1 across months 2 and 3).
+   Normal months write about 12M rows, under the 20M limit, so two months is enough. Plan three (split SHARD_1 across months 2 and 3) only if that climbs past about 20M.
 3. **Rehearse locally** with `npm --prefix cloudflare test`.
+
+## Rows read
+
+Since December 20, SHARD_2 has read about 630M rows a day (about 19B a month; 25B are included). December 20 is when the original database, emptied by the December 16 to 18 moves, left the Worker (PR 61), so this is most likely the old database's read traffic landing on SHARD_2, not new traffic. v2 does not change it: v2 reads the same number of rows per request as v1 (the tests measure 606k against 604k on the same data). The reads come from how the agent route works, on either schema:
+
+- `GET /api/agent/health-data` recomputes summaries by scanning every row in the asked range, up to 300,000 rows, each with a lookup into `sync_batches`. The result is cached only in one Worker instance's memory, and any upload clears it, so most calls miss.
+- Each of its three lists pages with `OFFSET` (up to 100,000) and selects the page twice to check it, so later pages read every row before them.
+- The catalog reads up to 5,000 rows from each of three tables.
+
+One call on a large workspace can read close to a million rows, so several hundred agent calls a day reach SHARD_2's level. The `healthsync_capacity` log line on each request (route, `summaryRows`, cache hits and misses) shows which route it is. The moves themselves add only tens of millions of reads in all.
 
 ## Month 1: SHARD_2 (start on the renewal day)
 
 Run from the reviewed release, with the operator config described in [cloudflare-shards.md](cloudflare-shards.md) plus the new binding.
 
-1. Create the v2 database. Add it to `cloudflare/wrangler.jsonc` as `SHARD_V2_1` with `"migrations_dir": "migrations-v2"`.
+1. Create the v2 database and apply its schema by hand, before any change that binds it reaches `main`. Then add it to `cloudflare/wrangler.jsonc` as `SHARD_V2_1` with `"migrations_dir": "migrations-v2"`.
 
    ```sh
    "$wrangler" d1 create healthsync-shard-v2-1 --location enam
    "$wrangler" d1 migrations apply SHARD_V2_1 --config "$cfg" --remote
-   "$wrangler" d1 migrations apply DIRECTORY --config "$cfg" --remote   # applies 0005 only
+   "$wrangler" d1 migrations apply DIRECTORY --config "$cfg" --remote   # 0005, if not applied yet
    ```
+
+   With PR 68 merged, put the binding and `SHARD_V2_1` in the workflow's migration loop (`for db in DIRECTORY SHARD_1 SHARD_2 SHARD_V2_1`) in the same pull request. Merging that pull request deploys the Worker with the binding, which is step 3.
 
 2. Register the v2 shard, send new workspaces to it, and mark SHARD_2 as draining. New workspaces then never write v1 rows. While SHARD_2 drains, each request on it adds and removes one directory row, a few written rows per request, so drain it only while its moves run.
 
@@ -44,7 +59,7 @@ Run from the reviewed release, with the operator config described in [cloudflare
    UPDATE shards SET draining=1 WHERE binding='SHARD_2';
    ```
 
-3. Deploy the Worker. Smoke-test a synthetic workspace: provision, upload, read and summaries.
+3. Deploy the Worker (with PR 68 merged, the merge in step 1 did this). Smoke-test a synthetic workspace: provision, upload, read and summaries.
 4. List SHARD_2's workspaces into a plan file, one `WORKSPACE SHARD_V2_1` per line:
 
    ```sql
@@ -69,7 +84,7 @@ Run from the reviewed release, with the operator config described in [cloudflare
    UPDATE shards SET draining=0,writable=0,provision=0 WHERE binding='SHARD_2';
    ```
 
-   Then remove the SHARD_2 binding, deploy, and run `"$wrangler" d1 delete healthsync-shard-2`.
+   Then remove the SHARD_2 binding, deploy, and run `"$wrangler" d1 delete healthsync-shard-2`. With PR 68 merged, take `SHARD_2` out of the workflow's migration loop in the same pull request that removes the binding. Otherwise every later deploy stops at the migration step; production stays on the last good version, but nothing new ships.
 
 ## Month 2: SHARD_1
 
@@ -79,5 +94,5 @@ The same steps with SHARD_1: mark it draining, move its workspaces (about 23M to
 
 - **Before a workspace flips:** run `abort-v2 WORKSPACE`. The workspace stays on its source, and its partial copy is removed from the v2 shard. Removing the copy writes rows.
 - **After a flip:** new uploads go only to v2. Flipping back would lose them, so roll forward. The source keeps its copy until you delete the database.
-- **Worker rollback:** once any workspace is on a v2 shard, roll the Worker back only to a version that includes v2. An older version would read the v2 shard as v1 and fail for those workspaces.
+- **Worker rollback:** once any workspace is on a v2 shard, roll the Worker back only to a version that includes v2. An older version would read the v2 shard as v1 and fail for those workspaces. With PR 68 merged, a revert of the v2 merge on `main` would deploy such an older version, so never revert it once a workspace has moved; roll back in the Cloudflare dashboard to a v2-aware version instead.
 - **Stop conditions:** a checksum mismatch, `Unconvertible row`, undrained requests or a route mismatch. Each stops the move with the workspace still served from its source.
