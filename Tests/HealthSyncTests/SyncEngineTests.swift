@@ -2134,7 +2134,7 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-private final class MemoryKeychain: TokenProviding {
+final class MemoryKeychain: TokenProviding {
     var tokens: [UUID: String] = [:]
     var uploadAuthorizationKey: String?
     var hostedIngestToken: String?
@@ -2815,7 +2815,7 @@ final class StorageOptInAppStateTests: XCTestCase {
         XCTAssertEqual(NetworkRecordingURLProtocol.requests.count, 1)
     }
 
-    func testSelectingHostedDraftAndChangingFrequencyNeverUploadsToHosted() async throws {
+    func testOpeningPlansAndChangingFrequencyNeverUploadsToHosted() async throws {
         let url = databaseURL()
         let store = try SQLiteLocalStore(url: url)
         try await store.saveSettings(
@@ -2829,17 +2829,15 @@ final class StorageOptInAppStateTests: XCTestCase {
         let appState = makeAppState(databaseURL: url, keychain: keychain)
         await appState.bootstrap()
 
-        var modeDraft: StorageMode?
-        let menu = SettingsStorageModeMenu(
-            appState: appState, draft: Binding(get: { modeDraft }, set: { modeDraft = $0 })
-        )
-        menu.select(.hostedHealthSync)
+        // Opening the plans is only a look at HealthSync storage. It changes no destination.
+        let navigator = AppNavigator(tab: .settings)
+        navigator.push(.plans, isSettingUp: false)
         _ = await appState.syncIncremental()
         await appState.sceneDidBecomeActive()
         await appState.setSyncFrequency(.dailyBestEffort)
         await appState.performBackgroundSync()
 
-        XCTAssertEqual(modeDraft, .hostedHealthSync)
+        XCTAssertEqual(navigator.settingsPath, [.plans])
         XCTAssertEqual(
             NetworkRecordingURLProtocol.requests, ["https://mine.example/api/apple-health/sync"]
         )

@@ -970,16 +970,6 @@ final class AppSettingsHostedEndpointTests: XCTestCase {
     }
 }
 
-final class OnboardingStorageDisclosureTests: XCTestCase {
-    func testDisclosureSaysNothingLeavesThePhoneBeforeADestinationIsChosen() {
-        XCTAssertEqual(
-            OnboardingStorageDisclosure.message,
-            "Nothing leaves your iPhone until you choose where it goes: your own backend or "
-                + "hosted HealthSync storage."
-        )
-    }
-}
-
 final class HealthKitTypeRegistryTests: XCTestCase {
     func testRegistryIncludesRepresentativeHealthKitQuantityCategoryAndWorkoutTypes() {
         XCTAssertNotNil(HealthKitTypeRegistry.objectType(for: .bloodGlucose))
@@ -1079,40 +1069,6 @@ final class HealthKitManagerErrorTests: XCTestCase {
     }
 }
 
-final class HealthPermissionPromptPresentationTests: XCTestCase {
-    func testShowsConnectActionWhenHealthPermissionsAreMissing() {
-        let presentation = HealthPermissionPromptPresentation(
-            permissionSummary: "Not requested",
-            lastError: nil,
-            isBusy: false
-        )
-
-        XCTAssertTrue(presentation.shouldShowConnectAction)
-        XCTAssertEqual(presentation.connectButtonTitle, "Continue")
-        XCTAssertFalse(presentation.isConnectButtonDisabled)
-    }
-
-    func testShowsConnectActionWhenSyncHitAuthorizationNotDetermined() {
-        let presentation = HealthPermissionPromptPresentation(
-            permissionSummary: "Requested",
-            lastError: HealthKitManagerError.authorizationNotDetermined.errorDescription,
-            isBusy: false
-        )
-
-        XCTAssertTrue(presentation.shouldShowConnectAction)
-    }
-
-    func testHidesConnectActionWhenPermissionsAreAlreadyRequested() {
-        let presentation = HealthPermissionPromptPresentation(
-            permissionSummary: "Requested",
-            lastError: nil,
-            isBusy: false
-        )
-
-        XCTAssertFalse(presentation.shouldShowConnectAction)
-    }
-}
-
 final class HealthActionFeedbackTests: XCTestCase {
     func testPermissionSuccessMessageAcknowledgesCompletion() {
         XCTAssertEqual(
@@ -1130,23 +1086,6 @@ final class HealthActionFeedbackTests: XCTestCase {
             HealthActionFeedback.syncCompleted.message,
             "The last 24 hours were synced successfully."
         )
-    }
-}
-
-final class DashboardMetricDateFormatterTests: XCTestCase {
-    func testDisplayValueUsesShortReadableDateForCompactMetricCards() throws {
-        let timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Kolkata"))
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let date = try XCTUnwrap(
-            calendar.date(from: DateComponents(year: 2026, month: 6, day: 2, hour: 4, minute: 27))
-        )
-
-        XCTAssertEqual(
-            DashboardMetricDateFormatter.displayValue(for: date, timeZone: timeZone),
-            "2 Jun, 4:27 AM"
-        )
-        XCTAssertEqual(DashboardMetricDateFormatter.displayValue(for: nil), "Never")
     }
 }
 
@@ -1209,70 +1148,17 @@ final class DevelopmentKeychainBypassTests: XCTestCase {
     }
 }
 
-final class HealthPermissionSettingsPresentationTests: XCTestCase {
-    func testNotRequestedStateOffersAppleHealthApproval() {
-        let presentation = HealthPermissionSettingsPresentation(
-            permissionSummary: "Not requested",
-            isBusy: false
-        )
-
-        XCTAssertEqual(presentation.approvalButtonTitle, "Continue")
-        XCTAssertEqual(presentation.approvalButtonSystemImage, "heart.text.square.fill")
-        XCTAssertFalse(presentation.isApprovalButtonDisabled)
-        XCTAssertFalse(presentation.showsSettingsButton)
-    }
-
-    func testAlreadyRequestedStateOffersApprovalRetryAndSettingsRecovery() {
-        let presentation = HealthPermissionSettingsPresentation(
-            permissionSummary: "Requested",
-            isBusy: false
-        )
-
-        XCTAssertEqual(presentation.approvalButtonTitle, "Continue")
-        XCTAssertTrue(presentation.showsSettingsButton)
-        XCTAssertEqual(presentation.settingsButtonTitle, "Open iPhone Settings")
-    }
-}
-
-final class SettingsOverviewPresentationTests: XCTestCase {
-    func testCustomBackendSummaryShowsTokenAndSelectionState() {
-        let presentation = SettingsOverviewPresentation(
-            storageMode: .customBackend,
-            permissionSummary: "Requested",
-            selectedHealthDataCount: 8,
-            totalHealthDataCount: 12,
-            hasStoredUploadToken: false
-        )
-
-        XCTAssertEqual(presentation.storageLabel, "Custom backend")
-        XCTAssertEqual(presentation.permissionLabel, "Apple Health ready")
-        XCTAssertEqual(presentation.healthDataSummary, "8 of 12 selected")
-        XCTAssertEqual(presentation.tokenLabel, "Token needed")
-    }
-
-    func testHostedStorageSummaryShowsManagedDestinationAndSavedToken() {
-        let presentation = SettingsOverviewPresentation(
-            storageMode: .hostedHealthSync,
-            permissionSummary: "Unavailable",
-            selectedHealthDataCount: 12,
-            totalHealthDataCount: 12,
-            hasStoredUploadToken: true
-        )
-
-        XCTAssertEqual(presentation.storageLabel, "Hosted storage")
-        XCTAssertEqual(presentation.permissionLabel, "Apple Health unavailable")
-        XCTAssertEqual(presentation.healthDataSummary, "12 of 12 selected")
-        XCTAssertEqual(presentation.tokenLabel, "Token saved")
-    }
-}
-
 final class InitialAppTabTests: XCTestCase {
     func testDebugLaunchArgumentCanOpenSettingsForUiVerification() {
         XCTAssertEqual(
             InitialAppTab.resolve(arguments: ["HealthSync", "-HealthSyncOpenSettings"]),
             .settings
         )
-        XCTAssertEqual(InitialAppTab.resolve(arguments: ["HealthSync"]), .dashboard)
+        XCTAssertEqual(
+            InitialAppTab.resolve(arguments: ["HealthSync", "-HealthSyncOpenActivity"]),
+            .activity
+        )
+        XCTAssertEqual(InitialAppTab.resolve(arguments: ["HealthSync"]), .home)
     }
 }
 
@@ -1281,7 +1167,10 @@ final class SupportDevelopmentPromptTests: XCTestCase {
         let prompt = SupportDevelopmentPrompt.current
 
         XCTAssertEqual(prompt.paymentMethodLabel, "ZEC")
-        XCTAssertEqual(prompt.message, "Support continued HealthSync development with ZEC.")
+        XCTAssertEqual(
+            prompt.message,
+            "Send ZEC to help pay for continued development. It doesn’t unlock anything."
+        )
         XCTAssertFalse(prompt.message.contains("$"))
         XCTAssertFalse(prompt.message.contains("10"))
         XCTAssertEqual(
@@ -1290,108 +1179,6 @@ final class SupportDevelopmentPromptTests: XCTestCase {
                 + "5xnmmwclm77jv9ljkhdefrvzc6pgehc63rcnmylqlxt0fmz55t6wdp6dyk5w2hzx06hs93xu"
                 + "n5smexvwn04ju4ppy54gx477ftequajh0t"
         )
-    }
-}
-
-final class HostedStorageSetupPresentationTests: XCTestCase {
-    func testCreatingStateShowsProgressAndDisablesCreateButton() {
-        let presentation = HostedStorageSetupPresentation(
-            isBusy: true,
-            backendURL: "https://api.example.com",
-            lastError: nil,
-            hostedAgentEndpoint: nil,
-            hostedAgentToken: "",
-            hasStoredUploadToken: false
-        )
-
-        XCTAssertEqual(presentation.createButtonTitle, "Creating Hosted Storage...")
-        XCTAssertEqual(presentation.progressMessage, "Creating hosted storage...")
-        XCTAssertTrue(presentation.isCreateButtonDisabled)
-        XCTAssertNil(presentation.feedbackMessage)
-    }
-
-    func testHostedSetupDoesNotRequireManualBackendURL() {
-        let presentation = HostedStorageSetupPresentation(
-            isBusy: false,
-            backendURL: "",
-            lastError: nil,
-            hostedAgentEndpoint: nil,
-            hostedAgentToken: "",
-            hasStoredUploadToken: false
-        )
-
-        XCTAssertFalse(presentation.isCreateButtonDisabled)
-        XCTAssertNil(presentation.feedbackMessage)
-        XCTAssertEqual(presentation.feedbackKind, .none)
-    }
-
-    func testProvisioningErrorIsVisibleToTheUser() {
-        let presentation = HostedStorageSetupPresentation(
-            isBusy: false,
-            backendURL: "https://api.example.com",
-            lastError: "Network unavailable or server temporarily unavailable.",
-            hostedAgentEndpoint: nil,
-            hostedAgentToken: "",
-            hasStoredUploadToken: false
-        )
-
-        XCTAssertEqual(
-            presentation.feedbackMessage, "Network unavailable or server temporarily unavailable."
-        )
-        XCTAssertEqual(presentation.feedbackKind, .error)
-        XCTAssertFalse(presentation.isCreateButtonDisabled)
-    }
-
-    func testReadyStateShowsHostedStorageSuccess() {
-        let presentation = HostedStorageSetupPresentation(
-            isBusy: false,
-            backendURL: "https://api.example.com",
-            lastError: nil,
-            hostedAgentEndpoint: "https://api.example.com/api/agent/health-data",
-            hostedAgentToken: "",
-            hasStoredUploadToken: true
-        )
-
-        XCTAssertEqual(presentation.feedbackMessage, "Hosted storage is ready.")
-        XCTAssertEqual(presentation.feedbackKind, .success)
-        XCTAssertEqual(presentation.createButtonTitle, "Hosted Storage Created")
-        XCTAssertEqual(presentation.createButtonSystemImage, "checkmark.circle")
-        XCTAssertTrue(presentation.isCreateButtonDisabled)
-    }
-
-    func testExistingHostedStorageWithoutUploadTokenOffersRepairAction() {
-        let presentation = HostedStorageSetupPresentation(
-            isBusy: false,
-            backendURL: "https://api.example.com",
-            lastError: nil,
-            hostedAgentEndpoint: "https://api.example.com/api/agent/health-data",
-            hostedAgentToken: "agent-token",
-            hasStoredUploadToken: false
-        )
-
-        XCTAssertEqual(
-            presentation.feedbackMessage,
-            "Hosted storage needs refresh before uploads can reach the agent endpoint."
-        )
-        XCTAssertEqual(presentation.feedbackKind, .info)
-        XCTAssertEqual(presentation.createButtonTitle, "Refresh Hosted Storage")
-        XCTAssertEqual(presentation.createButtonSystemImage, "arrow.clockwise")
-        XCTAssertFalse(presentation.isCreateButtonDisabled)
-    }
-
-    func testReadyHostedStorageOffersResetAction() {
-        let presentation = HostedStorageSetupPresentation(
-            isBusy: false,
-            backendURL: "https://api.example.com",
-            lastError: nil,
-            hostedAgentEndpoint: "https://api.example.com/api/agent/health-data",
-            hostedAgentToken: "agent-token",
-            hasStoredUploadToken: true
-        )
-
-        XCTAssertTrue(presentation.showsResetButton)
-        XCTAssertEqual(presentation.resetButtonTitle, "Reset Hosted Storage")
-        XCTAssertFalse(presentation.isResetButtonDisabled)
     }
 }
 

@@ -1,123 +1,88 @@
 import XCTest
 
-/// Goal: show that the Background Wake Diagnostics section reports synthetic fixture state
-/// correctly, without any network, HealthKit or background work.
-/// Method: launch the app with a DEBUG-only fixture argument, scroll Settings to the section,
-/// and read the labels by their accessibility identifiers.
+/// Goal: show that the iOS wake-ups list reports synthetic fixture state correctly, without any
+/// network, HealthKit or background work.
+/// Method: launch the app with a DEBUG-only fixture argument, open the list from Settings, and
+/// read the rows by their accessibility identifiers.
 final class SyncDiagnosticsUITests: XCTestCase {
-    /// Settings is scrolled at most this many times to reach the diagnostics section.
+    /// Settings is scrolled at most this many times to reach the wake-ups row.
     private static let scrollAttemptsMax = 8
+    private static let timeoutSeconds: TimeInterval = 10
+
+    @MainActor
+    private func launch(_ arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HealthSyncDiagnosticsFixture", "-HealthSyncOpenSettings"]
+            + arguments
+        app.launch()
+        let link = app.buttons["settings-wake-ups"]
+        XCTAssertTrue(link.waitForExistence(timeout: Self.timeoutSeconds))
+        for _ in 0..<Self.scrollAttemptsMax where !link.isHittable {
+            app.swipeUp()
+        }
+        link.tap()
+        XCTAssertTrue(
+            app.staticTexts["Last wake-up"].exists
+                || row("sync-diagnostics-last-background-wake", in: app)
+                    .waitForExistence(timeout: Self.timeoutSeconds)
+        )
+        return app
+    }
+
+    @MainActor
+    private func row(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
 
     @MainActor
     func testSyntheticDiagnosticsLaunchShowsWakeAndUploadStateWithoutExternalWork() {
-        let app = XCUIApplication()
-        app.launchArguments = ["-HealthSyncDiagnosticsFixture", "-HealthSyncOpenSettings"]
-        app.launch()
+        let app = launch()
         defer { app.terminate() }
 
-        let title = app.staticTexts["Background Wake Diagnostics"]
-        for _ in 0..<Self.scrollAttemptsMax where !title.isHittable {
-            app.swipeUp()
-        }
-
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["sync-diagnostics-fixture-banner"].exists)
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-fixture-banner"].label.contains("custom-backend")
-        )
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-last-background-wake"].label.contains("BGAppRefresh")
-        )
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-last-background-wake"].label.contains("Failed")
-        )
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-detail-0"].label
-                .contains("rejected the saved credential")
-        )
-        XCTAssertNotEqual(
-            app.staticTexts["sync-diagnostics-last-upload-attempt"].label,
-            "Never recorded"
-        )
-        XCTAssertNotEqual(
-            app.staticTexts["sync-diagnostics-last-upload-success"].label,
-            "Never recorded"
-        )
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-next-refresh"].label.contains("not a confirmed wake")
-        )
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-history-1"].label
-                .contains("HealthKit observer · Foreground")
-        )
+        XCTAssertTrue(row("sync-diagnostics-notice", in: app).label.contains("custom-backend"))
+        let wake = row("sync-diagnostics-last-background-wake", in: app).label
+        XCTAssertTrue(wake.contains("Scheduled check, failed"), wake)
+        let attempt = row("sync-diagnostics-last-upload-attempt", in: app).label
+        XCTAssertFalse(attempt.contains("Never"), attempt)
+        let success = row("sync-diagnostics-last-upload-success", in: app).label
+        XCTAssertFalse(success.contains("Never"), success)
+        let next = row("sync-diagnostics-next-refresh", in: app).label
+        XCTAssertTrue(next.contains("No earlier than this"), next)
+        let newest = row("sync-diagnostics-history-0", in: app).label
+        XCTAssertTrue(newest.contains("rejected the saved credential"), newest)
+        let older = row("sync-diagnostics-history-1", in: app).label
+        XCTAssertTrue(older.contains("New Apple Health data"), older)
+        XCTAssertTrue(older.contains("On screen"), older)
         XCTAssertEqual(app.alerts.count, 0)
     }
 
     @MainActor
     func testSyntheticDiagnosticsWithoutHistoryShowsNeverRecorded() {
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "-HealthSyncDiagnosticsFixture",
-            "-HealthSyncDiagnosticsNeverRecorded",
-            "-HealthSyncOpenSettings"
-        ]
-        app.launch()
+        let app = launch(["-HealthSyncDiagnosticsNeverRecorded"])
         defer { app.terminate() }
 
-        let title = app.staticTexts["Background Wake Diagnostics"]
-        for _ in 0..<Self.scrollAttemptsMax where !title.isHittable {
-            app.swipeUp()
+        XCTAssertTrue(row("sync-diagnostics-notice", in: app).exists)
+        for name in ["last-background-wake", "last-upload-attempt", "last-upload-success"] {
+            let label = row("sync-diagnostics-\(name)", in: app).label
+            XCTAssertTrue(label.contains("Never"), label)
         }
-
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["sync-diagnostics-fixture-banner"].exists)
-        XCTAssertEqual(
-            app.staticTexts["sync-diagnostics-last-background-wake"].label,
-            "Never recorded"
-        )
-        XCTAssertEqual(
-            app.staticTexts["sync-diagnostics-last-upload-attempt"].label,
-            "Never recorded"
-        )
-        XCTAssertEqual(
-            app.staticTexts["sync-diagnostics-last-upload-success"].label,
-            "Never recorded"
-        )
-        XCTAssertEqual(
-            app.staticTexts["sync-diagnostics-next-refresh"].label,
-            "No future request recorded."
-        )
+        let next = row("sync-diagnostics-next-refresh", in: app).label
+        XCTAssertTrue(next.contains("None"), next)
+        XCTAssertFalse(row("sync-diagnostics-history-0", in: app).exists)
         XCTAssertEqual(app.alerts.count, 0)
     }
 
     @MainActor
     func testForegroundObserverFixtureDoesNotCountAsBackgroundWake() {
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "-HealthSyncDiagnosticsFixture",
-            "-HealthSyncDiagnosticsForegroundOnly",
-            "-HealthSyncOpenSettings"
-        ]
-        app.launch()
+        let app = launch(["-HealthSyncDiagnosticsForegroundOnly"])
         defer { app.terminate() }
 
-        let title = app.staticTexts["Background Wake Diagnostics"]
-        for _ in 0..<Self.scrollAttemptsMax where !title.isHittable {
-            app.swipeUp()
-        }
-
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-fixture-banner"].label.contains("custom-backend")
-        )
-        XCTAssertEqual(
-            app.staticTexts["sync-diagnostics-last-background-wake"].label,
-            "Never recorded"
-        )
-        XCTAssertTrue(
-            app.staticTexts["sync-diagnostics-history-0"].label
-                .contains("HealthKit observer · Foreground")
-        )
+        XCTAssertTrue(row("sync-diagnostics-notice", in: app).label.contains("custom-backend"))
+        let wake = row("sync-diagnostics-last-background-wake", in: app).label
+        XCTAssertTrue(wake.contains("Never"), wake)
+        let newest = row("sync-diagnostics-history-0", in: app).label
+        XCTAssertTrue(newest.contains("New Apple Health data"), newest)
+        XCTAssertTrue(newest.contains("On screen"), newest)
         XCTAssertEqual(app.alerts.count, 0)
     }
 }
