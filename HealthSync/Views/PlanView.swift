@@ -4,11 +4,13 @@ struct PlanView: View {
     @Environment(\.openURL) private var openURL
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var catalog: HostedPlanCatalog
+    @State private var hasAsked = false
 
     private var state: HostedPlanState { appState.planState }
 
     var body: some View {
-        let presentation = PlanPresentation(state: state)
+        let presentation = state == .unknown && !hasAsked
+            ? PlanPresentation.checking : PlanPresentation(state: state)
 
         HealthPage(field: presentation.field) {
             HealthHeadline(title: presentation.title, detail: presentation.detail)
@@ -30,8 +32,9 @@ struct PlanView: View {
         }
         .healthScreenTitle("Plan")
         .task {
-            await catalog.load()
             await appState.refreshHostedBillingStatus()
+            hasAsked = true
+            await catalog.load()
         }
         .onDisappear { appState.billingFeedback = nil }
     }
@@ -94,8 +97,12 @@ struct PlanView: View {
     /// The token manages a plan bought on the web. Apple's rules keep any hint about buying on
     /// the web out of most countries, so elsewhere it shows only beside such a plan.
     private var showsBillingToken: Bool {
-        if state.seller == .web { return true }
-        return state.seller == nil && catalog.layout.showsWebLink
+        // A plan that ended or waits for a payment still names who sold it.
+        switch appState.hostedBillingStatus?.billingProvider {
+        case "apple": return false
+        case "dodo": return true
+        default: return catalog.layout.showsWebLink
+        }
     }
 
     private var coverage: some View {

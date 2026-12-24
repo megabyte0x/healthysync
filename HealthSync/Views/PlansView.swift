@@ -24,6 +24,11 @@ struct PlansView: View {
                         + "Your own server stays free."
                 )
                 planChoice
+                if appState.settings.storageMode == .customBackend {
+                    planNotice(HealthNotice(
+                        kind: .plain, message: DestinationCopy.planMovesUploads
+                    ))
+                }
                 feedback
                 buttons
                 explanation
@@ -72,6 +77,7 @@ struct PlansView: View {
         if !appState.isBillingBusy {
             if let feedback = appState.billingFeedback {
                 planNotice(HealthNotice(feedback: feedback))
+                    .accessibilityIdentifier("plans-feedback")
             } else if let message = appState.lastError {
                 planNotice(HealthNotice(kind: .failure, message: message))
             }
@@ -82,7 +88,6 @@ struct PlansView: View {
         notice
             .padding(.horizontal, 20)
             .padding(.bottom, 10)
-            .accessibilityIdentifier("plans-feedback")
     }
 
     private var buttons: some View {

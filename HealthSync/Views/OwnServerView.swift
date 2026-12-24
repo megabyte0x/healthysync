@@ -8,6 +8,7 @@ struct OwnServerView: View {
     /// The address of the last test upload that the server accepted.
     @State private var acceptedAddress: String?
     @State private var failure: String?
+    @State private var testFeedback: HealthActionFeedback?
     @State private var isConfirmingHosted = false
 
     private var isSettingUp: Bool { appState.shouldShowOnboarding }
@@ -54,10 +55,16 @@ struct OwnServerView: View {
         .healthScreenTitle("Your own server")
         .navigationBarBackButtonHidden(isSettingUp && isWorking)
         .alert("Send to HealthSync storage?", isPresented: $isConfirmingHosted) {
-            Button("Use HealthSync storage") { Task { await appState.useHostedStorage() } }
+            Button("Use HealthSync storage") { Task { await useHostedStorage() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(DestinationCopy.moveToHosted)
+        }
+        .onAppear { appState.backendFeedback = nil }
+        .onDisappear {
+            // Another screen would show this screen's problem as its own.
+            if failure != nil { appState.lastError = nil }
+            appState.backendFeedback = nil
         }
         .task { await appState.refreshHostedBillingStatus() }
     }
@@ -97,6 +104,14 @@ struct OwnServerView: View {
                 .buttonStyle(.health)
                 .disabled(!canSave)
                 .accessibilityIdentifier("onboarding-own-backend-save-test")
+            Button("Test without saving") { Task { await testOnly() } }
+                .buttonStyle(.health(.text))
+                .disabled(isWorking)
+                .accessibilityIdentifier("test-own-server-button")
+            if let testFeedback {
+                HealthNotice(feedback: testFeedback)
+                    .accessibilityIdentifier("backend-feedback")
+            }
             Link("Setup guide", destination: HealthSyncLinks.ownServerGuide)
                 .buttonStyle(.health(.outline))
         }
@@ -147,9 +162,22 @@ struct OwnServerView: View {
         }
     }
 
+    /// Sends a test upload to the typed address and leaves the destination as it is.
+    private func testOnly() async {
+        testFeedback = nil
+        await appState.testConnection(backendURL: address, tokenDraft: tokenDraft)
+        testFeedback = appState.backendFeedback
+    }
+
+    private func useHostedStorage() async {
+        guard await !appState.useHostedStorage() else { return }
+        failure = appState.lastError ?? "Another action is running. Try again."
+    }
+
     private func saveAndTest() async {
         let testedAddress = address
         failure = nil
+        testFeedback = nil
         acceptedAddress = nil
         let isSaved = await appState.useOwnBackend(
             backendURL: testedAddress, tokenDraft: tokenDraft

@@ -4,6 +4,8 @@ import SwiftUI
 struct HostedStorageView: View {
     @EnvironmentObject private var appState: AppState
     @State private var isConfirmingReset = false
+    @State private var isResetting = false
+    @State private var resetFeedback: HealthActionFeedback?
 
     /// The upload token is gone, for example after the Keychain was cleared.
     private var needsNewStorage: Bool { !appState.hasHostedIngestToken }
@@ -12,29 +14,59 @@ struct HostedStorageView: View {
         HealthPage(field: field) {
             HealthHeadline(title: "HealthSync storage", detail: headlineDetail)
             if needsNewStorage {
-                Button("Set up storage again") { isConfirmingReset = true }
+                Button { isConfirmingReset = true } label: {
+                    HealthBusyLabel(
+                        title: "Set up storage again", busyTitle: "Setting up…",
+                        isBusy: isResetting
+                    )
+                }
                     .buttonStyle(.health)
                     .disabled(appState.isBusy)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 22)
             }
         } content: {
+            if let resetFeedback {
+                HealthSection { HealthNotice(feedback: resetFeedback) }
+                    .accessibilityIdentifier("reset-hosted-storage-feedback")
+            }
             storage
             change
         }
         .healthScreenTitle("HealthSync storage")
-        .alert("Reset HealthSync storage?", isPresented: $isConfirmingReset) {
-            Button("Delete and start again", role: .destructive) {
-                Task { await appState.resetHostedStorage() }
+        .alert(
+            needsNewStorage ? "Set up new storage?" : "Reset HealthSync storage?",
+            isPresented: $isConfirmingReset
+        ) {
+            if needsNewStorage {
+                Button("Set up new storage") { reset() }
+            } else {
+                Button("Delete and start again", role: .destructive) { reset() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("""
-                This deletes the health data in your workspace, makes a new one with a new \
-                agent token, and discards anything still waiting on this iPhone.
-                """)
+            Text(resetWarning)
         }
+        .onAppear { appState.backendFeedback = nil }
+        .onDisappear { appState.backendFeedback = nil }
         .task { await appState.refreshHostedBillingStatus() }
+    }
+
+    private var resetWarning: String {
+        guard needsNewStorage else {
+            return "This deletes the health data in your workspace, makes a new one with a new "
+                + "agent token, and discards anything still waiting on this iPhone."
+        }
+        return "This makes a new, empty workspace with a new agent token, and discards anything "
+            + "still waiting on this iPhone. This iPhone can no longer reach the old workspace."
+    }
+
+    private func reset() {
+        Task {
+            isResetting = true
+            resetFeedback = await appState.feedback { await appState.resetHostedStorage() }
+            isResetting = false
+        }
     }
 
     private var field: HealthField {
@@ -122,7 +154,7 @@ struct HostedStorageView: View {
                 HealthRowDivider()
                 Button { isConfirmingReset = true } label: {
                     HealthRow(
-                        title: "Reset this storage",
+                        title: isResetting ? "Resetting…" : "Reset this storage",
                         detail: "Deletes what’s stored and starts again", icon: "trash",
                         accessory: nil, isDestructive: true
                     )

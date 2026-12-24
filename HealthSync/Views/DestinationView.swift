@@ -4,6 +4,8 @@ enum DestinationCopy {
     static let hostedPlace = "A private workspace we run on Cloudflare in the United States."
     static let ownServer = "You run it and enter its address. "
         + "HealthSync never copies your data anywhere else."
+    static let planMovesUploads = "A plan moves your uploads to HealthSync storage. "
+        + "Anything waiting for your own server won’t be sent there."
     static let moveToHosted = "Your selected data will be kept in a private workspace on "
         + "Cloudflare in the United States. Anything waiting for your own server "
         + "won’t be sent there."

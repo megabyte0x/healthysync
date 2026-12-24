@@ -145,7 +145,7 @@ private struct HomePage: View {
         case .changeFrequency: open(.howOften)
         case .checkAccess: open(.healthAccess)
         case .clearQueue: isConfirmingClearQueue = true
-        case .connectHealth: Task { await appState.connectAppleHealth() }
+        case .connectHealth: Task { await appState.askForHealthAccess() }
         case .startInitialImport: Task { await appState.startInitialImport() }
         case .stop: Task { await appState.stopSync() }
         case .sendQueue: Task { await appState.retryPendingQueue() }
@@ -179,7 +179,7 @@ private struct HomePage: View {
     /// Messages that the headline doesn't already tell.
     @ViewBuilder
     private var notices: some View {
-        if let feedback = appState.homeNotice {
+        if let feedback = appState.homeNotice(under: presentation) {
             HealthSection { HealthNotice(feedback: feedback) }
                 .accessibilityIdentifier("health-action-feedback")
         }
@@ -300,7 +300,10 @@ extension AppState {
 
     var homeSnapshot: HomeSnapshot {
         let isHosted = settings.storageMode == .hostedHealthSync
-        let isRefused = currentErrorMessage == APIClientError.paymentRequired.userMessage
+        let isRefused = isHosted
+            && currentErrorMessage == APIClientError.paymentRequired.userMessage
+        // The server's answer about the plan is newer than a refusal in the log.
+        let needsPlan = hostedBillingStatus.map { !$0.accessAllowed } ?? isRefused
         return HomeSnapshot(
             hasHealthAccess: hasAppleHealthAccess,
             isHealthAvailable: permissionSummary != "Unavailable",
@@ -309,10 +312,10 @@ extension AppState {
             needsInitialImport: shouldOfferInitialImport,
             isSending: canStopSync,
             keepsScreenOn: foregroundSync != nil,
-            needsPlan: isHosted && (!isHostedStorageEntitled || isRefused),
+            needsPlan: isHosted && needsPlan,
             pendingRecordCount: status.pendingRecordCount,
             pendingBatchCount: status.pendingUploadCount,
-            errorMessage: currentErrorMessage,
+            errorMessage: isRefused ? nil : currentErrorMessage,
             failureCategory: currentFailureCategory,
             lastAttemptAt: status.lastAttemptedSyncAt,
             lastSuccessAt: status.lastSuccessfulSyncAt,
@@ -341,10 +344,13 @@ extension AppState {
     }
 
     /// Feedback that Home shows under its headline: whatever the headline doesn't say already.
-    var homeNotice: HealthActionFeedback? {
+    func homeNotice(under presentation: HomePresentation) -> HealthActionFeedback? {
         if let actionFeedback {
+            if actionFeedback.kind == .error {
+                return presentation.explainsFailure ? nil : actionFeedback
+            }
             let isInHeadline = actionFeedback == .syncStopped || actionFeedback == .noSamples
-                || actionFeedback == .syncCompleted || actionFeedback.kind == .error
+                || actionFeedback == .syncCompleted
             return isInHeadline ? nil : actionFeedback
         }
         guard let lastError, lastError != status.lastError else { return nil }

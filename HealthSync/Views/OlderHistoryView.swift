@@ -195,6 +195,15 @@ struct OlderHistoryView: View {
         let hasInterrupted = appState.resumableBackfillRequest != nil
 
         return HealthFooter {
+            if appState.canStopSync {
+                HealthNotice(kind: .plain, message: "Another sync is running. Stop it to start.")
+                Button(appState.isStoppingSync ? "Stopping…" : "Stop that sync") {
+                    Task { await appState.stopSync() }
+                }
+                .buttonStyle(.health(.outline))
+                .disabled(appState.isStoppingSync)
+                .accessibilityIdentifier("stop-sync-button")
+            }
             Button(hasInterrupted ? "Start a new range" : "Keep screen on and send") { start() }
                 .buttonStyle(.health(hasInterrupted ? .outline : .primary))
                 .disabled(range == nil || appState.isBusy || appState.isSavingSettings)

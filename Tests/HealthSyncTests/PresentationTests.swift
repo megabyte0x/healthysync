@@ -92,6 +92,28 @@ final class HomePresentationTests: XCTestCase {
         }
     }
 
+    func testFailedFirstSyncSaysWhyAndOffersTheFirstSyncAgain() {
+        var snapshot = HomeSnapshot(
+            needsInitialImport: true, errorMessage: "It failed.", failureCategory: .backend
+        )
+        XCTAssertEqual(present(snapshot).detail, "It failed.")
+        XCTAssertEqual(present(snapshot).actions, [.startInitialImport])
+        XCTAssertTrue(present(snapshot).explainsFailure)
+
+        snapshot.failureCategory = .authentication
+        snapshot.storageMode = .customBackend
+        XCTAssertEqual(present(snapshot).actions, [.updateToken, .startInitialImport])
+
+        snapshot.needsPlan = true
+        XCTAssertEqual(present(snapshot.hosted).actions, [.seePlans, .useOwnServer])
+    }
+
+    func testSetupStatesLeaveAProblemToTheNoticeBelow() {
+        let home = present(HomeSnapshot(hasHealthAccess: false, errorMessage: "It failed."))
+        XCTAssertEqual(home.actions, [.connectHealth])
+        XCTAssertFalse(home.explainsFailure)
+    }
+
     func testRejectedTokenLeadsToTheRightPlace() {
         var snapshot = HomeSnapshot(
             storageMode: .customBackend, errorMessage: "Rejected.",
@@ -118,6 +140,14 @@ final class HomePresentationTests: XCTestCase {
         XCTAssertEqual(present(snapshot).title, "Nothing new to send")
 
         XCTAssertEqual(present(HomeSnapshot()).title, "Ready to send")
+    }
+}
+
+extension HomeSnapshot {
+    fileprivate var hosted: HomeSnapshot {
+        var snapshot = self
+        snapshot.storageMode = .hostedHealthSync
+        return snapshot
     }
 }
 
@@ -266,12 +296,42 @@ final class HostedPlanTests: XCTestCase {
     }
 
     func testCancelledPlanSaysWhenItEnds() {
-        let state = HostedPlanState(billing(
+        let cancelled = billing(
             .cancelled, allowed: true, provider: "dodo", plan: .hostedMonthly,
             periodEnd: "2027-01-24T00:00:00Z", isEnding: true
-        ))
+        )
+        let state = HostedPlanState(cancelled, now: TestClock.now)
         XCTAssertEqual(state.seller, .web)
         XCTAssertTrue(present(state).detail.contains("won’t renew"))
+
+        // Storage can stay open after the paid time, and the plan still isn't on then.
+        let later = TestClock.now.addingTimeInterval(60 * 86_400)
+        XCTAssertEqual(HostedPlanState(cancelled, now: later), .notNeeded)
+    }
+
+    @MainActor
+    func testRestoreCountsOnlyAPlanThatIsOn() {
+        let appState = AppState(keychain: MemoryKeychain())
+        XCTAssertFalse(
+            appState.reportRestore(status: billing(.unpaid, allowed: true), failure: nil)
+        )
+        XCTAssertEqual(appState.billingFeedback, .noApplePurchase)
+
+        XCTAssertFalse(
+            appState.reportRestore(status: billing(.unpaid, allowed: true), failure: "Refused.")
+        )
+        XCTAssertEqual(appState.billingFeedback, .failure("Refused."))
+
+        let active = billing(.active, allowed: true, provider: "apple", plan: .hostedYearly)
+        XCTAssertTrue(appState.reportRestore(status: active, failure: "Refused."))
+        XCTAssertEqual(appState.billingFeedback?.kind, .success)
+    }
+
+    func testRefusalForAMissingPlanKeepsItsOwnMessage() {
+        XCTAssertEqual(
+            SyncDiagnosticFailureCategory.payment.userMessage,
+            APIClientError.paymentRequired.userMessage
+        )
     }
 
     func testGraceCountsCalendarDays() {
@@ -369,5 +429,14 @@ final class AppNavigatorTests: XCTestCase {
         appState.set(type: .bloodGlucose, enabled: true)
         XCTAssertTrue(appState.hasUnsavedHealthSelection)
         XCTAssertEqual(appState.approvedHealthTypes, approved)
+    }
+
+    func testAskingForAccessAgainNeverSavesUnsavedEdits() async {
+        let appState = AppState(keychain: MemoryKeychain())
+        appState.show(AppStateFixture())
+        appState.settings.selectedTypes = []
+        await appState.askForHealthAccess()
+        XCTAssertEqual(appState.settings.selectedTypes, appState.approvedHealthTypes)
+        XCTAssertFalse(appState.approvedHealthTypes.isEmpty)
     }
 }

@@ -430,8 +430,10 @@ actor SyncEngine {
                 return .authentication
             case .transientFailure(_):
                 return .network
+            case .paymentRequired:
+                return .payment
             case .noStorageDestination, .invalidBackendURL, .missingBackendURL,
-                 .paymentRequired, .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
+                 .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
                 return .backend
             }
         }

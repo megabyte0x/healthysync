@@ -3,6 +3,7 @@ import SwiftUI
 struct WhatLeavesView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var navigator: AppNavigator
+    @State private var failure: String?
 
     private var isSettingUp: Bool { appState.shouldShowOnboarding }
     private var selectedTypes: Set<HealthDataType> { appState.settings.selectedTypes }
@@ -49,6 +50,15 @@ struct WhatLeavesView: View {
                 ) { appState.settings.selectedTypes = preset.types }
                 .accessibilityIdentifier("health-data-preset-\(preset.rawValue)")
             }
+            // Setup needs at least one type; later, none is the way to stop everything at once.
+            if !isSettingUp {
+                HealthRowDivider()
+                HealthChoiceRow(
+                    title: "None", detail: "Stops new records from leaving", value: "0",
+                    isSelected: selectedTypes.isEmpty
+                ) { appState.settings.selectedTypes = [] }
+                .accessibilityIdentifier("health-data-preset-none")
+            }
         }
     }
 
@@ -92,8 +102,8 @@ struct WhatLeavesView: View {
     private var footer: some View {
         if isSettingUp || appState.hasUnsavedHealthSelection {
             HealthFooter {
-                if let feedback = appState.actionFeedback, feedback.kind == .error {
-                    HealthNotice(feedback: feedback)
+                if let failure {
+                    HealthNotice(kind: .failure, message: failure)
                         .accessibilityIdentifier("health-action-feedback")
                 }
                 Button { Task { await save() } } label: {
@@ -129,7 +139,9 @@ struct WhatLeavesView: View {
 
     private func save() async {
         let wasSettingUp = isSettingUp
+        failure = nil
         await appState.connectAppleHealth()
+        if appState.actionFeedback?.kind == .error { failure = appState.actionFeedback?.message }
         if wasSettingUp && !appState.shouldShowOnboarding { navigator.finishSetup() }
     }
 }

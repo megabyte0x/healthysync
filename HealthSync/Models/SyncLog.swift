@@ -59,6 +59,8 @@ enum SyncDiagnosticFailureCategory: String, Codable, CaseIterable, Equatable {
     case network
     case authentication
     case backend
+    /// HealthSync storage asked for a plan.
+    case payment
     case healthKit
     case unknown
 
@@ -67,6 +69,7 @@ enum SyncDiagnosticFailureCategory: String, Codable, CaseIterable, Equatable {
         case .network: "Network"
         case .authentication: "Authentication"
         case .backend: "Backend"
+        case .payment: "Plan"
         case .healthKit: "HealthKit"
         case .unknown: "Unknown"
         }
@@ -79,6 +82,8 @@ enum SyncDiagnosticFailureCategory: String, Codable, CaseIterable, Equatable {
             "The backend rejected the saved credential. Update it in Settings and retry."
         case .backend:
             "The backend could not process the upload. Check its configuration or server logs."
+        case .payment:
+            APIClientError.paymentRequired.userMessage
         case .healthKit:
             "HealthKit could not read the selected data. Check Apple Health permissions."
         case .unknown: "Sync stopped unexpectedly. Try again; no error details were saved."

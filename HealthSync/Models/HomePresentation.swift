@@ -57,6 +57,8 @@ struct HomePresentation: Equatable {
     var firstNote: String?
     var secondNote: String?
     let actions: [HomeAction]
+    /// The headline already tells what went wrong, so no second message is needed.
+    var explainsFailure = false
 
     init(_ snapshot: HomeSnapshot, now: Date = Date(), calendar: Calendar = .current) {
         assert(snapshot.pendingRecordCount >= 0, "A queue never holds a negative count.")
@@ -66,12 +68,14 @@ struct HomePresentation: Equatable {
             self = setup
         } else if snapshot.isSending {
             self = Self.sendingState(snapshot)
-        } else if snapshot.needsInitialImport {
-            self = Self.initialImportState(snapshot)
         } else if snapshot.needsPlan {
             self = Self.planState(snapshot)
+            explainsFailure = true
         } else if let message = snapshot.errorMessage {
             self = Self.failureState(snapshot, message: message, clock: clock)
+            explainsFailure = true
+        } else if snapshot.needsInitialImport {
+            self = Self.initialImportState(snapshot)
         } else if snapshot.pendingBatchCount > 0 {
             self = Self.queueState(snapshot)
         } else {
@@ -240,6 +244,8 @@ extension HomePresentation {
     ) -> HomePresentation {
         assert(!message.isEmpty, "A failure explains itself.")
         let hasQueue = snapshot.pendingBatchCount > 0
+        // The first sync also reads the older records, so it is what a new try has to run.
+        let retry: HomeAction = snapshot.needsInitialImport ? .startInitialImport : .tryAgain
         switch snapshot.failureCategory {
         case .network where hasQueue:
             let time = snapshot.lastAttemptAt.map { " \(clock.sentence(for: $0))" } ?? ""
@@ -248,35 +254,35 @@ extension HomePresentation {
                 detail: "The network dropped\(time). "
                     + "They stay on this iPhone until they’re sent.",
                 stretches: (.flowing, .waiting), secondNote: queueNote(snapshot),
-                actions: [.sendQueue, .clearQueue]
+                actions: [snapshot.needsInitialImport ? retry : .sendQueue, .clearQueue]
             )
         case .authentication:
-            return tokenFailureState(snapshot, clock: clock)
+            return tokenFailureState(snapshot, retry: retry, clock: clock)
         case .healthKit:
             return HomePresentation(
                 field: .stopped, title: "Apple Health couldn’t be read", detail: message,
                 stretches: (.broken, hasQueue ? .waiting : .flowing),
                 secondNote: queueNote(snapshot),
-                actions: [.checkAccess, .tryAgain] + (hasQueue ? [.clearQueue] : [])
+                actions: [.checkAccess, retry] + (hasQueue ? [.clearQueue] : [])
             )
-        case .network, .backend, .unknown, nil:
+        case .network, .backend, .payment, .unknown, nil:
             return HomePresentation(
                 field: .stopped, title: "The last try didn’t go through", detail: message,
                 stretches: (.flowing, .broken), secondNote: queueNote(snapshot),
-                actions: hasQueue ? [.tryAgain, .clearQueue] : [.tryAgain]
+                actions: hasQueue ? [retry, .clearQueue] : [retry]
             )
         }
     }
 
     private static func tokenFailureState(
-        _ snapshot: HomeSnapshot, clock: HomeClock
+        _ snapshot: HomeSnapshot, retry: HomeAction, clock: HomeClock
     ) -> HomePresentation {
         let isHosted = snapshot.storageMode == .hostedHealthSync
         let time = snapshot.lastAttemptAt.map { " \(clock.sentence(for: $0))" } ?? ""
         let nextStep = isHosted
             ? "Open HealthSync storage to set it up again."
             : "Update the token, then send again."
-        var actions: [HomeAction] = [isHosted ? .openDestination : .updateToken, .tryAgain]
+        var actions: [HomeAction] = [isHosted ? .openDestination : .updateToken, retry]
         if snapshot.pendingBatchCount > 0 { actions.append(.clearQueue) }
         return HomePresentation(
             field: .stopped,

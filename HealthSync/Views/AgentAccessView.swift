@@ -3,6 +3,7 @@ import SwiftUI
 struct AgentAccessView: View {
     @EnvironmentObject private var appState: AppState
     @State private var isConfirmingToken = false
+    @State private var feedback: HealthActionFeedback?
 
     private var endpoint: String { Self.trimmed(appState.settings.hostedAgentEndpoint) }
     private var workspaceID: String { Self.trimmed(appState.settings.hostedWorkspaceID) }
@@ -36,7 +37,11 @@ struct AgentAccessView: View {
         }
         .healthScreenTitle("Agent access")
         .alert("Make a new agent token?", isPresented: $isConfirmingToken) {
-            Button("Make a new token") { Task { await appState.refreshHostedAgentToken() } }
+            Button("Make a new token") {
+                Task {
+                    feedback = await appState.feedback { await appState.refreshHostedAgentToken() }
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Agents using the old token lose access at once. Give them the new one.")
@@ -62,7 +67,7 @@ struct AgentAccessView: View {
         if !workspaceID.isEmpty {
             HealthCopyBlock(title: "Workspace ID", value: workspaceID)
         }
-        if let feedback = appState.actionFeedback, feedback.kind == .error {
+        if let feedback {
             HealthNotice(feedback: feedback)
         }
         HealthNotice(

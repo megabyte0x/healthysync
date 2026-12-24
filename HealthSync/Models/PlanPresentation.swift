@@ -19,7 +19,7 @@ enum HostedPlanState: Equatable {
     case ended
     case none
 
-    init(_ billing: HostedBillingStatusResponse?) {
+    init(_ billing: HostedBillingStatusResponse?, now: Date = Date()) {
         guard let billing else {
             self = .unknown
             return
@@ -37,7 +37,8 @@ enum HostedPlanState: Equatable {
             self = .paymentFailed(seller: seller)
         case .grace:
             self = .grace(endsAt: billing.graceEndsAt.flatMap(PlanDates.date(from:)))
-        case .cancelled where billing.accessAllowed && billing.cancelAtPeriodEnd:
+        case .cancelled where billing.accessAllowed && billing.cancelAtPeriodEnd
+            && (periodEnd ?? .distantPast) > now:
             self = .active(
                 seller: seller, plan: billing.planSlug, renewsAt: nil, endsAt: periodEnd
             )
@@ -68,6 +69,12 @@ enum HostedPlanState: Equatable {
 
 /// The words for a plan on the plan page, in Settings and on the storage page.
 struct PlanPresentation: Equatable {
+    /// While the server is asked for the first time.
+    static let checking = PlanPresentation(
+        field: .unset, title: "Checking your plan", detail: "Asking the server.",
+        summary: "Checking"
+    )
+
     let field: HealthField
     let title: String
     let detail: String

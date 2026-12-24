@@ -530,7 +530,7 @@ final class AppState: ObservableObject {
     @Published private(set) var resumableBackfillRequest: ResumableBackfillRequest?
     @Published var lastError: String?
     @Published var actionFeedback: HealthActionFeedback?
-    @Published private(set) var backendFeedback: HealthActionFeedback?
+    @Published var backendFeedback: HealthActionFeedback?
     @Published private(set) var isSavingSettings = false
     @Published private(set) var isTestingConnection = false
     @Published private(set) var hostedBillingStatus: HostedBillingStatusResponse?
@@ -840,6 +840,29 @@ final class AppState: ObservableObject {
         hasUsableUploadConfiguration()
     }
 
+    /// Asks for the saved types, or for the selection of a setup that isn't finished. Unsaved
+    /// edits are dropped, because only the selection screen shows and saves them.
+    func askForHealthAccess() async {
+        if settings.hasRequestedHealthPermissions {
+            settings.selectedTypes = approvedTypes
+            settings.includeWorkoutRoutes = approvedIncludeWorkoutRoutes
+        }
+        await connectAppleHealth()
+    }
+
+    /// Runs `work` and returns what it reported, so that the screen that started it can show it.
+    /// The report is taken away from Home, where it would describe something else.
+    func feedback(from work: () async -> Void) async -> HealthActionFeedback {
+        actionFeedback = nil
+        await work()
+        let feedback = actionFeedback
+        actionFeedback = nil
+        lastError = nil
+        return feedback ?? HealthActionFeedback(
+            kind: .info, message: "Another action is running. Try again when it finishes."
+        )
+    }
+
     func connectAppleHealth() async {
         guard !isSyntheticDiagnosticsFixture else { return }
         guard !isSavingSettings else { return }
@@ -1050,10 +1073,7 @@ final class AppState: ObservableObject {
             }
             return restored
         }
-        guard await restoreAppleHostedPurchases() else {
-            if billingFeedback?.kind == .info { billingFeedback = .noApplePurchase }
-            return false
-        }
+        guard await restoreAppleHostedPurchases() else { return false }
         return await useHostedStorageIfNeeded()
     }
 
@@ -1298,6 +1318,9 @@ final class AppState: ObservableObject {
                 }
             }
 
+            actionFeedback = HealthActionFeedback(
+                kind: .success, message: "Your new storage is ready. Give agents the new token."
+            )
             await startObserversIfPossible()
             updateAutomaticSyncScheduling()
         }
@@ -1326,6 +1349,9 @@ final class AppState: ObservableObject {
                 $0.hostedWorkspaceID = response.workspaceID
                 $0.hostedAgentEndpoint = response.agentEndpoint
             }
+            actionFeedback = HealthActionFeedback(
+                kind: .success, message: "Here is the new token. The old one no longer works."
+            )
         }
     }
 
@@ -1513,27 +1539,53 @@ final class AppState: ObservableObject {
         lastError = nil
         defer { isBillingBusy = false }
 
+        var failure: String?
         do {
             try await AppStore.sync()
-            let client = APIClient(session: apiSession, maxAttempts: 1)
-            for await result in Transaction.currentEntitlements {
-                guard case .verified(let transaction) = result,
-                      HostedBillingPlanSlug.allAppleProductIDs.contains(transaction.productID)
-                else { continue }
-                _ = try? await client.submitAppleBillingTransaction(
+            failure = await submitAppleEntitlements(token: token)
+        } catch {
+            // The server is still asked below: the plan may be active from a web purchase.
+            failure = "Apple couldn’t restore your purchases. Try again."
+        }
+        guard let status = await refreshHostedBillingStatus() else {
+            billingFeedback = .failure(failure ?? "Your plan couldn’t be checked. Try again.")
+            return false
+        }
+        return reportRestore(status: status, failure: failure)
+    }
+
+    /// Sends every Apple subscription to the server, and returns why the last refused one failed.
+    private func submitAppleEntitlements(token: String) async -> String? {
+        let client = APIClient(session: apiSession, maxAttempts: 1)
+        var failure: String?
+        // StoreKit ends this sequence after the account's current entitlements.
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result,
+                  HostedBillingPlanSlug.allAppleProductIDs.contains(transaction.productID)
+            else { continue }
+            do {
+                _ = try await client.submitAppleBillingTransaction(
                     baseURL: AppSettings.hostedBackendURL,
                     token: token,
                     signedTransaction: result.jwsRepresentation
                 )
+            } catch {
+                failure = "Your Apple purchase couldn’t be added to this storage. "
+                    + userMessage(from: error)
             }
-        } catch {
-            // Still check unified server status (which may already be active via web Dodo).
         }
-        if let status = await refreshHostedBillingStatus() {
-            updateBillingFeedback(for: status)
-            return status.accessAllowed
+        return failure
+    }
+
+    /// Says how a restore ended. Only a plan that is on counts: while the server asks for no
+    /// plan it allows access to everyone, which restores nothing.
+    func reportRestore(status: HostedBillingStatusResponse, failure: String?) -> Bool {
+        guard HostedPlanState(status).isOn else {
+            billingFeedback = failure.map(HealthActionFeedback.failure) ?? .noApplePurchase
+            return false
         }
-        return false
+        billingFeedback = HealthActionFeedback(kind: .success, message: "The plan is active.")
+        return true
     }
 
     func hostedBillingTokenForCopy() -> String? {
@@ -2875,6 +2927,8 @@ final class AppState: ObservableObject {
             "A diagnostic detail must stay within its bound."
         )
         await persistDiagnostic(finished)
+        // The plan ended since it was last checked, and Home explains that by the plan's state.
+        if failureCategory == .payment { await refreshHostedBillingStatus() }
     }
 
     private func finishManualDiagnostic(
@@ -3054,8 +3108,10 @@ final class AppState: ObservableObject {
                 return .authentication
             case .transientFailure(_):
                 return .network
+            case .paymentRequired:
+                return .payment
             case .noStorageDestination, .invalidBackendURL, .missingBackendURL,
-                 .paymentRequired, .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
+                 .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
                 return .backend
             }
         }

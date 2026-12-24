@@ -37,6 +37,9 @@ struct LicenseKeyView: View {
                         .onChange(of: licenseKey) { failure = nil }
                         .accessibilityIdentifier("license-key-field")
                 }
+                if appState.settings.storageMode == .customBackend {
+                    HealthNotice(kind: .plain, message: DestinationCopy.planMovesUploads)
+                }
                 if let failure {
                     HealthNotice(kind: .failure, message: failure)
                         .accessibilityIdentifier("license-key-failure")

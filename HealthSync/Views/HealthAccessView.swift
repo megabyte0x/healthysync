@@ -4,6 +4,7 @@ import UIKit
 struct HealthAccessView: View {
     @Environment(\.openURL) private var openURL
     @EnvironmentObject private var appState: AppState
+    @State private var feedback: HealthActionFeedback?
 
     private var isAvailable: Bool { appState.permissionSummary != "Unavailable" }
     private var hasAccess: Bool { appState.hasAppleHealthAccess }
@@ -29,7 +30,7 @@ struct HealthAccessView: View {
         } content: {
             HealthSection {
                 if hasAccess { controls }
-                if let feedback = appState.actionFeedback {
+                if let feedback {
                     HealthNotice(feedback: feedback)
                         .accessibilityIdentifier("health-action-feedback")
                 }
@@ -80,7 +81,7 @@ struct HealthAccessView: View {
     }
 
     private func ask() {
-        Task { await appState.connectAppleHealth() }
+        Task { feedback = await appState.feedback { await appState.askForHealthAccess() } }
     }
 
     private func openAppSettings() {
