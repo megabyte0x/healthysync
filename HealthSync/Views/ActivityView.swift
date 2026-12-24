@@ -164,6 +164,8 @@ struct ActivityList: View {
 }
 
 private struct ActivityLine: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     let level: SyncLogLevel
     let title: String
     let detail: String?
@@ -172,16 +174,10 @@ private struct ActivityLine: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    titleText
-                    Spacer(minLength: 10)
-                    timeText
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    titleText
-                    timeText
-                }
+            titleLayout {
+                titleText
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                timeText
             }
             if let detail {
                 Text(detail)
@@ -200,6 +196,13 @@ private struct ActivityLine: View {
                 .filter { !$0.isEmpty }
                 .joined(separator: ", ")
         )
+    }
+
+    /// The time stands beside the title, and under it at the accessibility sizes.
+    private var titleLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
     }
 
     private var titleText: some View {

@@ -29,7 +29,7 @@ struct HealthButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity, minHeight: heightMin)
             .background { background }
             .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.5)
+            .opacity(configuration.isPressed ? 0.75 : (isEnabled || kind == .primary ? 1 : 0.6))
     }
 
     private var heightMin: CGFloat {
@@ -38,7 +38,8 @@ struct HealthButtonStyle: ButtonStyle {
 
     private var foreground: Color {
         switch kind {
-        case .primary: field.buttonText
+        // A button that is off often says what to do first, so its words stay easy to read.
+        case .primary: isEnabled ? field.buttonText : field.ink.opacity(0.85)
         case .outline, .text: field.ink
         case .destructive: HealthPalette.bad
         }
@@ -48,7 +49,7 @@ struct HealthButtonStyle: ButtonStyle {
     private var background: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         switch kind {
-        case .primary: shape.fill(field.buttonBackground)
+        case .primary: shape.fill(isEnabled ? field.buttonBackground : field.ink.opacity(0.14))
         case .outline, .destructive: shape.strokeBorder(foreground, lineWidth: 2)
         case .text: Color.clear
         }

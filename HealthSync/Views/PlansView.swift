@@ -197,6 +197,8 @@ struct PlansView: View {
 }
 
 private struct PlanOption: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     let title: String
     let detail: String
     let price: String
@@ -206,20 +208,12 @@ private struct PlanOption: View {
 
     var body: some View {
         Button(action: action) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    HealthRadioMark(isSelected: isSelected)
+            HStack(spacing: 12) {
+                HealthRadioMark(isSelected: isSelected)
+                textLayout {
                     names
-                    Spacer(minLength: 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     priceText
-                }
-                HStack(alignment: .top, spacing: 12) {
-                    HealthRadioMark(isSelected: isSelected)
-                    VStack(alignment: .leading, spacing: 4) {
-                        names
-                        priceText
-                    }
-                    Spacer(minLength: 0)
                 }
             }
             .padding(.horizontal, 16)
@@ -239,6 +233,13 @@ private struct PlanOption: View {
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
+    /// The price stands beside the name, and under it at the accessibility sizes.
+    private var textLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 8))
+    }
+
     private var names: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
@@ -247,6 +248,7 @@ private struct PlanOption: View {
                 .font(.footnote)
         }
         .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var priceText: some View {

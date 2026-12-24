@@ -1,4 +1,5 @@
 @testable import HealthSync
+import SwiftUI
 import XCTest
 
 /// A calendar and moments that don't depend on the machine that runs the tests.
@@ -360,6 +361,52 @@ final class HostedPlanTests: XCTestCase {
         XCTAssertNil(PlanSaving.percent(monthly: 1, yearly: 12))
         XCTAssertNil(PlanSaving.percent(monthly: 1, yearly: 20))
         XCTAssertNil(PlanSaving.percent(monthly: 0, yearly: 20))
+    }
+}
+
+final class HealthPaletteTests: XCTestCase {
+    /// WCAG AA for text, and for shapes such as the line.
+    private static let textContrastMin = 4.5
+    private static let shapeContrastMin = 3.0
+
+    func testEveryTextAndLineStandsOutInLightAndDark() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for field in HealthField.allCases {
+                let text = contrast(field.ink, field.background, style)
+                XCTAssertGreaterThanOrEqual(text, Self.textContrastMin, "\(field) \(style)")
+                let button = contrast(field.buttonText, field.buttonBackground, style)
+                XCTAssertGreaterThanOrEqual(button, Self.textContrastMin, "\(field) \(style)")
+                let line = contrast(field.line, field.background, style)
+                XCTAssertGreaterThanOrEqual(line, Self.shapeContrastMin, "\(field) \(style)")
+            }
+            let surfaces = [HealthPalette.paper, HealthPalette.fill, HealthPalette.selection]
+            for surface in surfaces {
+                for text in [HealthPalette.ink, HealthPalette.dim, HealthPalette.bad] {
+                    XCTAssertGreaterThanOrEqual(
+                        contrast(text, surface, style), Self.textContrastMin
+                    )
+                }
+            }
+        }
+    }
+
+    private func contrast(_ one: Color, _ other: Color, _ style: UIUserInterfaceStyle) -> Double {
+        let levels = [luminance(one, style), luminance(other, style)].sorted()
+        return (levels[1] + 0.05) / (levels[0] + 0.05)
+    }
+
+    /// The relative luminance that WCAG defines.
+    private func luminance(_ color: Color, _ style: UIUserInterfaceStyle) -> Double {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        UIColor(color).resolvedColor(with: traits).getRed(
+            &red, green: &green, blue: &blue, alpha: nil
+        )
+        let parts = [red, green, blue].map { part -> Double in
+            let value = Double(part)
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
     }
 }
 
