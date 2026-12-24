@@ -282,8 +282,24 @@ struct SyncDiagnosticCompletion: Equatable {
     }
 }
 
+/// What Sync Now does when it starts while the iPhone is locked.
+enum SyncNowLockedPolicy: Equatable {
+    /// Report that the iPhone is locked and send nothing.
+    case refuse
+    /// Send the uploads already queued for the destination. HealthKit can't read while the
+    /// iPhone is locked, so new Apple Health data waits for a run after unlock.
+    case sendQueuedUploads
+}
+
 enum SyncNowOutcome: Equatable {
     case deviceLocked
+    /// The iPhone was locked, so only uploads already queued could go out. The values say
+    /// whether any upload was sent and how many are still queued for a later retry.
+    case readsWaitForUnlock(sentQueuedUploads: Bool, stillQueued: Int)
+    /// HealthSync was saving a settings change, so the run did not start.
+    case settingsUpdating
+    /// The run could not claim the sync, for example because another one started first.
+    case couldNotStart
     case healthDataUnavailable
     case permissionsRequired
     case healthTypesRequired
@@ -299,6 +315,12 @@ enum SyncNowOutcome: Equatable {
         switch self {
         case .deviceLocked:
             "Unlock your iPhone and run Sync Now again; sync requires access to protected data."
+        case let .readsWaitForUnlock(sentQueuedUploads, stillQueued):
+            Self.readsWaitForUnlockMessage(sent: sentQueuedUploads, stillQueued: stillQueued)
+        case .settingsUpdating:
+            "HealthSync is updating its settings. Try Sync Now again shortly."
+        case .couldNotStart:
+            "Sync couldn't start. Try again."
         case .healthDataUnavailable:
             "Apple Health isn't available on this device. Use a device that supports HealthKit."
         case .permissionsRequired:
@@ -322,6 +344,18 @@ enum SyncNowOutcome: Equatable {
         case let .failed(message):
             message
         }
+    }
+
+    private static func readsWaitForUnlockMessage(sent: Bool, stillQueued: Int) -> String {
+        assert(stillQueued >= 0, "A queue count never goes negative.")
+        let start = sent
+            ? "Your iPhone is locked, so HealthSync sent the uploads that were waiting. "
+                + "New Apple Health data syncs after you unlock."
+            : "Your iPhone is locked, so HealthSync can't read Apple Health yet. "
+                + "New data syncs after you unlock."
+        guard stillQueued > 0 else { return start }
+        let waiting = stillQueued == 1 ? "upload still waits" : "uploads still wait"
+        return start + " \(stillQueued) \(waiting) for a retry."
     }
 
     private static func uploadsPendingMessage(count: Int) -> String {
@@ -599,6 +633,11 @@ final class AppState: ObservableObject {
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
             await self.performBootstrap()
+            // A launch before the first unlock after a restart can't open the local store. Let
+            // the next call try again instead of keeping this process without its data.
+            if self.store == nil && !self.isSyntheticDiagnosticsFixture {
+                self.bootstrapTask = nil
+            }
         }
         bootstrapTask = task
         await task.value
@@ -1223,6 +1262,66 @@ final class AppState: ObservableObject {
         }
     }
 
+    func redeemHostedLicense(_ licenseKey: String) async -> Bool {
+        guard !isSyntheticDiagnosticsFixture, !isBillingBusy else { return false }
+        let key = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        isBillingBusy = true
+        billingFeedback = nil
+        lastError = nil
+        defer { isBillingBusy = false }
+
+        let client = APIClient(session: apiSession, maxAttempts: 1)
+        do {
+            if let token = hostedIngestTokenForBilling() {
+                hostedBillingStatus = try await client.redeemHostedLicense(
+                    baseURL: AppSettings.hostedBackendURL, token: token, licenseKey: key
+                )
+                if settings.storageMode != .hostedHealthSync {
+                    guard await useHostedStorage() else { return false }
+                }
+            } else {
+                var redemptionError: Error?
+                let saved = await saveDestination {
+                    let workspace: HostedWorkspaceProvisioningResponse
+                    if let pending = try keychain.readPendingHostedWorkspace() {
+                        workspace = pending
+                    } else {
+                        workspace = try await client.provisionHostedWorkspace(
+                            baseURL: AppSettings.hostedBackendURL, label: "Personal Health"
+                        )
+                        try keychain.savePendingHostedWorkspace(workspace)
+                    }
+                    let status: HostedBillingStatusResponse
+                    do {
+                        status = try await client.redeemHostedLicense(
+                            baseURL: AppSettings.hostedBackendURL,
+                            token: workspace.ingestToken, licenseKey: key
+                        )
+                    } catch {
+                        redemptionError = error
+                        throw error
+                    }
+                    let stoppedSync = try await applyHostedWorkspace(workspace)
+                    hostedBillingStatus = status
+                    try? keychain.savePendingHostedWorkspace(nil)
+                    return stoppedSync
+                }
+                if let redemptionError { throw redemptionError }
+                guard saved else { return false }
+            }
+            billingFeedback = HealthActionFeedback(kind: .success, message: "License redeemed.")
+            return true
+        } catch APIClientError.serverRejected(422) {
+            lastError = "This license isn't active. Check the key in your purchase email."
+        } catch APIClientError.serverRejected(409) {
+            lastError = "This license is already redeemed or this workspace has a subscription."
+        } catch {
+            lastError = "Could not redeem your license. Try again."
+        }
+        return false
+    }
+
     private func handleApplePurchaseResult(
         _ result: Product.PurchaseResult,
         token: String
@@ -1789,44 +1888,118 @@ final class AppState: ObservableObject {
         }
     }
 
-    func syncNow(requiresReadableHealthData: Bool = false) async -> SyncNowOutcome {
-        guard protectedDataAvailable() else { return .deviceLocked }
+    /// Runs Sync Now for a Shortcuts action and records the run in the sync diagnostics, also
+    /// when it stops before syncing, so that every run shows with its reason.
+    func syncNow(
+        requiresReadableHealthData: Bool = false, whenLocked: SyncNowLockedPolicy = .refuse
+    ) async -> SyncNowOutcome {
+        let startedAt = Date()
+        let appStateAtStart = diagnosticsAppState
         await bootstrap()
-        guard protectedDataAvailable() else { return .deviceLocked }
         guard let store else {
+            // Before the first unlock after a restart, iOS keeps the local data closed, so a
+            // background run can't send anything either. It is a wait, not a failure.
+            guard protectedDataAvailable() else {
+                guard whenLocked == .sendQueuedUploads else { return .deviceLocked }
+                return .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 0)
+            }
             return .failed(
                 "HealthSync couldn't open its local sync data. Open the app and try again."
             )
         }
+        let diagnostic = await beginSyncDiagnostic(
+            source: .shortcut, occurredAt: startedAt, appState: appStateAtStart
+        )
+        let outcome = await syncNowRun(
+            store: store, requiresReadableHealthData: requiresReadableHealthData,
+            whenLocked: whenLocked
+        )
+        await finishSyncDiagnostic(
+            diagnostic, outcome: Self.syncNowDiagnosticOutcome(outcome),
+            detail: Self.syncNowDiagnosticDetail(outcome)
+        )
+        return outcome
+    }
+
+    /// Checks that Sync Now can run, then runs it in the busy operation.
+    private func syncNowRun(
+        store: SQLiteLocalStore, requiresReadableHealthData: Bool,
+        whenLocked: SyncNowLockedPolicy
+    ) async -> SyncNowOutcome {
+        let isLocked = !protectedDataAvailable()
+        if isLocked && whenLocked == .refuse { return .deviceLocked }
         guard healthDataAvailable() else { return .healthDataUnavailable }
         guard settings.hasRequestedHealthPermissions else { return .permissionsRequired }
         guard !approvedTypes.isEmpty else { return .healthTypesRequired }
         guard !isBusy else { return .alreadyRunning }
-        guard !isSavingSettings else {
-            return .failed("HealthSync is updating its settings. Try Sync Now again shortly.")
+        guard !isSavingSettings else { return .settingsUpdating }
+        if isLocked {
+            assert(whenLocked == .sendQueuedUploads, "A refused locked run returned above.")
+            return await syncNowSendingQueuedUploads(store: store)
         }
 
-        // Claim the existing busy operation before any asynchronous preflight so two
-        // Shortcuts can't share a result or queue a second foreground sync.
+        // Claim the existing busy operation right after the checks, with no suspension in
+        // between, so two Shortcuts can't share a result or queue a second foreground sync.
         var outcome: SyncNowOutcome?
-        var diagnostic: SyncDiagnosticEntry?
         let operation = await runBusy(stoppable: true) { [self] in
-            diagnostic = await beginSyncDiagnostic(source: .shortcut, appState: diagnosticsAppState)
             do {
                 outcome = try await syncNowOperation(
                     store: store, requiresReadableHealthData: requiresReadableHealthData
                 )
+            } catch where whenLocked == .sendQueuedUploads && Self.isLockedHealthDataError(error) {
+                // The iPhone locked during the read: finish as a locked run would.
+                outcome = try await sendQueuedUploadsOutcome(store: store)
+            } catch {
+                outcome = .failed(SyncNowOutcome.failureMessage(from: error))
+                throw error
+            }
+            if outcome == .deviceLocked && whenLocked == .sendQueuedUploads {
+                outcome = try await sendQueuedUploadsOutcome(store: store)
+            }
+        }
+        return Self.syncNowResult(operation: operation, outcome: outcome)
+    }
+
+    /// Sync Now on a locked iPhone: HealthKit can't read, so it sends only the uploads already
+    /// queued for the destination. New Apple Health data waits for a run after unlock.
+    private func syncNowSendingQueuedUploads(store: SQLiteLocalStore) async -> SyncNowOutcome {
+        var outcome: SyncNowOutcome?
+        let operation = await runBusy(stoppable: true) { [self] in
+            do {
+                outcome = try await sendQueuedUploadsOutcome(store: store)
             } catch {
                 outcome = .failed(SyncNowOutcome.failureMessage(from: error))
                 throw error
             }
         }
-        let result = Self.syncNowResult(operation: operation, outcome: outcome)
-        if let diagnostic {
-            let diagnosticOutcome = Self.syncNowDiagnosticOutcome(result)
-            await finishSyncDiagnostic(diagnostic, outcome: diagnosticOutcome)
-        }
-        return result
+        return Self.syncNowResult(operation: operation, outcome: outcome)
+    }
+
+    /// Sends the queued uploads for a locked Sync Now run inside the busy operation, and
+    /// returns its outcome. Uploads left for a later retry (by the retry's cooldown and batch
+    /// limits) are part of the outcome, not a failure; an upload the backend rejects throws.
+    private func sendQueuedUploadsOutcome(store: SQLiteLocalStore) async throws -> SyncNowOutcome {
+        let configuration = try await uploadConfiguration()
+        guard !needsInitialImport else { return .initialImportRequired }
+        let sent = try await sendQueuedUploadsWhileLocked(configuration: configuration)
+        let remaining = try await store.pendingUploadCount(destination: configuration.destination)
+        assert(remaining >= 0, "A queue count never goes negative.")
+        return .readsWaitForUnlock(sentQueuedUploads: sent, stillQueued: remaining)
+    }
+
+    /// Sends the uploads already queued for the destination without reading Apple Health, for
+    /// a run that starts while the iPhone is locked. Returns whether any upload was sent. The
+    /// retry keeps its usual cooldown and batch limits.
+    private func sendQueuedUploadsWhileLocked(
+        configuration: UploadConfiguration
+    ) async throws -> Bool {
+        assert(isBusy, "Queued uploads are sent inside the busy operation.")
+        guard let incrementalSyncRunner else { throw APIClientError.invalidResponse }
+        let sent = try await incrementalSyncRunner.retryPendingUploads(
+            configuration: configuration
+        )
+        await refresh()
+        return sent
     }
 
     /// The Sync Now work inside the busy operation. It returns the outcome to report, or
@@ -1869,7 +2042,7 @@ final class AppState: ObservableObject {
             return .interrupted
         case .skipped:
             assert(outcome == nil, "A skipped operation never ran, so it has no outcome.")
-            return .failed("Sync couldn't start. Try again.")
+            return .couldNotStart
         case .completed, .failed:
             return outcome ?? .failed("Sync finished without a confirmed result. Try again.")
         }
@@ -1883,7 +2056,25 @@ final class AppState: ObservableObject {
         case .noNewData: .noData
         case .interrupted: .interrupted
         case .uploadsPending: .pending
-        default: .failed
+        case .readsWaitForUnlock(let sent, _): sent ? SyncDiagnosticOutcome.completed : .skipped
+        // These runs stopped before they tried to sync.
+        case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
+             .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart:
+            .skipped
+        case .failed: .failed
+        }
+    }
+
+    /// The reason a run stopped or what a locked run did, for the diagnostics. A sync that ran
+    /// records only its outcome.
+    private static func syncNowDiagnosticDetail(_ result: SyncNowOutcome) -> String? {
+        switch result {
+        case .completed, .noNewData, .interrupted, .uploadsPending, .failed:
+            return nil
+        case .deviceLocked, .readsWaitForUnlock, .healthDataUnavailable, .permissionsRequired,
+             .healthTypesRequired, .initialImportRequired, .alreadyRunning, .settingsUpdating,
+             .couldNotStart:
+            return result.dialogMessage
         }
     }
 
@@ -2051,6 +2242,10 @@ final class AppState: ObservableObject {
             await finishSyncDiagnostic(diagnostic, outcome: .skipped, detail: reason)
             return
         }
+        guard protectedDataAvailable() else {
+            await performLockedAutomaticSync(diagnostic)
+            return
+        }
         let wasCoalesced = isBusy
         let syncOutcome = await syncIncremental()
         await refresh()
@@ -2063,6 +2258,34 @@ final class AppState: ObservableObject {
             detail: completion.detail,
             failureCategory: completion.failureCategory
         )
+    }
+
+    /// An automatic sync that starts while the iPhone is locked can't read Apple Health, so it
+    /// sends only the uploads already queued and records the run as skipped, not failed.
+    private func performLockedAutomaticSync(_ diagnostic: SyncDiagnosticEntry) async {
+        var sent = false
+        let result = await runBusy(stoppable: true) { [self] in
+            let configuration = try await uploadConfiguration()
+            sent = try await sendQueuedUploadsWhileLocked(configuration: configuration)
+        }
+        switch result {
+        case .completed:
+            let detail = sent
+                ? "iPhone was locked: sent queued uploads. New Apple Health data waits for unlock."
+                : "iPhone was locked, so Apple Health couldn't be read. New data waits for unlock."
+            await finishSyncDiagnostic(
+                diagnostic, outcome: sent ? .completed : .skipped, detail: detail
+            )
+        case .skipped:
+            await finishSyncDiagnostic(
+                diagnostic, outcome: .skipped,
+                detail: "Another sync or settings change is in progress."
+            )
+        case .interrupted:
+            await finishSyncDiagnostic(diagnostic, outcome: .interrupted)
+        case .failed(let category):
+            await finishSyncDiagnostic(diagnostic, outcome: .failed, failureCategory: category)
+        }
     }
 
     private func automaticSyncSkipReason(for source: SyncDiagnosticSource) -> String? {
@@ -2633,7 +2856,9 @@ final class AppState: ObservableObject {
             busyOperation = nil
             canStopSync = false
             isStoppingSync = false
-            if shouldRerun {
+            // A rerun on a locked iPhone would only fail its HealthKit read, so the waiting
+            // syncs are skipped and the next wake after unlock reads the data.
+            if shouldRerun && protectedDataAvailable() {
                 Task { @MainActor [weak self] in
                     let result = await self?.syncIncremental() ?? .skipped
                     waiters.forEach { $0.resume(returning: result) }
@@ -2652,8 +2877,10 @@ final class AppState: ObservableObject {
             lastError = message
             if let foregroundSync, case .historical = foregroundSync { backfillError = message }
             actionFeedback = .failure(message)
+            // A read refused because the iPhone locked is expected and retried after unlock.
+            let level: SyncLogLevel = Self.isLockedHealthDataError(error) ? .info : .error
             // The failure is already published; the log entry is best effort.
-            try? await store?.appendLog(SyncLogEntry(level: .error, message: message))
+            try? await store?.appendLog(SyncLogEntry(level: level, message: message))
         } catch {
             result = .interrupted
         }
@@ -2696,6 +2923,21 @@ final class AppState: ObservableObject {
         if let apiError = error as? APIClientError {
             return apiError.userMessage
         }
+        if Self.isLockedHealthDataError(error) {
+            return Self.lockedHealthDataMessage
+        }
         return error.localizedDescription
+    }
+
+    static let lockedHealthDataMessage =
+        "Your iPhone was locked, so Apple Health data couldn't be read. "
+            + "HealthSync syncs it after you unlock."
+
+    /// HealthKit refuses reads while the iPhone is locked, because Apple Health data is
+    /// protected. That refusal is expected for background work, not a failure to report.
+    static func isLockedHealthDataError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        guard nsError.domain == HKErrorDomain else { return false }
+        return nsError.code == HKError.Code.errorDatabaseInaccessible.rawValue
     }
 }

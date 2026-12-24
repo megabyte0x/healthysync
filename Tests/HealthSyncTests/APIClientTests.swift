@@ -1947,6 +1947,24 @@ final class RawHistoryBackfillTests: XCTestCase {
 }
 
 final class HostedBillingAPITests: XCTestCase {
+    func testHostedLicenseRedemptionSendsKeyOnlyInAuthenticatedRequestBody() throws {
+        let request = try APIClient.makeHostedLicenseRedemptionRequest(
+            baseURL: "https://api.healthysync.app",
+            token: "hs_ingest_test",
+            licenseKey: "synthetic-license-key"
+        )
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(
+            request.url?.absoluteString,
+            "https://api.healthysync.app/api/hosted/billing/redeem-license"
+        )
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer hs_ingest_test")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        let body = try XCTUnwrap(request.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+        XCTAssertEqual(json, ["license_key": "synthetic-license-key"])
+    }
+
     func testHostedBillingStatusRequestBuildsGetWithBearerToken() throws {
         let request = try APIClient.makeHostedBillingStatusRequest(
             baseURL: "https://api.healthysync.app",

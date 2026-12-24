@@ -56,6 +56,17 @@ in the Cloudflare dashboard under Web Analytics → healthysync.app.
 The former `healthysync.megabyte.sh` hostname redirects permanently to the new domain.
 GitHub Pages documentation entry points also point readers to the canonical site.
 
+## HealthSync Plus billing
+
+`/billing` is a static checkout page. It calls the hosted Worker to create a Dodo session
+without a workspace token and returns buyers to `/billing/success` for redemption instructions.
+Dodo sends the license email; no Dodo credentials are set on the website. Set
+`NEXT_PUBLIC_API_BASE_URL` at build time to point the browser at an isolated Worker during
+testing. For a Pages staging deployment, allow that Worker origin in `public/_headers`;
+local Next.js development does not serve the Pages headers. See the
+[Worker's Dodo setup guide](../cloudflare/README.md#dodo-payments-web-checkout-and-license-redemption)
+for sandbox and approval gates.
+
 ## Verification
 
 ```bash

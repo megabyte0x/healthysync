@@ -15,6 +15,52 @@ npm --prefix cloudflare run dry-run
 
 The tests use local data and cover the Worker, summary cache, workspace moves and legacy Supabase forwarding function. See the [sharding cutover runbook](../docs/operations/cloudflare-shards.md) for the approval gates and commands, the [hosted operations runbook](../docs/operations/cloudflare-hosted.md) for recovery, and the [legacy migration guide](https://healthysync.app/docs/agent-access#cloudflare-migration) for agents still configured with the old URL.
 
+## Dodo Payments web checkout and license redemption
+
+Keep checkout off on the production Worker until Team approves launch. The public
+checkout route is disabled unless `DODO_LICENSE_CHECKOUT_ENABLED=true`, and Dodo mode
+defaults to `test_mode`. Use separate Dodo credentials, products and D1 data for sandbox
+verification; never send test subscriptions to a production Worker or directory.
+
+1. Turn on **Adaptive Currency** in the Dodo test-mode dashboard (Settings → Pricing), and
+   review the **Purchasing power parity** country percentages there. Then run
+   `DODO_PAYMENTS_API_KEY=<test key> node cloudflare/scripts/dodo-setup-products.mjs`
+   after `npm --prefix cloudflare ci`. It creates (or updates) a **License Key** entitlement
+   with one activation and no separate expiry, plus recurring USD products for HealthSync
+   Plus: $5 billed monthly and $15 billed yearly, both with purchasing power parity on and
+   the entitlement attached. Dodo emails the key, and the activation message points to
+   HealthSync → Settings → Hosted Storage → Have a license key? The script prints the two
+   product IDs for step 2. It refuses live mode unless you pass `--live`.
+2. Apply `directory/0004_dodo_license_redemption.sql` in the isolated **directory** D1
+   (not the health shards). Set Worker secrets `DODO_PAYMENTS_API_KEY` and
+   `DODO_PAYMENTS_WEBHOOK_KEY` from the same Dodo environment. Set
+   `DODO_PRODUCT_ID_MONTHLY` and `DODO_PRODUCT_ID_YEARLY` to the corresponding products.
+   Keep `DODO_PAYMENTS_ENVIRONMENT=test_mode` in sandbox. Set
+   `BILLING_ALLOWED_RETURN_URLS` to include the website's exact `/billing/success` URL
+   (no trailing slash) as well as its existing `/billing` portal return URL.
+3. Configure a Dodo webhook at the target Worker's `/api/webhooks/dodo`. Subscribe to
+   subscription lifecycle events (activation, renewal, update, plan change, past due, hold,
+   pause/resume, cancellation, failure and expiry) and `refund.succeeded`. The production
+   endpoint would be `https://api.healthysync.app/api/webhooks/dodo` after approval.
+4. Enable the public checkout flag in the sandbox and set `BILLING_ENFORCEMENT_MODE=enforce`
+   there to smoke-test actual access gating. Complete a test purchase, verify Dodo sends the
+   key, redeem it on iOS, check that the workspace reports Plus, and exercise cancellation
+   and refund. Checkout redirects alone never grant access. The server stores a keyed hash
+   of the license, not the plaintext key; a successful claim is bound to one stable billing
+   workspace and survives a hosted workspace reset. A full subscription-payment refund
+   revokes access for the refunded subscription; a partial refund does not. If terminating a
+   subscription after a refund, also cancel renewal in Dodo.
+5. Check PPP: `GET /api/hosted/billing/prices` returns each plan's local price for the
+   visitor's Cloudflare country, from Dodo's checkout preview (cached per country for an hour,
+   five minutes after a failed lookup). The website shows it on `/billing`; checkout itself
+   is priced by Dodo from the billing country, so the page never sends a price. With checkout
+   off, an unknown country or a failed lookup, the route returns the $5 and $15 list prices.
+   A subscriber renews at the price they signed up at.
+6. After explicit launch approval, repeat setup with live-mode products, keys and webhook
+   signing secret, apply the directory migration to the approved target, and only then
+   enable checkout with `DODO_PAYMENTS_ENVIRONMENT=live_mode`. Apple In-App Purchase is
+   independent of Dodo credentials and remains available in the iOS app.
+
 ## Hosted admission and deletion behavior
 
 - The [Workers rate-limit bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) admit workspace provisioning by Cloudflare's `CF-Connecting-IP` (10 requests per 60 seconds) and protected routes by the HMAC of the bearer (300 per 60 seconds across routes). They run before body parsing or D1 auth and return `429` with `Retry-After`. Counters are approximate and per Cloudflare location; the D1 storage bound is separate. The Supabase bridge keeps the bearer and upstream status/headers. It does not supply a trusted original IP: bridged anonymous requests can share an egress-IP bucket. Do not key by `X-Forwarded-For` or another caller-controlled header.
