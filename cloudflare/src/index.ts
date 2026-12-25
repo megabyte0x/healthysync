@@ -19,7 +19,7 @@ import {
     type BillingEnv,
     type DodoSubscriptionRow,
 } from './dodo';
-import { countUsage, dayMs, historyDays, planState } from './release';
+import { countUsage, planState } from './release';
 import {
     Store, HttpError, capacity, now, record, timestamp, type Auth, type Kind, type Row, type Table,
 } from './store';
@@ -41,8 +41,6 @@ type WorkerEnv = BillingEnv & {
     LATEST_APP_VERSION?: string;
     MINIMUM_APP_VERSION?: string;
     MIGRATION_STATE?: string;
-    PAYWALL_STATE?: string;
-    PAYWALL_LAUNCH_AT?: string;
     ALLOW_APPLE_SANDBOX_BILLING?: string;
     USAGE?: AnalyticsEngineDataset;
 };
@@ -264,12 +262,7 @@ async function routePost(service: Service, path: string, state: RequestState) {
         state.route = 'ingest';
         const auth = await authenticate(service, 'ingest');
         await requireHostedEntitlement(service, auth);
-        const free = env.PAYWALL_STATE === 'enforced' &&
-            (await resolvePlan(service, auth)).state === 'free';
-        const window = free ? timestamp(new Date(Date.now() - historyDays * dayMs)
-            .toISOString()) : undefined;
-        return store.ingest(auth, await jsonBody(request), request.headers.get('X-App-Version'),
-            window);
+        return store.ingest(auth, await jsonBody(request), request.headers.get('X-App-Version'));
     }
     return routeNotFound;
 }
@@ -379,7 +372,9 @@ async function resolvePlan(service: Service, auth: RoutedAuth) {
             effectiveExpiry = dodoDecision.current_period_end ?? appleExpiresAt;
         }
     }
-    return planState(createdAt, effectiveExpiry, service.env.PAYWALL_LAUNCH_AT);
+    const noticeEndsAt = dodoDecision.billing_status === 'grace'
+        ? dodoDecision.grace_ends_at : null;
+    return planState(effectiveExpiry, noticeEndsAt);
 }
 
 async function planFor(service: Service, auth: RoutedAuth) {
@@ -389,8 +384,7 @@ async function planFor(service: Service, auth: RoutedAuth) {
     return {
         workspace_id: auth.workspaceId,
         ...plan,
-        paywall_enforced: service.env.PAYWALL_STATE === 'enforced' ||
-            decision.enforcement_mode === 'enforce',
+        paywall_enforced: decision.enforcement_mode === 'enforce',
         billing_status: decision.billing_status,
         billing_provider: decision.billing_provider,
         access_allowed: decision.access_allowed,

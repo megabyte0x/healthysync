@@ -83,14 +83,6 @@ const invalidTokenMessage = 'Invalid bearer token';
 const summaryCapacityMessage = 'Summary capacity exceeded; narrow the requested range';
 const summaryScanCapacityMessage = 'Summary scan capacity exceeded; narrow the requested range';
 
-function withinIngestWindow(row: Row, start: string): boolean {
-    try {
-        return timestamp(row.start_at) >= start;
-    } catch {
-        return true;
-    }
-}
-
 // A timestamp has a date, a time, up to six fraction digits and an explicit offset.
 const timestampPattern =
     /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/;
@@ -572,7 +564,7 @@ export class Store {
         ]);
     }
 
-    async ingest(auth: Auth, payload: Row, appVersion: string | null, windowStart?: string) {
+    async ingest(auth: Auth, payload: Row, appVersion: string | null) {
         this.requireWritable();
         const scope: IngestScope = {
             workspace_id: auth.workspaceId,
@@ -580,12 +572,8 @@ export class Store {
             export_id: required(payload.export_id, 'export_id'),
             at: now(),
         };
-        const allMetrics: Row[] = Array.isArray(payload.metrics) ? payload.metrics : [];
-        const allWorkouts: Row[] = Array.isArray(payload.workouts) ? payload.workouts : [];
-        const metrics = windowStart
-            ? allMetrics.filter(row => withinIngestWindow(row, windowStart)) : allMetrics;
-        const workouts = windowStart
-            ? allWorkouts.filter(row => withinIngestWindow(row, windowStart)) : allWorkouts;
+        const metrics: Row[] = Array.isArray(payload.metrics) ? payload.metrics : [];
+        const workouts: Row[] = Array.isArray(payload.workouts) ? payload.workouts : [];
         const deletions = ingestDeletions(payload);
         const itemsCount = metrics.length + workouts.length + deletions.length;
         if (itemsCount > capacity.requestItems) {
@@ -621,10 +609,6 @@ export class Store {
             deleted,
             workspace_id: scope.workspace_id,
             export_id: scope.export_id,
-            ...(windowStart ? {
-                skipped_outside_window: allMetrics.length + allWorkouts.length
-                    - metrics.length - workouts.length,
-            } : {}),
         };
     }
 

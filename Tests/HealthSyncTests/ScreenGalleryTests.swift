@@ -275,7 +275,7 @@ extension ScreenGalleryTests {
             $0.billing = billing(.expired, allowed: false)
         }),
         Scene(name: "home-7-grace", fixture: changed(sentFixture) {
-            $0.billing = billing(.grace, allowed: true, graceDays: 5)
+            $0.billing = billing(.grace, allowed: true, graceDays: 14)
         }),
         Scene(name: "home-8-no-access", fixture: changed(sentFixture) {
             $0.settings.hasRequestedHealthPermissions = false
@@ -349,7 +349,7 @@ extension ScreenGalleryTests {
         Scene(
             name: "plan-4-grace",
             fixture: changed(sentFixture) {
-                $0.billing = billing(.grace, allowed: true, graceDays: 5)
+                $0.billing = billing(.grace, allowed: true, graceDays: 14)
             },
             path: [.destination, .plan]
         )

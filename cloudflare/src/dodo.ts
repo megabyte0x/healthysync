@@ -25,8 +25,6 @@ export type BillingEnv = {
     BILLING_GRACE_DAYS?: string;
     BILLING_LAUNCH_AT?: string;
     BILLING_ALLOWED_RETURN_URLS?: string;
-    PAYWALL_STATE?: string;
-    PAYWALL_LAUNCH_AT?: string;
     // Test-only fetch hook so Miniflare tests exercise the real Dodo SDK without external I/O.
     __DODO_FETCH?: typeof fetch;
 };
@@ -80,7 +78,8 @@ export const HOSTED_PLANS = [
 ] as const;
 
 export const webhookMaxBytes = 1024 * 1024;
-const defaultGraceDays = 7;
+// Workspaces from before the launch keep access for this many days from the launch.
+const defaultGraceDays = 14;
 const maxGraceDays = 90;
 const defaultAllowedReturnUrls = [
     'https://healthysync.app/billing',
@@ -102,6 +101,11 @@ const subscriptionWebhookTypes = new Set([
 ]);
 
 export function billingEnforcementMode(env: BillingEnv): BillingEnforcementMode {
+    // Only the launch date tells current workspaces from new ones. Without a readable one,
+    // enforcing would lock out every current workspace at once and give none of them notice.
+    if (billingLaunchAt(env) === null) {
+        return 'disabled';
+    }
     return env.BILLING_ENFORCEMENT_MODE === 'enforce' ? 'enforce' : 'disabled';
 }
 
@@ -122,7 +126,7 @@ export function billingGraceDays(env: BillingEnv): number {
 }
 
 export function billingLaunchAt(env: BillingEnv): string | null {
-    const raw = (env.BILLING_LAUNCH_AT ?? env.PAYWALL_LAUNCH_AT ?? '').trim();
+    const raw = (env.BILLING_LAUNCH_AT ?? '').trim();
     if (!raw) {
         return null;
     }

@@ -1,27 +1,21 @@
-export const historyDays = 30;
 export const workspacesPerSubscription = 5;
-export const dayMs = 86_400_000;
-const trialDays = 30;
-const graceDays = 14;
-const iso = (at: number | null) =>
-    at === null ? null : new Date(at).toISOString().slice(0, 19) + 'Z';
+const iso = (at: number) => new Date(at).toISOString().slice(0, 19) + 'Z';
 const parse = (at: string) => Date.parse(at.replace(/(\.\d{3})\d*Z$/, '$1Z'));
 
-export function planState(createdAt: string, plusExpiresAt: string | null, launchAt?: string,
+// A workspace is paid for (plus), was made before the launch and still has its notice period
+// (grace), or needs a plan (free). There is no trial; its fields stay in the answer as null,
+// so that a client that reads them keeps working.
+export function planState(plusExpiresAt: string | null, noticeEndsAt: string | null,
     at = Date.now()) {
     const lifetime = plusExpiresAt === 'lifetime';
     const plus = lifetime || (!!plusExpiresAt && parse(plusExpiresAt) > at);
-    const launch = launchAt ? Date.parse(launchAt) : NaN;
-    const trialEnd = Number.isFinite(launch)
-        ? Math.max(parse(createdAt), launch) + trialDays * dayMs : null;
-    const archiveAt = trialEnd === null ? null : trialEnd + graceDays * dayMs;
+    const hasNotice = !!noticeEndsAt && parse(noticeEndsAt) > at;
     return {
-        state: plus ? 'plus' : trialEnd === null || at < trialEnd ? 'trial'
-            : archiveAt !== null && at < archiveAt ? 'grace' : 'free',
-        trial_ends_at: iso(trialEnd),
+        state: plus ? 'plus' : hasNotice ? 'grace' : 'free',
+        trial_ends_at: null,
         plus_expires_at: plus && !lifetime && plusExpiresAt ? iso(parse(plusExpiresAt)) : null,
-        archive_at: plus ? null : iso(archiveAt),
-        history_window_days: historyDays,
+        archive_at: null,
+        history_window_days: null,
     };
 }
 

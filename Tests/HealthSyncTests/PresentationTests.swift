@@ -280,7 +280,13 @@ final class HostedPlanTests: XCTestCase {
         XCTAssertEqual(HostedPlanState(nil), .unknown)
         XCTAssertEqual(HostedPlanState(billing(.unpaid, allowed: true)), .notNeeded)
         XCTAssertEqual(HostedPlanState(billing(.unpaid, allowed: false)), HostedPlanState.none)
-        XCTAssertEqual(HostedPlanState(billing(.expired, allowed: false)), .ended)
+        XCTAssertEqual(
+            HostedPlanState(billing(.expired, allowed: false, provider: "dodo")), .ended
+        )
+        let noticeOver = billing(
+            .expired, allowed: false, provider: "none", graceEndsAt: "2026-12-20T00:00:00Z"
+        )
+        XCTAssertEqual(HostedPlanState(noticeOver), HostedPlanState.none)
         XCTAssertFalse(HostedPlanState(billing(.unpaid, allowed: true)).isOn)
     }
 
@@ -343,6 +349,12 @@ final class HostedPlanTests: XCTestCase {
         XCTAssertEqual(summary(25), "1 day left")
         XCTAssertEqual(summary(24), "Last day")
         XCTAssertEqual(present(.grace(endsAt: nil)).summary, "A few days left")
+
+        // Current users get 14 days from the launch.
+        let launchNotice = TestClock.now.addingTimeInterval(14 * 86_400)
+        XCTAssertEqual(
+            present(.grace(endsAt: launchNotice)).title, "14 days left to choose a plan"
+        )
     }
 
     func testOnlyTheUSStoreShowsTheWebsiteWithoutAPermit() {

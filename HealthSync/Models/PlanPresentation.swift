@@ -46,7 +46,9 @@ enum HostedPlanState: Equatable {
             if billing.accessAllowed {
                 self = .notNeeded
             } else {
-                self = billing.billingStatus == .unpaid ? .none : .ended
+                // The notice for current users ends as `expired`, with no plan bought on the web.
+                let hadWebPlan = billing.billingProvider == "dodo"
+                self = billing.billingStatus == .unpaid || !hadWebPlan ? .none : .ended
             }
         }
     }
@@ -118,7 +120,8 @@ struct PlanPresentation: Equatable {
             )
         case .none:
             self.init(
-                field: .unset, title: "No plan yet", detail: Self.lockedDetail, summary: "Not on"
+                field: .unset, title: "No plan is on", detail: Self.lockedDetail,
+                summary: "Not on"
             )
         }
         assert(!summary.isEmpty, "Every plan has a short form.")
