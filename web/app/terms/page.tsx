@@ -287,8 +287,8 @@ function TermsPlanEnd() {
             ))}
           </ul>
           <p>
-            To delete your stored records, use Reset Hosted Storage in the app, which deletes what
-            is stored and starts an empty storage, or email{" "}
+            To delete your stored records, use Reset Hosted Storage in the app, which deletes them
+            and sets up new, empty storage, or email{" "}
             <a href={`mailto:${contactEmail}`}>{contactEmail}</a>. You can&apos;t undo this. It
             does not remove anything from Apple Health, or copies that your agents and tools have
             already read.
