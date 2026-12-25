@@ -9,6 +9,8 @@ final class AccessibilityAuditUITests: XCTestCase {
     private static let scrollAttemptsMax = 8
     /// The tab bar and a pinned button above it, on every iPhone.
     private static let bottomBarsHeight: CGFloat = 200
+    /// XCTest's code for "Audit failed to complete in time".
+    private static let auditTimeoutCode = -56
 
     @MainActor
     override func setUp() async throws {
@@ -97,6 +99,22 @@ final class AccessibilityAuditUITests: XCTestCase {
     private func audit(_ app: XCUIApplication, screen: String) throws {
         // The push and the tab change finish before the audit looks at the page.
         sleep(1)
+        do {
+            try runAudit(app, screen: screen)
+        } catch let error as NSError where Self.isUnfinished(error) {
+            // A simulator that just started can take longer than the audit waits. No answer is
+            // not a pass, so the same page is audited again, and a second one fails the test.
+            try runAudit(app, screen: screen)
+        }
+    }
+
+    private static func isUnfinished(_ error: NSError) -> Bool {
+        error.domain == "com.apple.xcode.xctest.accessibilityAudit"
+            && error.code == auditTimeoutCode
+    }
+
+    @MainActor
+    private func runAudit(_ app: XCUIApplication, screen: String) throws {
         try app.performAccessibilityAudit { issue in
             if self.isExpected(issue, in: app) { return true }
             let element = issue.element.map { "\($0.label) \($0.frame)" } ?? "no element"
