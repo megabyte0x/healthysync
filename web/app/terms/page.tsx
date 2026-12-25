@@ -91,7 +91,7 @@ function TermsHeroFacts() {
       <dl>
         <div>
           <dt>Run by</dt>
-          <dd>Yash Garg (“we” and “us” on this page)</dd>
+          <dd>Faafo Labs (“we” and “us” on this page)</dd>
         </div>
         <div>
           <dt>Contact</dt>
@@ -263,8 +263,8 @@ function TermsWeb() {
           <p>
             <strong>Refunds.</strong> Email{" "}
             <a href={`mailto:${contactEmail}`}>{contactEmail}</a> within 7 days of the payment. We
-            look at each request, and Dodo Payments returns approved refunds to the way you paid.
-            A full refund ends Plus.
+            decide each request one by one, and Dodo Payments returns approved refunds to the way
+            you paid. A full refund ends Plus.
           </p>
         </div>
       </div>
@@ -344,7 +344,8 @@ function TermsLicense() {
           <p>
             The app you download from the App Store is licensed to you under Apple&apos;s{" "}
             <a href={appleLicenseUrl}>standard license agreement</a>. That agreement is between you
-            and us, not Apple, and Apple is not responsible for HealthSync or for support.
+            and the seller named on the App Store page, not Apple, and Apple is not responsible for
+            HealthSync or for support.
           </p>
           <p>
             HealthSync&apos;s <a href={GITHUB_URL}>source code</a> is open source under the Apache
@@ -366,7 +367,7 @@ function TermsLimits() {
     <section className="resource-band muted" aria-labelledby="limits-title">
       <div className="resource-shell resource-columns">
         <div>
-          <p className="resource-kicker">What we can promise</p>
+          <p className="resource-kicker">Limits and law</p>
           <h2 id="limits-title">Keep Apple Health as your main copy.</h2>
         </div>
         <div className="resource-copy">
@@ -381,6 +382,7 @@ function TermsLimits() {
             that come from lost or late data. Our total responsibility to you is limited to what
             you paid for HealthSync Plus in the 12 months before the problem.
           </p>
+          <p>The laws of India govern these terms.</p>
           <p>
             Nothing here takes away rights that the law where you live gives you as a consumer,
             including a right to cancel or to get a refund, or limits responsibility that the law
