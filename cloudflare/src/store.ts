@@ -2,6 +2,9 @@ import { assert } from './assert';
 import { SourceCollation } from './collation';
 import { LocalDates, Summaries } from './summaries';
 import { SummaryCache } from './summary-cache';
+import {
+    checkText, decodeId, encodeId, encodeMetadata, micros, sourceValues, stamp, v2Sql,
+} from './v2';
 
 // The Store owns every D1 query of the hosted API. Each request gets its own Store, which counts
 // the statements, rows and bytes the request uses, so that every request stays within the fixed
@@ -248,6 +251,53 @@ function exportGeneratedBefore(table: string) {
         `.workspace_id AND s.export_id=${table}.export_id)<=?`;
 }
 
+function exportGeneratedBeforeV2(table: string) {
+    return ` AND (SELECT s.generated_at FROM sync_batches s WHERE s.batch=${table}.batch)<=?`;
+}
+
+// Turns a v2 health row's stored values back into the API's text values in place.
+function decodeHealth(rows: Row[], keepRaw: boolean): Row[] {
+    for (const row of rows) {
+        if ('id' in row) {
+            row.id = decodeId(row.id);
+        }
+        for (const field of ['start_at', 'end_at']) {
+            if (typeof row[field] === 'number') {
+                row[field] = stamp(row[field]);
+            }
+        }
+        if (!keepRaw) {
+            delete row._row;
+            delete row._dev;
+        }
+    }
+    return rows;
+}
+
+// A v2 page or scan orders a timestamp's rows by row number, which every time index ends with,
+// so a cursor seeks instead of sorting the tie; the public order is applied in the Worker.
+const v2KeyColumns = 'r.start_at,r.dev _dev,r.rid id,r.row _row';
+const v2DeviceJoin = ' CROSS JOIN devices d ON d.dev=r.dev';
+const v2ListMetrics = 'd.device_id,r.rid id,t.value type,r.value,u.value unit,r.start_at,' +
+    'r.end_at,o.name source_name,CASE WHEN o.has_bundle=1 THEN o.bundle_id END ' +
+    "source_bundle_id,coalesce(r.metadata,'{}') metadata,s.export_id,s.timezone";
+const v2ListWorkouts = 'd.device_id,r.rid id,t.value activity_type,r.start_at,r.end_at,' +
+    'r.duration_seconds,r.total_energy_kcal,r.active_energy_kcal,r.distance_meters,' +
+    'o.name source_name,CASE WHEN o.has_bundle=1 THEN o.bundle_id END source_bundle_id,' +
+    "coalesce(r.metadata,'{}') metadata,s.export_id,s.timezone";
+const v2SummaryMetrics = "r.type _type,r.unit _unit,r.value,CASE WHEN typeof(r.rid)='text' AND " +
+    "substr(r.rid,1,20)='healthkit:aggregate:' THEN json_extract(coalesce(r.metadata,'{}')," +
+    "'$.aggregation') IN ('daily_sum','daily_average') AND json_extract(coalesce(r.metadata," +
+    "'{}'),'$.aggregation_period')='day' ELSE 0 END preferred";
+const v2SummaryWorkouts = 'r.activity_type _activity,r.duration_seconds,r.distance_meters,' +
+    'r.total_energy_kcal,r.active_energy_kcal';
+
+function v2Words(table: Table) {
+    return table === 'health_metrics'
+        ? ' CROSS JOIN strings t ON t.sid=r.type CROSS JOIN strings u ON u.sid=r.unit'
+        : ' CROSS JOIN strings t ON t.sid=r.activity_type';
+}
+
 // At a tie, a different delete export takes precedence over a same-export replacement.
 function tombstoneSql(count: number) {
     return [
@@ -403,6 +453,10 @@ export class Store {
     private started = Date.now();
     private writable = false;
     private shard = '';
+    // Schema 2 shards store health rows with integer keys (MEG-152); see src/v2.ts.
+    private schema: 1 | 2 = 1;
+    private readonly deviceNames = new Map<number, string>();
+    private readonly wordNames = new Map<number, string>();
 
     // The shard is chosen per request with use(); a store without one cannot query.
     constructor(private db?: D1Database) { }
@@ -411,10 +465,16 @@ export class Store {
         return this.shard;
     }
 
-    use(db: D1Database, binding: string, writable: boolean) {
+    use(db: D1Database, binding: string, writable: boolean, schema: 1 | 2 = 1) {
+        assert(schema === 1 || schema === 2, 'A shard schema is 1 or 2');
         this.db = db;
         this.shard = binding;
         this.writable = writable;
+        this.schema = schema;
+    }
+
+    get v2() {
+        return this.schema === 2;
     }
 
     requireWritable() {
@@ -769,6 +829,8 @@ export class Store {
         const batch = ingestSyncBatch(payload, scope, generated_at, schema_version, counts);
         plan.statements.push(this.upsert('sync_batches', batch, ['workspace_id', 'export_id']));
         const deleted = new Set(input.deletions.map(d => JSON.stringify([d.kind, d.id])));
+        const records: D1PreparedStatement[] = [];
+        const names: Row[] = [];
         for (const [kind, table, rows] of tables) {
             for (const original of chunks(rows, sourceChunkRows)) {
                 if (new Set(original.map(row => row.id)).size !== original.length) {
@@ -779,10 +841,78 @@ export class Store {
                     const recreate = deleted.has(JSON.stringify([kind, values.id]));
                     const order = { kind, generatedAt: generated_at, recreate };
                     const keys = ['workspace_id', 'device_id', 'id'];
-                    plan.statements.push(this.upsert(table, values, keys, order));
+                    if (this.v2) {
+                        names.push(values);
+                        records.push(this.upsertV2(table, values, order));
+                    } else {
+                        records.push(this.upsert(table, values, keys, order));
+                    }
                 }
             }
         }
+        // A v2 record looks up its names, so the names are inserted before the records.
+        plan.statements.push(...this.nameStatements(names), ...records);
+    }
+
+    // Adds the records' type, unit, activity and source names to a v2 shard's lookup tables.
+    private nameStatements(rows: Row[]): D1PreparedStatement[] {
+        const words = new Set<string>();
+        const sources = new Map<string, unknown[]>();
+        for (const row of rows) {
+            for (const field of ['type', 'unit', 'activity_type']) {
+                if (typeof row[field] === 'string') {
+                    words.add(row[field]);
+                }
+            }
+            const source = sourceValues(row.source_name, row.source_bundle_id);
+            sources.set(JSON.stringify(source), source);
+        }
+        const statements = chunks([...words], bindingsCountMax).map(part => this.statement(
+            `INSERT OR IGNORE INTO strings(value) VALUES ${part.map(() => '(?)').join(',')}`,
+            part,
+        ));
+        const perStatement = Math.floor(bindingsCountMax / 3);
+        for (const part of chunks([...sources.values()], perStatement)) {
+            statements.push(this.statement(
+                'INSERT OR IGNORE INTO sources(name,has_bundle,bundle_id) VALUES ' +
+                part.map(() => '(?,?,?)').join(','),
+                part.flat(),
+            ));
+        }
+        return statements;
+    }
+
+    // The v2 form of a record upsert: the same tombstone and ordering rules, on integer keys.
+    private upsertV2(table: Table, row: Row, order: UpsertOrder) {
+        checkText(row);
+        const tombstone = 'SELECT 1 FROM ingest_deletions WHERE workspace_id=? AND ' +
+            'device_id=? AND kind=? AND id=?';
+        const key = [row.workspace_id, row.device_id, order.kind, row.id];
+        const recreateExportId = order.recreate ? row.export_id : '';
+        const metric = table === 'health_metrics';
+        const updates = metric
+            ? ['type', 'value', 'unit', 'start_at', 'end_at', 'src', 'metadata', 'batch']
+            : ['activity_type', 'start_at', 'end_at', 'duration_seconds', 'total_energy_kcal',
+                'active_energy_kcal', 'distance_meters', 'src', 'metadata', 'batch'];
+        const head = `${v2Sql.wk},${v2Sql.dev},?`;
+        const tail = `?,?,${v2Sql.source},?,${v2Sql.batch}`;
+        const select = metric ? `${head},${v2Sql.word},?,${v2Sql.word},${tail}`
+            : `${head},${v2Sql.word},?,?,?,?,?,?,${v2Sql.source},?,${v2Sql.batch}`;
+        const body = metric ? [row.type, row.value, row.unit, micros(row.start_at),
+            micros(row.end_at)] : [row.activity_type, micros(row.start_at), micros(row.end_at),
+            row.duration_seconds, row.total_energy_kcal, row.active_energy_kcal,
+            row.distance_meters];
+        const values = [row.workspace_id, row.device_id, encodeId(row.id), ...body,
+            ...sourceValues(row.source_name, row.source_bundle_id), encodeMetadata(row.metadata),
+            row.workspace_id, row.export_id, ...key, order.generatedAt, order.generatedAt,
+            recreateExportId, ...key, order.generatedAt];
+        const sql = `INSERT INTO ${table} (wk,dev,rid,${updates.join(',')}) SELECT ${select} ` +
+            `WHERE NOT EXISTS (${tombstone} AND (permanent=1 OR generated_at>? OR ` +
+            '(generated_at=? AND recreate_export_id IS NOT ?))) ON CONFLICT (wk,dev,rid) DO ' +
+            `UPDATE SET ${updates.map(column => `${column}=excluded.${column}`).join(',')} ` +
+            `WHERE NOT EXISTS (${tombstone}) OR (SELECT s.generated_at FROM sync_batches s ` +
+            `WHERE s.batch=${table}.batch)<=?`;
+        return this.statement(sql, values);
     }
 
     private ingestDeletionStatements(
@@ -800,12 +930,9 @@ export class Store {
             for (const permanent of [true, false]) {
                 const matching = ids.filter(id => rawHealthKitId.test(id) === permanent);
                 for (const part of chunks(matching, deletionIdsPerStatementMax)) {
-                    const order = permanent ? '' : exportGeneratedBefore(table);
                     plan.deletedIndexes.push(plan.statements.length);
-                    plan.statements.push(this.statement(
-                        `DELETE FROM ${table} WHERE workspace_id=? AND device_id=? AND id IN ` +
-                        `(${placeholders(part.length)})${order} RETURNING id`,
-                        [workspace_id, device_id, ...part, ...(permanent ? [] : [generated_at])],
+                    plan.statements.push(this.deleteStatement(
+                        table, workspace_id, device_id, part, permanent ? null : generated_at,
                     ));
                     const recreateExportId = permanent ? null : export_id;
                     tombstones.push(this.statement(tombstoneSql(part.length), [
@@ -819,6 +946,30 @@ export class Store {
         plan.statements.push(...tombstones);
     }
 
+    private deleteStatement(
+        table: Table,
+        workspaceId: string,
+        deviceId: string,
+        ids: string[],
+        generatedAt: string | null,
+    ) {
+        const generated = generatedAt === null ? [] : [generatedAt];
+        if (this.v2) {
+            const order = generatedAt === null ? '' : exportGeneratedBeforeV2(table);
+            return this.statement(
+                `DELETE FROM ${table} WHERE wk=${v2Sql.wk} AND dev=${v2Sql.dev} AND rid IN ` +
+                `(${placeholders(ids.length)})${order} RETURNING rid`,
+                [workspaceId, deviceId, ...ids.map(encodeId), ...generated],
+            );
+        }
+        const order = generatedAt === null ? '' : exportGeneratedBefore(table);
+        return this.statement(
+            `DELETE FROM ${table} WHERE workspace_id=? AND device_id=? AND id IN ` +
+            `(${placeholders(ids.length)})${order} RETURNING id`,
+            [workspaceId, deviceId, ...ids, ...generated],
+        );
+    }
+
     private ingestDuplicateStatements(
         plan: IngestPlan,
         scope: IngestScope,
@@ -830,17 +981,25 @@ export class Store {
         for (const original of chunks(ids, sourceChunkRows)) {
             for (const part of chunks([...new Set(original)], duplicateIdsPerStatementMax)) {
                 plan.duplicateIndexes.push(plan.statements.length);
+                const keys = this.v2 ? `wk=${v2Sql.wk} AND dev=${v2Sql.dev} AND rid`
+                    : 'workspace_id=? AND device_id=? AND id';
                 plan.statements.push(this.statement(
-                    `SELECT count(*) AS n FROM ${table} WHERE workspace_id=? AND device_id=? AND ` +
-                    `id IN (${placeholders(part.length)})`,
-                    [scope.workspace_id, scope.device_id, ...part],
+                    `SELECT count(*) AS n FROM ${table} WHERE ${keys} IN ` +
+                    `(${placeholders(part.length)})`,
+                    [scope.workspace_id, scope.device_id,
+                        ...(this.v2 ? part.map(encodeId) : part)],
                 ));
             }
         }
     }
 
+    private healthV2(table: Table) {
+        return this.v2 && table !== 'sync_batches';
+    }
+
     private filter(table: Table, auth: Auth, url: URL, summaryCandidates = false): Filter {
-        const clauses = ['r.workspace_id=?'];
+        const v2 = this.healthV2(table);
+        const clauses = [v2 ? `r.wk=${v2Sql.wk}` : 'r.workspace_id=?'];
         const values: unknown[] = [auth.workspaceId];
         let end: string | undefined;
         let field = 'device_id';
@@ -850,7 +1009,7 @@ export class Store {
             field = 'activity_type';
         }
         if (url.searchParams.has(field)) {
-            clauses.push(`r.${field}=?`);
+            clauses.push(v2 ? `r.${field}=${v2Sql.word}` : `r.${field}=?`);
             values.push(url.searchParams.get(field));
         }
         const bounds = [
@@ -869,7 +1028,7 @@ export class Store {
                     end = bound;
                 }
                 clauses.push(`r.${candidateEnd ? 'start_at' : column}${operator}?`);
-                values.push(bound);
+                values.push(v2 ? micros(bound) : bound);
             }
         }
         assert(clauses.length === values.length, 'Every clause binds one value');
@@ -888,7 +1047,12 @@ export class Store {
         const order = storeOrder(table);
         const columns = [order.stamp, ...order.keys].map(column => 'r.' + column).join(',');
         const binaryKeys = order.keys.map(key => 'r.' + key + ' COLLATE BINARY').join(',');
-        const window = await this.read(
+        const window = this.healthV2(table) ? await this.nameDevices(auth, await this.read(
+            auth,
+            `SELECT ${v2KeyColumns} FROM ${table} r WHERE ${filter.sql} ` +
+            'ORDER BY r.start_at DESC,r.row LIMIT ? OFFSET ?',
+            [...filter.values, limit + 1, offset],
+        )) : await this.read(
             auth,
             `SELECT ${columns} FROM ${table} r WHERE ${filter.sql} ` +
             `ORDER BY r.${order.stamp} DESC,${binaryKeys} LIMIT ? OFFSET ?`,
@@ -919,12 +1083,13 @@ export class Store {
     private async selectTie(table: Table, auth: Auth, filter: Filter, stamp: string) {
         const order = storeOrder(table);
         const columns = [order.stamp, ...order.keys].map(column => 'r.' + column).join(',');
+        const stampValue = this.healthV2(table) ? micros(stamp) : stamp;
         const [counts] = await this.read(
             auth,
             `SELECT (SELECT count(*) FROM ${table} r WHERE ${filter.sql} AND ` +
             `r.${order.stamp}>?) before_count,(SELECT count(*) FROM ${table} r WHERE ` +
             `${filter.sql} AND r.${order.stamp}=?) tie_count`,
-            [...filter.values, stamp, ...filter.values, stamp],
+            [...filter.values, stampValue, ...filter.values, stampValue],
         );
         const before = Number(counts.before_count);
         const count = Number(counts.tie_count);
@@ -970,6 +1135,9 @@ export class Store {
         stamp: string,
         cursor: Row | undefined,
     ) {
+        if (this.healthV2(table)) {
+            return this.selectTiePageV2(table, auth, filter, stamp, cursor);
+        }
         const order = storeOrder(table);
         const columns = [order.stamp, ...order.keys].map(column => 'r.' + column).join(',');
         const binaryKeys = order.keys.map(key => 'r.' + key + ' COLLATE BINARY').join(',');
@@ -992,16 +1160,105 @@ export class Store {
         );
     }
 
+    private async selectTiePageV2(
+        table: Table,
+        auth: Auth,
+        filter: Filter,
+        stamp: string,
+        cursor: Row | undefined,
+    ) {
+        const cursorSql = cursor ? ' AND r.row>?' : '';
+        const cursorValues = cursor ? [cursor._row] : [];
+        return this.nameDevices(auth, await this.read(
+            auth,
+            `SELECT ${v2KeyColumns} FROM ${table} r WHERE ${filter.sql} AND ` +
+            `r.start_at=?${cursorSql} ORDER BY r.row LIMIT ?`,
+            [...filter.values, micros(stamp), ...cursorValues, capacity.pageRows],
+        ));
+    }
+
+    // Names a v2 summary row's type, unit or activity from a per-request map.
+    private async nameWords(auth: Auth, rows: Row[]) {
+        const fields = [['_type', 'type'], ['_unit', 'unit'], ['_activity', 'activity_type']];
+        const unknown = new Set<number>();
+        for (const row of rows) {
+            for (const [raw] of fields) {
+                if (raw in row && !this.wordNames.has(row[raw])) {
+                    unknown.add(row[raw]);
+                }
+            }
+        }
+        for (const part of chunks([...unknown], bindingsCountMax)) {
+            const found = await this.read(auth,
+                `SELECT sid,value FROM strings WHERE sid IN (${placeholders(part.length)})`, part);
+            for (const row of found) {
+                this.wordNames.set(row.sid, row.value);
+            }
+        }
+        for (const row of rows) {
+            for (const [raw, field] of fields) {
+                if (raw in row) {
+                    const name = this.wordNames.get(row[raw]);
+                    if (name === undefined) {
+                        throw new HttpError(500, internalErrorMessage);
+                    }
+                    row[field] = name;
+                    delete row[raw];
+                }
+            }
+        }
+        return rows;
+    }
+
+    // Decodes v2 key rows and names their devices from a per-request map, so that a long scan
+    // reads each device once instead of joining it on every row.
+    private async nameDevices(auth: Auth, rows: Row[]) {
+        decodeHealth(rows, true);
+        const unknown = [...new Set<number>(rows.map(row => row._dev))]
+            .filter(dev => !this.deviceNames.has(dev));
+        for (const part of chunks(unknown, bindingsCountMax)) {
+            const found = await this.read(auth,
+                `SELECT dev,device_id FROM devices WHERE dev IN (${placeholders(part.length)})`,
+                part);
+            for (const row of found) {
+                this.deviceNames.set(row.dev, row.device_id);
+            }
+        }
+        for (const row of rows) {
+            const name = this.deviceNames.get(row._dev);
+            if (name === undefined) {
+                throw new HttpError(500, internalErrorMessage);
+            }
+            row.device_id = name;
+        }
+        return rows;
+    }
+
     // Reads the full rows for the selected keys, keyed by identity.
     private async listRows(table: Table, auth: Auth, url: URL, pageKeys: Row[]) {
         const filter = this.filter(table, auth, url);
         const order = storeOrder(table);
-        const chunkSize = Math.floor((bindingsCountMax - filter.values.length) / order.keys.length);
+        const v2 = this.healthV2(table);
+        const keyCount = v2 ? 1 : order.keys.length;
+        const chunkSize = Math.floor((bindingsCountMax - filter.values.length) / keyCount);
         assert(chunkSize > 0, 'Every key chunk binds at least one key');
         const items: Row[] = [];
         const timezone = table === 'sync_batches' ? '' : ',s.timezone';
         const predicates = order.keys.map(key => `r.${key}=selected.${key}`).join(' AND ');
         for (const part of chunks(pageKeys, chunkSize)) {
+            if (v2) {
+                const projection = table === 'health_metrics' ? v2ListMetrics : v2ListWorkouts;
+                items.push(...decodeHealth(await this.read(
+                    auth,
+                    `WITH selected(row) AS (VALUES ${part.map(() => '(?)').join(',')}) ` +
+                    `SELECT ${projection} FROM selected CROSS JOIN ${table} r${v2DeviceJoin}` +
+                    `${v2Words(table)} ` +
+                    'CROSS JOIN sources o ON o.src=r.src CROSS JOIN sync_batches s ' +
+                    `ON s.batch=r.batch WHERE ${filter.sql} AND r.row=selected.row`,
+                    [...part.map(key => key._row), ...filter.values],
+                ), false));
+                continue;
+            }
             const selected = part.map(() => `(${placeholders(order.keys.length)})`).join(',');
             const keyValues = part.flatMap(key => order.keys.map(name => key[name]));
             const rows = await this.read(
@@ -1019,6 +1276,9 @@ export class Store {
     private toAgent(row: Row, table: Table): Row {
         const result = { ...row };
         delete result.workspace_id;
+        if (this.v2 && table === 'sync_batches') {
+            delete result.batch;
+        }
         const timestampFields = [
             'start_at', 'end_at', 'generated_at', 'received_at',
             'date_range_start', 'date_range_end',
@@ -1038,9 +1298,13 @@ export class Store {
 
     // Distinct values in default (UTF-16 code unit) order, as the source returned them.
     private async catalogValues(auth: Auth, table: string, column: string) {
+        const v2 = this.v2 && table !== 'sync_batches';
         const rows = await this.read(
             auth,
-            `SELECT ${column} value FROM ${table} WHERE workspace_id=? LIMIT ${catalogValuesMax}`,
+            v2 ? `SELECT t.value value FROM ${table} r CROSS JOIN strings t ON t.sid=r.${column} ` +
+                `WHERE r.wk=${v2Sql.wk} LIMIT ${catalogValuesMax}`
+                : `SELECT ${column} value FROM ${table} WHERE workspace_id=? ` +
+                `LIMIT ${catalogValuesMax}`,
             [auth.workspaceId],
         );
         const values = [...new Set<string>(rows.map(row => String(row.value)).filter(Boolean))];
@@ -1153,16 +1417,19 @@ export class Store {
         limit: number,
     ) {
         const rows: Row[] = [];
+        const v2 = this.v2;
         if (cursor) {
-            const tieValues = [cursor.start_at, cursor.device_id, cursor.id];
-            const tiePredicate = ' AND r.start_at=? AND (r.device_id,r.id)>(?,?)';
+            const tieValues = v2 ? [micros(cursor.start_at), cursor._row]
+                : [cursor.start_at, cursor.device_id, cursor.id];
+            const tiePredicate = v2 ? ' AND r.start_at=? AND r.row>?'
+                : ' AND r.start_at=? AND (r.device_id,r.id)>(?,?)';
             rows.push(...await this.scanSummaryPage(
                 table, auth, filter, tiePredicate, tieValues, limit,
             ));
         }
         if (rows.length < limit) {
             const olderPredicate = cursor ? ' AND r.start_at<?' : '';
-            const olderValues = cursor ? [cursor.start_at] : [];
+            const olderValues = cursor ? [v2 ? micros(cursor.start_at) : cursor.start_at] : [];
             const olderLimit = limit - rows.length;
             rows.push(...await this.scanSummaryPage(
                 table, auth, filter, olderPredicate, olderValues, olderLimit,
@@ -1171,7 +1438,7 @@ export class Store {
         return rows;
     }
 
-    private scanSummaryPage(
+    private async scanSummaryPage(
         table: 'health_metrics' | 'health_workouts',
         auth: Auth,
         filter: Filter,
@@ -1180,6 +1447,18 @@ export class Store {
         limit: number,
     ) {
         assert(limit > 0, 'A summary page reads at least one row');
+        if (this.v2) {
+            const projection =
+                table === 'health_metrics' ? v2SummaryMetrics : v2SummaryWorkouts;
+            const rows = await this.nameDevices(auth, await this.read(
+                auth,
+                `SELECT ${v2KeyColumns},r.end_at,s.timezone,${projection} FROM ${table} r ` +
+                'CROSS JOIN sync_batches s ON s.batch=r.batch WHERE ' +
+                `${filter.sql}${predicate} ORDER BY r.start_at DESC,r.row LIMIT ?`,
+                [...filter.values, ...values, limit],
+            ));
+            return this.nameWords(auth, rows);
+        }
         const projection =
             table === 'health_metrics' ? summaryProjectionMetrics : summaryProjectionWorkouts;
         return this.read(

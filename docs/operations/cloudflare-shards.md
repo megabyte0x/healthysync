@@ -59,6 +59,8 @@ Record the three returned IDs in the release config, replacing the corresponding
 "$wrangler" d1 migrations apply SHARD_2 --config "$cfg" --remote
 ```
 
+> The operator scripts named below (`shard-admin.mjs`, `workspace-migration.mjs`, `batch-moves.mjs`) are no longer on `main`, so they never ship with the Worker. Run them from a checkout of commit `687e1ea5ef40`; see [d1-v2-cutover.md](d1-v2-cutover.md).
+
 Create a mode-0600 operator JSON config at `$PWD/.healthsync-backups/shards-admin.json` (directory mode 0700). It must contain the same `account_id`, `compatibility_date` and exactly those four `d1_databases` entries (binding, name, real ID), with `"remote": true` on each. Use the pinned Wrangler; remote bindings start a Wrangler preview proxy. Do not set remote bindings in the release config. Run only one admin process at a time, on a trusted host; its process memory sees copied data. The CLI emits only table counts and state, not row values or digests.
 
 ### Brief global freeze, then per-workspace moves (Option C)
