@@ -454,8 +454,8 @@ const quickStartItems = [
   {
     title: "Choose and confirm a destination",
     body:
-      "Tap Continue. Choose Hosted HealthSync storage and tap Create Hosted Storage, or " +
-      "choose My own backend, enter its base URL and token, and tap Save and Test."
+      "Choose HealthSync storage, which needs HealthSync Plus, and follow the steps to set it " +
+      "up. Or choose your own server, enter its address and token, and tap Save and test."
   },
   {
     title: "Grant read access",
@@ -483,7 +483,7 @@ const storageModes = [
     title: "Hosted workspace",
     badge: "Managed",
     points: [
-      "No server to run: confirm by tapping Create Hosted Storage.",
+      "No server to run. Needs HealthSync Plus, bought in the app or on this website.",
       "Each workspace is isolated with its own ingest token.",
       "Includes a private, read-only agent endpoint and token.",
       "Refresh the agent token or reset storage from Settings."

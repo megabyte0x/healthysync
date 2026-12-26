@@ -532,8 +532,9 @@ const faqItems = [
   {
     question: "Is HealthSync free?",
     answer:
-      "Yes. HealthSync is free to download from the App Store, and the source code is open under " +
-      "Apache-2.0."
+      "HealthSync is free to download from the App Store, sending to your own server is free, " +
+      "and the source code is open under Apache-2.0. Hosted storage needs HealthSync Plus, at " +
+      "$5 a month or $15 a year."
   },
   {
     question: "Will this website read my Apple Health data?",

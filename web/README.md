@@ -59,8 +59,12 @@ GitHub Pages documentation entry points also point readers to the canonical site
 ## HealthSync Plus billing
 
 `/billing` is a static checkout page. It calls the hosted Worker to create a Dodo session
-without a workspace token and returns buyers to `/billing/success` for redemption instructions.
-Dodo sends the license email; no Dodo credentials are set on the website. Set
+without a workspace token and returns buyers to `/billing/success`.
+Dodo adds the purchase's license key to that address and emails it too. The page takes it out
+of the address, keeps it in the tab, and puts it in a
+`com.megabyte0x.healthsync://plus?purchase=<code>` link, which HealthSync 1.1.0 and later open.
+The app checks the same scheme, host and name in `HealthSync/Views/WebPurchaseView.swift`.
+No Dodo credentials are set on the website. Set
 `NEXT_PUBLIC_API_BASE_URL` at build time to point the browser at an isolated Worker during
 testing. For a Pages staging deployment, allow that Worker origin in `public/_headers`;
 local Next.js development does not serve the Pages headers. See the
