@@ -349,8 +349,7 @@ function BillingStatusPanel({
           </li>
           {status.grace_ends_at && (
             <li>
-              <strong>Time to choose a plan ends:</strong>{" "}
-              {new Date(status.grace_ends_at).toLocaleString()}
+              <strong>7-day grace ends:</strong> {new Date(status.grace_ends_at).toLocaleString()}
             </li>
           )}
           {status.current_period_end && (

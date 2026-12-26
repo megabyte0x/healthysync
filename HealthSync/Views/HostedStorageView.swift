@@ -96,13 +96,6 @@ struct HostedStorageView: View {
                 }
                 .buttonStyle(.plain)
                 HealthRowDivider()
-                if !appState.planState.isOn {
-                    NavigationLink(value: AppRoute.licenseKey) {
-                        HealthRow(title: "Have a license key?", icon: "ticket")
-                    }
-                    .buttonStyle(.plain)
-                    HealthRowDivider()
-                }
                 NavigationLink(value: AppRoute.agentAccess) {
                     HealthRow(
                         title: "Give an agent access", detail: "Read-only address and token",

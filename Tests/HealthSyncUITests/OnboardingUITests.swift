@@ -34,26 +34,27 @@ final class OnboardingUITests: XCTestCase {
         XCTAssertTrue(app.frame.contains(action.frame))
     }
 
+    /// The website's link reaches the app, and a link alone never moves uploads away from
+    /// someone's own server. The fixture uses its own server and never sends anything.
     @MainActor
-    func testLicenseKeyIsReachableFromSetup() {
+    func testPurchaseLinkOpensTheAppAndWaitsForThePersonWithTheirOwnServer() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-HealthSyncDiagnosticsFixture"]
         app.launch()
         defer { app.terminate() }
-
-        let welcome = app.buttons["onboarding-continue-button"]
-        XCTAssertTrue(welcome.waitForExistence(timeout: Self.timeoutSeconds))
-        welcome.tap()
-        let hosted = app.buttons["onboarding-destination-hosted"]
-        XCTAssertTrue(hosted.waitForExistence(timeout: Self.timeoutSeconds))
-        hosted.tap()
-        app.buttons["Have a license key?"].tap()
-
-        let field = app.textFields["license-key-field"]
-        XCTAssertTrue(field.waitForExistence(timeout: Self.timeoutSeconds))
-        app.buttons["license-key-redeem"].tap()
         XCTAssertTrue(
-            app.descendants(matching: .any)["license-key-failure"]
-                .waitForExistence(timeout: Self.timeoutSeconds)
+            app.tabBars.buttons["Activity"].waitForExistence(timeout: Self.timeoutSeconds)
         )
+
+        let link = "com.megabyte0x.healthsync://plus?purchase=synthetic-code"
+        app.open(try XCTUnwrap(URL(string: link)))
+
+        let turnOn = app.buttons["web-purchase-turn-on"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: Self.timeoutSeconds))
+        XCTAssertTrue(turnOn.isEnabled)
+        let failure = app.descendants(matching: .any)["web-purchase-failure"]
+        XCTAssertFalse(failure.exists)
+        turnOn.tap()
+        XCTAssertTrue(failure.waitForExistence(timeout: Self.timeoutSeconds))
     }
 }

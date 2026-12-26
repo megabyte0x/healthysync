@@ -60,10 +60,6 @@ private struct DestinationChooser: View {
                     isSelected: choice == .hostedHealthSync
                 ) { choice = .hostedHealthSync }
                 .accessibilityIdentifier("onboarding-destination-hosted")
-                if choice == .hostedHealthSync {
-                    Button("Have a license key?") { open(.licenseKey) }
-                        .buttonStyle(.health(.text))
-                }
                 if let failure { HealthNotice(kind: .failure, message: failure) }
             }
         } footer: {

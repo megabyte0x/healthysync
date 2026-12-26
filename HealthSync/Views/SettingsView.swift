@@ -56,11 +56,6 @@ struct SettingsView: View {
                         ? PlanPresentation(state: appState.planState).summary : "Not on",
                     icon: "key"
                 ))
-                // Purchase emails and the website send people to Settings for this row.
-                if !appState.planState.isOn {
-                    HealthRowDivider()
-                    link(.licenseKey, HealthRow(title: "Have a license key?", icon: "ticket"))
-                }
                 if appState.settings.storageMode == .hostedHealthSync {
                     HealthRowDivider()
                     link(.agentAccess, HealthRow(

@@ -575,7 +575,7 @@ final class AppState: ObservableObject {
     private var isScreenFixture = false
     #endif
 
-    private var isSyntheticDiagnosticsFixture: Bool {
+    var isSyntheticDiagnosticsFixture: Bool {
         #if DEBUG
         isScreenFixture
             || ProcessInfo.processInfo.arguments.contains("-HealthSyncDiagnosticsFixture")
@@ -1434,10 +1434,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    func redeemHostedLicense(_ licenseKey: String) async -> Bool {
+    /// Turns on a plan that was bought on the website, and makes storage for it when there is none.
+    func turnOnWebPurchase(_ purchase: WebPurchase) async -> Bool {
         guard !isSyntheticDiagnosticsFixture, !isBillingBusy else { return false }
-        let key = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return false }
+        // The payment provider calls the code of a purchase a license key, and so does the server.
+        let key = purchase.code
         isBillingBusy = true
         billingFeedback = nil
         lastError = nil
@@ -1482,14 +1483,14 @@ final class AppState: ObservableObject {
                 if let redemptionError { throw redemptionError }
                 guard saved else { return false }
             }
-            billingFeedback = HealthActionFeedback(kind: .success, message: "License redeemed.")
+            billingFeedback = HealthActionFeedback(kind: .success, message: "Plus is on.")
             return true
         } catch APIClientError.serverRejected(422) {
-            lastError = "This license isn't active. Check the key in your purchase email."
+            lastError = "This purchase isn’t active. If you were charged, write to support."
         } catch APIClientError.serverRejected(409) {
-            lastError = "This license is already redeemed or this workspace has a subscription."
+            lastError = "This purchase is used elsewhere, or your storage already has a plan."
         } catch {
-            lastError = "Could not redeem your license. Try again."
+            lastError = "Plus could not be turned on. Try again."
         }
         return false
     }

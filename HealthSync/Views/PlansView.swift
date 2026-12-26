@@ -102,12 +102,6 @@ struct PlansView: View {
             case .appleOnly:
                 appleButton(kind: .primary)
             }
-            Button("Have a license key?") {
-                navigator.push(.licenseKey, isSettingUp: isSettingUp)
-            }
-            .buttonStyle(.health(.text))
-            .disabled(isBlocked)
-            .accessibilityIdentifier("plans-license-key")
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 14)
@@ -151,6 +145,10 @@ struct PlansView: View {
                 .font(.footnote)
                 .tint(HealthField.plus.ink)
                 .fixedSize(horizontal: false, vertical: true)
+            Text("Already have a plan? Open your purchase link on this iPhone.")
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("plans-existing-purchase")
             Button("Restore Apple purchases") {
                 Task {
                     guard await appState.restorePlus() else { return }

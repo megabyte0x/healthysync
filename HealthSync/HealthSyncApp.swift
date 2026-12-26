@@ -47,6 +47,16 @@ struct ContentRootView: View {
         AppShell()
             .environmentObject(navigator)
             .environmentObject(catalog)
+            .onOpenURL { url in
+                guard let purchase = WebPurchase(url: url) else { return }
+                Task {
+                    // Only the saved settings say whether this iPhone is still being set up.
+                    await appState.bootstrap()
+                    navigator.openWebPurchase(
+                        purchase, isSettingUp: appState.shouldShowOnboarding
+                    )
+                }
+            }
             .onChange(of: scenePhase, initial: true) { _, newPhase in
                 appState.setScenePhase(newPhase)
                 switch newPhase {

@@ -49,8 +49,6 @@ final class AccessibilityAuditUITests: XCTestCase {
         open("onboarding-destination-hosted", in: app)
         open("onboarding-destination-continue", in: app)
         try audit(app, screen: "Plans")
-        open("plans-license-key", in: app)
-        try audit(app, screen: "License key")
     }
 
     @MainActor
@@ -72,6 +70,12 @@ final class AccessibilityAuditUITests: XCTestCase {
             try audit(app, screen: name)
             app.navigationBars.buttons.firstMatch.tap()
         }
+        let link = "com.megabyte0x.healthsync://plus?purchase=synthetic-code"
+        app.open(try XCTUnwrap(URL(string: link)))
+        XCTAssertTrue(
+            app.buttons["web-purchase-turn-on"].waitForExistence(timeout: Self.timeoutSeconds)
+        )
+        try audit(app, screen: "Web purchase")
     }
 
     @MainActor

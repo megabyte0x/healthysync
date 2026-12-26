@@ -143,13 +143,6 @@ struct OwnServerView: View {
                 .buttonStyle(.plain)
                 .disabled(!canSave)
                 .accessibilityIdentifier("use-hosted-storage-button")
-                if !appState.planState.isOn {
-                    HealthRowDivider()
-                    NavigationLink(value: AppRoute.licenseKey) {
-                        HealthRow(title: "Have a license key?", icon: "ticket")
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
     }

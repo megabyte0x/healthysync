@@ -2030,6 +2030,7 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
     private static var pausedResponses: [() -> Void] = []
     private static var pausesHostedReset = false
     private static var hostedApplePlan = "plus"
+    private static var webPurchaseStatusCode = 200
     static var requests: [String] {
         lock.withLock { recorded.map { $0.url?.absoluteString ?? "" } }
     }
@@ -2043,11 +2044,16 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
             pausedResponses.removeAll()
             self.pausesHostedReset = pausesHostedReset
             hostedApplePlan = "plus"
+            webPurchaseStatusCode = 200
         }
     }
 
     static func setHostedApplePlan(_ state: String) {
         lock.withLock { hostedApplePlan = state }
+    }
+
+    static func answerWebPurchases(with statusCode: Int) {
+        lock.withLock { webPurchaseStatusCode = statusCode }
     }
 
     static func rejectDelayedUpload() {
@@ -2082,6 +2088,8 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
         let statusCode: Int
         if url.host == "mine.example", url.path == "/api/apple-health/routes" {
             statusCode = 404
+        } else if url.path == "/api/hosted/billing/redeem-license" {
+            statusCode = Self.lock.withLock { Self.webPurchaseStatusCode }
         } else {
             statusCode = 200
         }
@@ -2105,6 +2113,12 @@ private final class NetworkRecordingURLProtocol: URLProtocol {
             body = #"{"workspace_id":"new-hosted","backend_url":"https://api.healthysync.app","#
                 + #""agent_endpoint":"https://api.healthysync.app/api/agent/health-data","#
                 + #""ingest_token":"new-ingest","agent_token":"new-agent"}"#
+        case ("api.healthysync.app", "/api/hosted/billing/redeem-license"):
+            body = #"{"workspace_id":"new-hosted","enforcement_mode":"enforce","#
+                + #""access_allowed":true,"billing_status":"active","billing_provider":"dodo","#
+                + #""plan_slug":"hosted_yearly","grace_ends_at":null,"#
+                + #""current_period_end":"2027-12-26T00:00:00Z","cancel_at_period_end":false,"#
+                + #""has_customer_portal":true,"plans":[]}"#
         case ("api.healthysync.app", "/api/billing/apple/transaction"):
             let state = Self.lock.withLock { Self.hostedApplePlan }
             body = #"{"state":"\#(state)","access_allowed":true,"paywall_enforced":false}"#
@@ -2927,6 +2941,57 @@ final class StorageOptInAppStateTests: XCTestCase {
             ["/api/hosted/workspaces", "/api/billing/apple/transaction",
              "/api/billing/apple/transaction"]
         )
+    }
+
+    private func webPurchase() throws -> WebPurchase {
+        let link = "com.megabyte0x.healthsync://plus?purchase=synthetic-code"
+        return try XCTUnwrap(URL(string: link).flatMap(WebPurchase.init(url:)))
+    }
+
+    func testWebPurchaseMakesStorageOnceAndSelectsItOnlyWhenAccepted() async throws {
+        let keychain = MemoryKeychain()
+        let appState = makeAppState(databaseURL: databaseURL(), keychain: keychain)
+        await appState.bootstrap()
+        let purchase = try webPurchase()
+
+        for refused in [409, 422, 502] {
+            NetworkRecordingURLProtocol.answerWebPurchases(with: refused)
+            let isOn = await appState.turnOnWebPurchase(purchase)
+            XCTAssertFalse(isOn)
+            XCTAssertNotNil(appState.lastError)
+            XCTAssertNil(appState.settings.storageMode)
+            XCTAssertFalse(appState.hasHostedIngestToken)
+        }
+
+        NetworkRecordingURLProtocol.answerWebPurchases(with: 200)
+        let isOn = await appState.turnOnWebPurchase(purchase)
+        XCTAssertTrue(isOn)
+        XCTAssertEqual(appState.settings.storageMode, .hostedHealthSync)
+        XCTAssertTrue(appState.hasHostedIngestToken)
+        XCTAssertTrue(appState.planState.isOn)
+        XCTAssertNil(keychain.pendingHostedWorkspace)
+        let paths = NetworkRecordingURLProtocol.requests.compactMap { URL(string: $0)?.path }
+        XCTAssertEqual(paths.filter { $0 == "/api/hosted/workspaces" }.count, 1)
+        XCTAssertEqual(paths.filter { $0 == "/api/hosted/billing/redeem-license" }.count, 4)
+        XCTAssertFalse(NetworkRecordingURLProtocol.requests.contains { $0.contains("synthetic") })
+    }
+
+    func testWebPurchaseUsesTheStorageThatIsAlreadyThere() async throws {
+        let url = databaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        try await store.saveSettings(syncReadySettings(mode: .hostedHealthSync))
+        let keychain = MemoryKeychain()
+        keychain.hostedIngestToken = "existing-ingest"
+        let appState = makeAppState(databaseURL: url, keychain: keychain)
+        await appState.bootstrap()
+
+        let isOn = await appState.turnOnWebPurchase(try webPurchase())
+
+        XCTAssertTrue(isOn)
+        XCTAssertTrue(appState.planState.isOn)
+        XCTAssertFalse(NetworkRecordingURLProtocol.requests.contains {
+            $0.hasSuffix("/api/hosted/workspaces")
+        })
     }
 
     func testOwnBackendNegativeAcknowledgementDoesNotSaveDestination() async throws {

@@ -23,7 +23,7 @@ enum AppRoute: Hashable {
     case ownServer
     case plans
     case plan
-    case licenseKey
+    case webPurchase(WebPurchase)
     case whatLeaves
     case category(HealthMetricCategory)
     case howOften
@@ -39,7 +39,7 @@ enum AppRoute: Hashable {
         case .ownServer: "own-server"
         case .plans: "plans"
         case .plan: "plan"
-        case .licenseKey: "license-key"
+        case .webPurchase: "web-purchase"
         case .whatLeaves: "what-leaves"
         case .category(let category): "category-\(category.rawValue)"
         case .howOften: "how-often"
@@ -57,7 +57,7 @@ enum AppRoute: Hashable {
         case .ownServer: OwnServerView()
         case .plans: PlansView()
         case .plan: PlanView()
-        case .licenseKey: LicenseKeyView()
+        case .webPurchase(let purchase): WebPurchaseView(purchase: purchase)
         case .whatLeaves: WhatLeavesView()
         case .category(let category): HealthCategoryView(category: category)
         case .howOften: HowOftenView()
@@ -95,6 +95,16 @@ final class AppNavigator: ObservableObject {
         } else {
             tab = .home
             homePath.append(route)
+        }
+    }
+
+    /// Opens a plan that was bought on the website, over whatever was open.
+    func openWebPurchase(_ purchase: WebPurchase, isSettingUp: Bool) {
+        if isSettingUp {
+            setupPath = [.destination, .webPurchase(purchase)]
+        } else {
+            tab = .settings
+            settingsPath = [.webPurchase(purchase)]
         }
     }
 

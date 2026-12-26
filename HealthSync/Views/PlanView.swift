@@ -47,14 +47,10 @@ struct PlanView: View {
     }
 
     private var offers: some View {
-        VStack(spacing: 9) {
-            NavigationLink("See plans", value: AppRoute.plans)
-                .buttonStyle(.health)
-            NavigationLink("Have a license key?", value: AppRoute.licenseKey)
-                .buttonStyle(.health(.text))
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 22)
+        NavigationLink("See plans", value: AppRoute.plans)
+            .buttonStyle(.health)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 22)
     }
 
     private var management: some View {

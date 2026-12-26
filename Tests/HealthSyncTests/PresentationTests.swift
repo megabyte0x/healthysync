@@ -467,6 +467,47 @@ final class AppNavigatorTests: XCTestCase {
         XCTAssertEqual(navigator.homePath, [.howOften])
     }
 
+    func testOnlyAPurchaseLinkCarriesAPurchase() throws {
+        func purchase(_ text: String) -> WebPurchase? {
+            URL(string: text).flatMap(WebPurchase.init(url:))
+        }
+        let link = "com.megabyte0x.healthsync://plus?purchase=sample-code_1"
+        XCTAssertEqual(purchase(link)?.code, "sample-code_1")
+        // Browsers may change the case of a scheme and of a host.
+        XCTAssertEqual(
+            purchase("com.megabyte0x.HealthSync://Plus?purchase=sample")?.code, "sample"
+        )
+        let longest = String(repeating: "a", count: 256)
+        let base = "com.megabyte0x.healthsync://plus"
+        XCTAssertNotNil(purchase("\(base)?purchase=\(longest)"))
+        for refused in [
+            "https://healthysync.app/plus?purchase=sample", "healthsync://plus?purchase=sample",
+            "com.megabyte0x.healthsync://reset?purchase=sample", base, "\(base)?purchase=",
+            "\(base)?code=sample", "\(base)?purchase=one&purchase=two",
+            "\(base)?purchase=a%20b", "\(base)?purchase=%C3%A9", "\(base)?purchase=\(longest)a"
+        ] {
+            XCTAssertNil(purchase(refused), refused)
+        }
+    }
+
+    func testPurchaseLinkOpensOverWhatWasOpen() throws {
+        let url = try XCTUnwrap(URL(string: "com.megabyte0x.healthsync://plus?purchase=sample"))
+        let purchase = try XCTUnwrap(WebPurchase(url: url))
+        let navigator = AppNavigator(tab: .activity)
+        navigator.push(.howOften, isSettingUp: false)
+        navigator.openWebPurchase(purchase, isSettingUp: false)
+        XCTAssertEqual(navigator.tab, .settings)
+        XCTAssertEqual(navigator.settingsPath, [.webPurchase(purchase)])
+        navigator.planTurnedOn(isSettingUp: false)
+        XCTAssertEqual(navigator.settingsPath, [.plan])
+
+        navigator.push(.plans, isSettingUp: true)
+        navigator.openWebPurchase(purchase, isSettingUp: true)
+        XCTAssertEqual(navigator.setupPath, [.destination, .webPurchase(purchase)])
+        navigator.planTurnedOn(isSettingUp: true)
+        XCTAssertEqual(navigator.setupPath, [.destination, .whatLeaves])
+    }
+
     func testSetupGoesOnAfterAPlanAndEndsOnHome() {
         let navigator = AppNavigator(tab: .settings)
         navigator.push(.destination, isSettingUp: true)

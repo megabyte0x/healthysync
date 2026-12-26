@@ -141,6 +141,10 @@ extension ScreenGalleryTests {
         isSettingUp: true, settings: AppStateFixture.setupSettings
     )
 
+    private static let purchase = WebPurchase(
+        url: URL(string: "com.megabyte0x.healthsync://plus?purchase=sample")!
+    )!
+
     private static let setupScenes = [
         Scene(name: "setup-1-welcome", fixture: setupFixture, hostedToken: nil),
         Scene(
@@ -155,8 +159,8 @@ extension ScreenGalleryTests {
             path: [.destination, .plans], countryCode: "IND", hostedToken: nil
         ),
         Scene(
-            name: "setup-4-license", fixture: setupFixture,
-            path: [.destination, .plans, .licenseKey], hostedToken: nil
+            name: "setup-4-web-purchase", fixture: setupFixture,
+            path: [.destination, .webPurchase(purchase)], hostedToken: nil
         ),
         Scene(
             name: "setup-5-own-server", fixture: setupFixture,
@@ -314,6 +318,11 @@ extension ScreenGalleryTests {
             name: "line-5-own-server",
             fixture: AppStateFixture(settings: AppStateFixture.ownServerSettings),
             path: [.destination]
+        ),
+        Scene(
+            name: "line-5-own-server-web-purchase",
+            fixture: AppStateFixture(settings: AppStateFixture.ownServerSettings),
+            tab: .settings, path: [.webPurchase(purchase)]
         ),
         Scene(
             name: "line-6-agent", fixture: sentFixture, path: [.destination, .agentAccess]

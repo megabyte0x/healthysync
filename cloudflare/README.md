@@ -17,6 +17,12 @@ The tests use local data and cover the Worker, summary cache, workspace moves an
 
 ## Dodo Payments web checkout and license redemption
 
+A web buyer never types a key into the app, because Apple's guideline 3.1.1 bars license keys
+as a way to unlock one. Dodo's key is only the code of the purchase: Dodo adds it to the
+`/billing/success` address and emails it, the page puts it in a
+`com.megabyte0x.healthsync://plus?purchase=<code>` link, and the app sends it to
+`/api/hosted/billing/redeem-license`.
+
 Keep checkout off on the production Worker until Team approves launch. The public
 checkout route is disabled unless `DODO_LICENSE_CHECKOUT_ENABLED=true`, and Dodo mode
 defaults to `test_mode`. Use separate Dodo credentials, products and D1 data for sandbox
@@ -28,9 +34,10 @@ verification; never send test subscriptions to a production Worker or directory.
    after `npm --prefix cloudflare ci`. It creates (or updates) a **License Key** entitlement
    with one activation and no separate expiry, plus recurring USD products for HealthSync
    Plus: $5 billed monthly and $15 billed yearly, both with purchasing power parity on and
-   the entitlement attached. Dodo emails the key, and the activation message points to
-   HealthSync → Settings → Hosted Storage → Have a license key? The script prints the two
-   product IDs for step 2. It refuses live mode unless you pass `--live`.
+   the entitlement attached. Dodo emails the key, and the activation message points to the
+   website's `/billing/success` page. Running it again updates that message, so run it for live
+   mode when that page and the app version that opens its link are out. The script prints the
+   two product IDs for step 2. It refuses live mode unless you pass `--live`.
 2. Apply `directory/0004_dodo_license_redemption.sql` in the isolated **directory** D1
    (not the health shards). Set Worker secrets `DODO_PAYMENTS_API_KEY` and
    `DODO_PAYMENTS_WEBHOOK_KEY` from the same Dodo environment. Set
@@ -44,7 +51,7 @@ verification; never send test subscriptions to a production Worker or directory.
    endpoint would be `https://api.healthysync.app/api/webhooks/dodo` after approval.
 4. Enable the public checkout flag in the sandbox and set `BILLING_LAUNCH_AT` to a time and
    `BILLING_ENFORCEMENT_MODE=enforce` there to smoke-test actual access gating. Complete a test purchase, verify Dodo sends the
-   key, redeem it on iOS, check that the workspace reports Plus, and exercise cancellation
+   key, open its link on an iPhone, check that the workspace reports Plus, and exercise cancellation
    and refund. Checkout redirects alone never grant access. The server stores a keyed hash
    of the license, not the plaintext key; a successful claim is bound to one stable billing
    workspace and survives a hosted workspace reset. A full subscription-payment refund
