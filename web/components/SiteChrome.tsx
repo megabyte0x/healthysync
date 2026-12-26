@@ -79,6 +79,7 @@ const footerColumns = [
     title: "Company",
     links: [
       { href: "/privacy", label: "Privacy policy" },
+      { href: "/terms", label: "Terms of use" },
       { href: `mailto:${CONTACT_EMAIL}`, label: "Contact" }
     ]
   }
