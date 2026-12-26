@@ -1,10 +1,8 @@
 import SwiftUI
-import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var navigator: AppNavigator
-    @State private var isShowingSupport = false
 
     var body: some View {
         NavigationStack(path: $navigator.settingsPath) {
@@ -20,7 +18,6 @@ struct SettingsView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationTitle("Settings")
             .navigationDestination(for: AppRoute.self) { $0.screen }
-            .sheet(isPresented: $isShowingSupport) { SupportSheet(prompt: .current) }
         }
     }
 
@@ -91,15 +88,6 @@ struct SettingsView: View {
     private var about: some View {
         HealthSection(title: "About") {
             HealthRowGroup {
-                Button { isShowingSupport = true } label: {
-                    HealthRow(
-                        title: "Support HealthSync", detail: "Send ZEC to help development",
-                        icon: "heart"
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("support-development-button")
-                HealthRowDivider()
                 webLink("Help and guides", icon: "questionmark.circle", HealthSyncLinks.support)
                 HealthRowDivider()
                 webLink("Privacy policy", icon: "hand.raised", HealthSyncLinks.privacyPolicy)
@@ -125,54 +113,5 @@ struct SettingsView: View {
             HealthRow(title: title, detail: detail, icon: icon, accessory: "arrow.up.right")
         }
         .buttonStyle(.plain)
-    }
-}
-
-struct SupportDevelopmentPrompt: Equatable {
-    let paymentMethodLabel: String
-    let zcashAddress: String
-
-    var message: String {
-        "Send \(paymentMethodLabel) to help pay for continued development. "
-            + "It doesn’t unlock anything."
-    }
-
-    static let current = SupportDevelopmentPrompt(
-        paymentMethodLabel: "ZEC",
-        // The address is one unbroken string; the literal only wraps it for line length.
-        zcashAddress: """
-            u1cyxqx2za9c7g2h7tjz0nn7rdf5fgykmqgw4eke7fvfa9pd7lynjkqfeq4hzd3t\
-            kys4pvku5xnmmwclm77jv9ljkhdefrvzc6pgehc63rcnmylqlxt0fmz55t6wdp6d\
-            yk5w2hzx06hs93xun5smexvwn04ju4ppy54gx477ftequajh0t
-            """
-    )
-}
-
-struct SupportSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let prompt: SupportDevelopmentPrompt
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Support HealthSync")
-                    .font(.healthSection)
-                    .accessibilityAddTraits(.isHeader)
-                Text(prompt.message)
-                    .font(.callout)
-                    .foregroundStyle(HealthPalette.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                HealthCopyBlock(title: "Zcash address", value: prompt.zcashAddress)
-                Button("Done") { dismiss() }
-                    .buttonStyle(.health(.outline))
-            }
-            .foregroundStyle(HealthPalette.ink)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 28)
-        }
-        .background(HealthPalette.paper)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 }

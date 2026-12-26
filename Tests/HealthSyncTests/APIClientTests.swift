@@ -1162,26 +1162,6 @@ final class InitialAppTabTests: XCTestCase {
     }
 }
 
-final class SupportDevelopmentPromptTests: XCTestCase {
-    func testPromptUsesZcashOnlySupportDetails() {
-        let prompt = SupportDevelopmentPrompt.current
-
-        XCTAssertEqual(prompt.paymentMethodLabel, "ZEC")
-        XCTAssertEqual(
-            prompt.message,
-            "Send ZEC to help pay for continued development. It doesn’t unlock anything."
-        )
-        XCTAssertFalse(prompt.message.contains("$"))
-        XCTAssertFalse(prompt.message.contains("10"))
-        XCTAssertEqual(
-            prompt.zcashAddress,
-            "u1cyxqx2za9c7g2h7tjz0nn7rdf5fgykmqgw4eke7fvfa9pd7lynjkqfeq4hzd3tkys4pvku"
-                + "5xnmmwclm77jv9ljkhdefrvzc6pgehc63rcnmylqlxt0fmz55t6wdp6dyk5w2hzx06hs93xu"
-                + "n5smexvwn04ju4ppy54gx477ftequajh0t"
-        )
-    }
-}
-
 private final class UploadTestURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> Data)?
     override class func canInit(with request: URLRequest) -> Bool { true }
