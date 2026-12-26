@@ -248,9 +248,10 @@ function TermsWeb() {
             support for it.
           </p>
           <p>
-            <strong>Your license key.</strong> Dodo Payments emails you a license key, which you
-            enter in the app. One key turns on Plus for one HealthSync storage, so please
-            don&apos;t share or resell it.
+            <strong>Turning on Plus.</strong> Dodo Payments emails you a purchase code. Our website
+            uses it to make a link that opens the app on your iPhone and turns on Plus. The link
+            needs HealthSync 1.1 or later. One purchase turns on Plus for one HealthSync storage,
+            so please don&apos;t share or resell the code.
           </p>
           <p>
             <strong>Cancelling.</strong> Open the <a href="/billing">HealthSync Plus page</a>, load
@@ -287,8 +288,9 @@ function TermsPlanEnd() {
             ))}
           </ul>
           <p>
-            To delete your stored records, use Reset Hosted Storage in the app, which deletes them
-            and sets up new, empty storage, or email{" "}
+            To delete your stored records, reset HealthSync storage in the app. That deletes them,
+            discards any records still waiting on your iPhone, and sets up new, empty storage. Or
+            email{" "}
             <a href={`mailto:${contactEmail}`}>{contactEmail}</a>. You can&apos;t undo this. It
             does not remove anything from Apple Health, or copies that your agents and tools have
             already read.
