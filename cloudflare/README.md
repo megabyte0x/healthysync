@@ -17,6 +17,12 @@ The tests use local data and cover the Worker, summary cache, workspace moves an
 
 ## Dodo Payments web checkout and license redemption
 
+A web buyer never types a key into the app, because Apple's guideline 3.1.1 bars license keys
+as a way to unlock one. Dodo's key is only the code of the purchase: Dodo adds it to the
+`/billing/success` address and emails it, the page puts it in a
+`com.megabyte0x.healthsync://plus?purchase=<code>` link, and the app sends it to
+`/api/hosted/billing/redeem-license`.
+
 Keep checkout off on the production Worker until Team approves launch. The public
 checkout route is disabled unless `DODO_LICENSE_CHECKOUT_ENABLED=true`, and Dodo mode
 defaults to `test_mode`. Use separate Dodo credentials, products and D1 data for sandbox
@@ -28,9 +34,10 @@ verification; never send test subscriptions to a production Worker or directory.
    after `npm --prefix cloudflare ci`. It creates (or updates) a **License Key** entitlement
    with one activation and no separate expiry, plus recurring USD products for HealthSync
    Plus: $5 billed monthly and $15 billed yearly, both with purchasing power parity on and
-   the entitlement attached. Dodo emails the key, and the activation message points to
-   HealthSync → Settings → Hosted Storage → Have a license key? The script prints the two
-   product IDs for step 2. It refuses live mode unless you pass `--live`.
+   the entitlement attached. Dodo emails the key, and the activation message points to the
+   website's `/billing/success` page. Running it again updates that message, so run it for live
+   mode when that page and the app version that opens its link are out. The script prints the
+   two product IDs for step 2. It refuses live mode unless you pass `--live`.
 2. Apply `directory/0004_dodo_license_redemption.sql` in the isolated **directory** D1
    (not the health shards). Set Worker secrets `DODO_PAYMENTS_API_KEY` and
    `DODO_PAYMENTS_WEBHOOK_KEY` from the same Dodo environment. Set
@@ -42,9 +49,9 @@ verification; never send test subscriptions to a production Worker or directory.
    subscription lifecycle events (activation, renewal, update, plan change, past due, hold,
    pause/resume, cancellation, failure and expiry) and `refund.succeeded`. The production
    endpoint would be `https://api.healthysync.app/api/webhooks/dodo` after approval.
-4. Enable the public checkout flag in the sandbox and set `BILLING_ENFORCEMENT_MODE=enforce`
-   there to smoke-test actual access gating. Complete a test purchase, verify Dodo sends the
-   key, redeem it on iOS, check that the workspace reports Plus, and exercise cancellation
+4. Enable the public checkout flag in the sandbox and set `BILLING_LAUNCH_AT` to a time and
+   `BILLING_ENFORCEMENT_MODE=enforce` there to smoke-test actual access gating. Complete a test purchase, verify Dodo sends the
+   key, open its link on an iPhone, check that the workspace reports Plus, and exercise cancellation
    and refund. Checkout redirects alone never grant access. The server stores a keyed hash
    of the license, not the plaintext key; a successful claim is bound to one stable billing
    workspace and survives a hosted workspace reset. A full subscription-payment refund
@@ -61,6 +68,23 @@ verification; never send test subscriptions to a production Worker or directory.
    enable checkout with `DODO_PAYMENTS_ENVIRONMENT=live_mode`. Apple In-App Purchase is
    independent of Dodo credentials and remains available in the iOS app.
 
+## Who needs a plan, and when
+
+There is no trial. `BILLING_LAUNCH_AT` separates current workspaces from new ones:
+
+| Workspace | Access without a plan |
+| --- | --- |
+| Created before `BILLING_LAUNCH_AT` | Until `BILLING_GRACE_DAYS` (14) after it |
+| Created at or after it | None: sync, agent reads and token rotation return `402` |
+
+Resetting a workspace keeps its first end date, and nothing stored is deleted when access stops.
+
+Turning it on takes two settings, both with explicit approval. The launch date alone makes the
+status route report the end date, so the app shows the notice while access stays open.
+`BILLING_ENFORCEMENT_MODE=enforce` then refuses access. It has no effect without a valid launch
+date, because every current workspace would lose access at once. Set the launch date to a time
+after app version 1.1.0 is in the App Store: earlier versions cannot show the notice or sell a plan.
+
 ## Hosted admission and deletion behavior
 
 - The [Workers rate-limit bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) admit workspace provisioning by Cloudflare's `CF-Connecting-IP` (10 requests per 60 seconds) and protected routes by the HMAC of the bearer (300 per 60 seconds across routes). They run before body parsing or D1 auth and return `429` with `Retry-After`. Counters are approximate and per Cloudflare location; the D1 storage bound is separate. The Supabase bridge keeps the bearer and upstream status/headers. It does not supply a trusted original IP: bridged anonymous requests can share an egress-IP bucket. Do not key by `X-Forwarded-For` or another caller-controlled header.
@@ -74,4 +98,4 @@ Cloudflare deployment `ea095bb8-2df1-4fd9-ad33-fac41135259d` serves version `338
 
 Original D1 schema and migration metadata confirmed `0001`–`0005` applied and `0006` not applied. The recovered `0005_paywall.sql` is schema-equivalent to the live table and index; the unpublished original file was not recovered byte for byte. At cutover, copy and verify existing entitlements into the directory. A stable billing ID preserves entitlements across shard moves and workspace resets without a cross-database entitlement transfer. The directory enforces the five-workspace purchase limit and applies notifications across all attached workspaces. New health shards can apply the full historical migration chain; their local entitlement tables are not used by the routed Worker.
 
-The sharding change does not enable the paywall or add a retention policy. The recovered 30-day ingest window applies only if the existing paywall is explicitly enforced and the workspace is in the free state. Analytics events retain their deployed names and shape; the daily-active check is shard-local and can count a device on two shards if it syncs to both on the same UTC day. Review these differences, size headroom with synthetic load, and follow the [approval-gated cutover runbook](../docs/operations/cloudflare-shards.md).
+The sharding change does not enable the paywall or add a retention policy. The recovered trial, free state and 30-day ingest window were removed on 25 December 2026: there is no trial, and access follows [Who needs a plan, and when](#who-needs-a-plan-and-when). Analytics events retain their deployed names and shape; the daily-active check is shard-local and can count a device on two shards if it syncs to both on the same UTC day. Review these differences, size headroom with synthetic load, and follow the [approval-gated cutover runbook](../docs/operations/cloudflare-shards.md).

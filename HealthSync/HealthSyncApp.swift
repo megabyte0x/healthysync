@@ -36,266 +36,66 @@ struct HealthSyncApp: App {
     }
 }
 
+/// Shows the app and tells the app state when the scene comes and goes.
 struct ContentRootView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab = InitialAppTab.resolve()
-
-    @ViewBuilder
-    private var syncProgress: some View {
-        switch appState.foregroundSync {
-        case .historical:
-            ForegroundSyncProgressView(
-                title: "Syncing selected range…", progress: appState.backfillProgress
-            )
-        case .initialImport:
-            ForegroundSyncProgressView(
-                title: appState.initialImportProgress == 0
-                    ? "Reading Apple Health…"
-                    : "Syncing Apple Health…",
-                progress: appState.initialImportProgress
-            )
-        case nil:
-            EmptyView()
-        }
-    }
+    @StateObject private var navigator = AppNavigator()
+    @StateObject private var catalog = HostedPlanCatalog()
 
     var body: some View {
-        Group {
-            if appState.shouldShowOnboarding {
-                OnboardingView()
-            } else {
-                TabView(selection: $selectedTab) {
-                    DashboardView()
-                        .tabItem {
-                            Label("Dashboard", systemImage: "waveform.path.ecg")
-                        }
-                        .tag(AppTab.dashboard)
-
-                    SettingsView()
-                        .tabItem {
-                            Label("Settings", systemImage: "gearshape")
-                        }
-                        .tag(AppTab.settings)
-                }
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if appState.foregroundSync != nil {
-                VStack(spacing: 8) {
-                    syncProgress
-                    if appState.canStopSync {
-                        StopSyncButton()
-                    }
-                }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(.regularMaterial)
-            }
-        }
-        .onChange(of: scenePhase, initial: true) { _, newPhase in
-            appState.setScenePhase(newPhase)
-            switch newPhase {
-            case .active:
+        AppShell()
+            .environmentObject(navigator)
+            .environmentObject(catalog)
+            .onOpenURL { url in
+                guard let purchase = WebPurchase(url: url) else { return }
                 Task {
-                    await appState.sceneDidBecomeActive()
+                    // Only the saved settings say whether this iPhone is still being set up.
+                    await appState.bootstrap()
+                    navigator.openWebPurchase(
+                        purchase, isSettingUp: appState.shouldShowOnboarding
+                    )
                 }
-            case .background:
-                appState.sceneDidEnterBackground()
-            case .inactive:
-                break
-            @unknown default:
-                break
             }
-        }
-    }
-}
-
-private struct ForegroundSyncProgressView: View {
-    let title: String
-    let progress: Double
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ProgressView(value: progress) {
-                HStack {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if progress == 0 {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .controlSize(.small)
-                            .accessibilityHidden(true)
-                    } else {
-                        Text(
-                            progress,
-                            format: .percent.precision(.fractionLength(0)).rounded(rule: .down)
-                        )
-                            .monospacedDigit()
-                            .accessibilityHidden(true)
+            .onChange(of: scenePhase, initial: true) { _, newPhase in
+                appState.setScenePhase(newPhase)
+                switch newPhase {
+                case .active:
+                    Task {
+                        await appState.sceneDidBecomeActive()
                     }
+                case .background:
+                    appState.sceneDidEnterBackground()
+                case .inactive:
+                    break
+                @unknown default:
+                    break
                 }
             }
-            .tint(HealthSyncTheme.primaryBlue)
-
-            Text("Keep HealthSync open. Your screen is staying on.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
     }
 }
 
-enum AppTab: Hashable {
-    case dashboard
-    case settings
-}
-
-enum InitialAppTab {
-    static func resolve(arguments: [String] = ProcessInfo.processInfo.arguments) -> AppTab {
-        #if DEBUG
-        if arguments.contains("-HealthSyncOpenSettings") {
-            return .settings
-        }
-        #endif
-
-        return .dashboard
-    }
-}
-
-// MARK: - HealthSync Theme
-
-struct HealthSyncTheme {
-    static let primaryRed = Color(red: 255/255, green: 45/255, blue: 85/255)
-    static let primaryPink = Color(red: 255/255, green: 73/255, blue: 129/255)
-    static let primaryBlue = Color(red: 0/255, green: 122/255, blue: 255/255)
-    static let primaryCyan = Color(red: 50/255, green: 198/255, blue: 255/255)
-    static let successGreen = Color(red: 52/255, green: 199/255, blue: 89/255)
-    static let warningOrange = Color(red: 255/255, green: 149/255, blue: 0/255)
-
-    // Sleek Gradients
-    static var heartGradient: LinearGradient {
-        LinearGradient(
-            colors: [primaryRed, primaryPink], startPoint: .topLeading, endPoint: .bottomTrailing
-        )
-    }
-
-    static var stepsGradient: LinearGradient {
-        LinearGradient(
-            colors: [primaryBlue, primaryCyan], startPoint: .topLeading, endPoint: .bottomTrailing
-        )
-    }
-
-    static var disabledGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(uiColor: .systemGray3), Color(uiColor: .systemGray2)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    static var backgroundGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(uiColor: .systemGroupedBackground), Color(uiColor: .systemBackground)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    struct CardModifier: ViewModifier {
-        let padding: CGFloat
-
-        func body(content: Content) -> some View {
-            content
-                .padding(padding)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
-                )
-                .shadow(color: Color.black.opacity(0.03), radius: 8, x: 0, y: 3)
-        }
-    }
-
-    struct PrimaryButtonStyle: ButtonStyle {
-        let isBusy: Bool
-        let gradient: LinearGradient
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.vertical, 14)
-                .padding(.horizontal, 24)
-                .frame(maxWidth: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(gradient)
-                )
-                .opacity(configuration.isPressed || isBusy ? 0.9 : 1.0)
-                .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-                .animation(
-                    .spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed
-                )
-        }
-    }
-}
-
-extension View {
-    func healthCardStyle(padding: CGFloat = 16) -> some View {
-        modifier(HealthSyncTheme.CardModifier(padding: padding))
-    }
-}
-
-struct PulsingDot: View {
-    let color: Color
-    @State private var animate = false
+/// Setup until it is done, and the three tabs after that.
+struct AppShell: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var navigator: AppNavigator
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(color.opacity(0.3))
-                .frame(width: 12, height: 12)
-                .scaleEffect(animate ? 1.6 : 1.0)
-                .opacity(animate ? 0.0 : 1.0)
-
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-        }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: false)) {
-                animate = true
+        if appState.shouldShowOnboarding {
+            WelcomeView()
+        } else {
+            TabView(selection: $navigator.tab) {
+                HomeView()
+                    .tabItem { Label("Home", systemImage: "waveform.path.ecg") }
+                    .tag(AppTab.home)
+                ActivityView()
+                    .tabItem { Label("Activity", systemImage: "list.bullet") }
+                    .tag(AppTab.activity)
+                SettingsView()
+                    .tabItem { Label("Settings", systemImage: "gearshape") }
+                    .tag(AppTab.settings)
             }
+            .tint(HealthPalette.button)
         }
-    }
-}
-
-struct StatusBadge: View {
-    let text: String
-    let color: Color
-    let iconName: String?
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if let iconName {
-                Image(systemName: iconName)
-                    .font(.caption.weight(.semibold))
-                    .symbolRenderingMode(.hierarchical)
-            } else {
-                PulsingDot(color: color)
-            }
-
-            Text(text)
-                .font(.caption.weight(.semibold))
-        }
-        .padding(.vertical, 5)
-        .padding(.horizontal, 10)
-        .foregroundStyle(color)
-        .background(color.opacity(0.12))
-        .clipShape(Capsule())
     }
 }

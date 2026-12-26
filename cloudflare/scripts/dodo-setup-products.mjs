@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Creates (or updates) the HealthSync Plus products in Dodo Payments.
 //
-// - One license-key entitlement, so Dodo emails a key that the iOS app redeems.
+// - One license-key entitlement, so Dodo emails a code that the website turns into the
+//   link that opens the iOS app.
 // - A $5 monthly and a $15 yearly subscription, both with purchasing power parity (PPP) on.
 //   Dodo then charges each buyer a share of the list price based on their billing country, using
 //   the business-wide country percentages under Settings -> Pricing. PPP needs Adaptive Currency.
@@ -13,8 +14,9 @@
 import DodoPayments from 'dodopayments';
 
 const entitlementName = 'HealthSync Plus license';
-const activationMessage = 'Open HealthSync on iPhone, go to Settings -> Hosted Storage and ' +
-    'choose "Have a license key?" to redeem this key.';
+const activationMessage = 'On the iPhone with HealthSync, open ' +
+    'https://healthysync.app/billing/success and paste this key there. The page opens the app ' +
+    'and turns on Plus.';
 const plans = [
     { slug: 'hosted_monthly', name: 'HealthSync Plus Monthly', price: 500, every: 'Month',
         env: 'DODO_PRODUCT_ID_MONTHLY' },
@@ -36,17 +38,19 @@ function client() {
 }
 
 async function licenseEntitlement(dodo) {
+    // One activation: the Worker binds a key to one HealthSync billing workspace.
+    // No duration: a subscription's key lasts as long as the subscription.
+    const integration_config = { activations_limit: 1, activation_message: activationMessage };
     for await (const item of dodo.entitlements.list({ integration_type: 'license_key' })) {
         if (item.name === entitlementName) {
+            await dodo.entitlements.update(item.id, { integration_config });
             return item.id;
         }
     }
     const created = await dodo.entitlements.create({
         name: entitlementName,
         integration_type: 'license_key',
-        // One activation: the Worker binds a key to one HealthSync billing workspace.
-        // No duration: a subscription's key lasts as long as the subscription.
-        integration_config: { activations_limit: 1, activation_message: activationMessage },
+        integration_config,
     });
     return created.id;
 }

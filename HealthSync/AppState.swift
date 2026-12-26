@@ -84,9 +84,20 @@ struct HealthActionFeedback: Equatable {
     )
     static let syncStopped = HealthActionFeedback(
         kind: .info,
-        message: "Sync stopped. Unsent records stay in the pending queue. "
-            + "To pause all automatic sync, turn off Background Sync "
-            + "and Sync when I open the app separately in Settings."
+        message: "Sync stopped. Unsent records wait on this iPhone. "
+            + "To pause automatic sync too, turn it off under How often."
+    )
+
+    static let purchaseCancelled = HealthActionFeedback(
+        kind: .info, message: "Purchase cancelled. You weren’t charged."
+    )
+    static let purchasePending = HealthActionFeedback(
+        kind: .info,
+        message: "Your purchase is waiting for approval. "
+            + "Tap Restore Apple purchases once it’s approved."
+    )
+    static let noApplePurchase = HealthActionFeedback(
+        kind: .info, message: "No Apple purchase found in this Apple account."
     )
 
     static func failure(_ message: String) -> HealthActionFeedback {
@@ -482,6 +493,11 @@ final class AppState: ObservableObject {
     #endif
     /// Uploaded batches stay in the local queue this long for the sync log, then are pruned.
     private static let uploadedRetentionSeconds: TimeInterval = 7 * 24 * 60 * 60
+    /// Home shows the newest syncs. One sync writes a log entry for every hundred records, so
+    /// this many entries are read to join them into a few lines.
+    static let recentLogsCountMax = 200
+    /// The activity list reads at most this many log entries.
+    static let activityLogsCountMax = 2_000
     /// The manual "Sync last 24 hours" action reads this window.
     private static let manualSyncWindowSeconds: TimeInterval = 24 * 60 * 60
     /// A diagnostic detail is stored with at most this many characters.
@@ -514,7 +530,7 @@ final class AppState: ObservableObject {
     @Published private(set) var resumableBackfillRequest: ResumableBackfillRequest?
     @Published var lastError: String?
     @Published var actionFeedback: HealthActionFeedback?
-    @Published private(set) var backendFeedback: HealthActionFeedback?
+    @Published var backendFeedback: HealthActionFeedback?
     @Published private(set) var isSavingSettings = false
     @Published private(set) var isTestingConnection = false
     @Published private(set) var hostedBillingStatus: HostedBillingStatusResponse?
@@ -529,6 +545,7 @@ final class AppState: ObservableObject {
     private var syncEngine: SyncEngine?
     private var incrementalSyncRunner: IncrementalSyncRunner?
     private var approvedTypes = AppSettings.default.selectedTypes
+    private var approvedIncludeWorkoutRoutes = AppSettings.default.includeWorkoutRoutes
     private let healthKit = HealthKitManager()
     private let normalizer = HealthNormalizer()
     private let keychain: any TokenProviding
@@ -554,9 +571,14 @@ final class AppState: ObservableObject {
     private var scenePhase: ScenePhase = .inactive
     private var keepsScreenAwake = false
 
-    private var isSyntheticDiagnosticsFixture: Bool {
+    #if DEBUG
+    private var isScreenFixture = false
+    #endif
+
+    var isSyntheticDiagnosticsFixture: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-HealthSyncDiagnosticsFixture")
+        isScreenFixture
+            || ProcessInfo.processInfo.arguments.contains("-HealthSyncDiagnosticsFixture")
         #else
         false
         #endif
@@ -668,6 +690,7 @@ final class AppState: ObservableObject {
             assert(incrementalSyncRunner != nil, "Bootstrap creates the runner with the store.")
             settings = try await localStore.loadSettings()
             approvedTypes = settings.selectedTypes
+            approvedIncludeWorkoutRoutes = settings.includeWorkoutRoutes
             if let destination = settings.uploadDestination {
                 try await localStore.associateUnownedAnchors(destination: destination)
             }
@@ -707,7 +730,7 @@ final class AppState: ObservableObject {
         guard let store else { return }
         do {
             status = try await store.syncStatus()
-            logs = try await store.recentLogs()
+            logs = try await store.recentLogs(limit: Self.recentLogsCountMax)
             syncDiagnostics = try await store.recentSyncDiagnostics()
             lastBackgroundWake = try await store.latestBackgroundWake()
             let schedule = try await store.backgroundRefreshSchedule()
@@ -715,6 +738,17 @@ final class AppState: ObservableObject {
             backgroundScheduleError = schedule.error
         } catch {
             lastError = userMessage(from: error)
+        }
+    }
+
+    /// The log for the activity list, newest first and at most `activityLogsCountMax` entries.
+    func activityLogs() async -> [SyncLogEntry] {
+        guard let store else { return logs }
+        do {
+            return try await store.recentLogs(limit: Self.activityLogsCountMax)
+        } catch {
+            lastError = userMessage(from: error)
+            return logs
         }
     }
 
@@ -770,9 +804,63 @@ final class AppState: ObservableObject {
         assert(lastBackgroundWake != nil, "The full fixture must contain a background wake.")
     }
 
+    #if DEBUG
+    /// Shows one fixed state for a test or a picture. From then on nothing is read or sent.
+    func show(_ fixture: AppStateFixture) {
+        isScreenFixture = true
+        shouldShowOnboarding = fixture.isSettingUp
+        settings = fixture.settings
+        approvedTypes = fixture.approvedTypes
+        permissionSummary = fixture.settings.hasRequestedHealthPermissions
+            ? "Requested" : "Not requested"
+        status = fixture.status
+        logs = fixture.logs
+        syncDiagnostics = fixture.runs
+        lastBackgroundWake = fixture.runs.first(where: \.isBackgroundWake)
+        scheduledBackgroundRefreshAt = fixture.nextRefreshAt
+        needsInitialImport = fixture.needsInitialImport
+        isBusy = fixture.foregroundSync != nil
+        canStopSync = fixture.foregroundSync != nil
+        foregroundSync = fixture.foregroundSync
+        initialImportProgress = fixture.progress
+        backfillProgress = fixture.progress
+        backfillError = fixture.backfillError
+        resumableBackfillRequest = fixture.resumableBackfill
+        hostedBillingStatus = fixture.billing
+        hostedAgentToken = fixture.agentToken
+        billingFeedback = fixture.billingFeedback
+        actionFeedback = fixture.actionFeedback
+        lastError = fixture.lastError
+        assert(isSyntheticDiagnosticsFixture, "A fixture never starts external work.")
+    }
+    #endif
+
     /// True once the user explicitly chose a storage destination and its credentials are saved.
     var hasChosenStorageDestination: Bool {
         hasUsableUploadConfiguration()
+    }
+
+    /// Asks for the saved types, or for the selection of a setup that isn't finished. Unsaved
+    /// edits are dropped, because only the selection screen shows and saves them.
+    func askForHealthAccess() async {
+        if settings.hasRequestedHealthPermissions {
+            settings.selectedTypes = approvedTypes
+            settings.includeWorkoutRoutes = approvedIncludeWorkoutRoutes
+        }
+        await connectAppleHealth()
+    }
+
+    /// Runs `work` and returns what it reported, so that the screen that started it can show it.
+    /// The report is taken away from Home, where it would describe something else.
+    func feedback(from work: () async -> Void) async -> HealthActionFeedback {
+        actionFeedback = nil
+        await work()
+        let feedback = actionFeedback
+        actionFeedback = nil
+        lastError = nil
+        return feedback ?? HealthActionFeedback(
+            kind: .info, message: "Another action is running. Try again when it finishes."
+        )
     }
 
     func connectAppleHealth() async {
@@ -810,6 +898,14 @@ final class AppState: ObservableObject {
             updateAutomaticSyncScheduling()
             await refresh()
         }
+    }
+
+    /// The types that leave this iPhone now. `settings.selectedTypes` can hold unsaved edits.
+    var approvedHealthTypes: Set<HealthDataType> { approvedTypes }
+
+    var hasUnsavedHealthSelection: Bool {
+        if settings.selectedTypes != approvedTypes { return true }
+        return settings.includeWorkoutRoutes != approvedIncludeWorkoutRoutes
     }
 
     func set(type: HealthDataType, enabled: Bool) {
@@ -947,12 +1043,82 @@ final class AppState: ObservableObject {
                 await transaction.finish()
             }
         case .userCancelled:
+            billingFeedback = .purchaseCancelled
             return nil
         case .pending:
-            lastError = "Purchase is pending approval. Try again once approved."
+            billingFeedback = .purchasePending
             return nil
         @unknown default:
             return nil
+        }
+    }
+
+    /// Buys a plan with Apple and makes HealthSync storage the destination. It creates the
+    /// storage when this iPhone has none yet.
+    func subscribeToPlus(plan: HostedBillingPlanSlug) async -> Bool {
+        guard hasHostedIngestToken else { return await createHostedStorageWithAppleIAP(plan: plan) }
+        guard await purchaseHostedPlanWithAppleIAP(plan: plan) else { return false }
+        return await useHostedStorageIfNeeded()
+    }
+
+    /// Finds a plan that was bought with Apple earlier and makes HealthSync storage the
+    /// destination. On an iPhone without storage, the purchase creates it.
+    func restorePlus() async -> Bool {
+        guard hasHostedIngestToken else {
+            let restored = await createHostedStorageWithAppleIAP(
+                plan: .hostedYearly, purchase: { _ in try await self.restoredHostedPlan() }
+            )
+            if !restored && lastError == nil && billingFeedback == nil {
+                billingFeedback = .noApplePurchase
+            }
+            return restored
+        }
+        guard await restoreAppleHostedPurchases() else { return false }
+        return await useHostedStorageIfNeeded()
+    }
+
+    private func useHostedStorageIfNeeded() async -> Bool {
+        guard settings.storageMode != .hostedHealthSync else { return true }
+        return await useHostedStorage()
+    }
+
+    /// The newest valid subscription in this Apple account, or `nil` when it has none.
+    private func restoredHostedPlan() async throws -> HostedOnboardingPurchase? {
+        try await AppStore.sync()
+        // StoreKit ends this sequence after the account's current entitlements.
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result else { continue }
+            guard HostedBillingPlanSlug.allAppleProductIDs.contains(transaction.productID) else {
+                continue
+            }
+            return HostedOnboardingPurchase(signedTransaction: result.jwsRepresentation) {
+                await transaction.finish()
+            }
+        }
+        return nil
+    }
+
+    /// Asks the server for the latest plan and says what it answered.
+    func checkHostedPlan() async {
+        guard !isSyntheticDiagnosticsFixture else { return }
+        guard !isBillingBusy else { return }
+        guard let token = hostedIngestTokenForBilling() else { return }
+        isBillingBusy = true
+        billingFeedback = nil
+        defer { isBillingBusy = false }
+        do {
+            let client = APIClient(session: apiSession, maxAttempts: 1)
+            let status = try await client.fetchHostedBillingStatus(
+                baseURL: AppSettings.hostedBackendURL, token: token
+            )
+            hostedBillingStatus = status
+            let state = HostedPlanState(status)
+            billingFeedback = HealthActionFeedback(
+                kind: state.isOn ? .success : .info,
+                message: state.isOn ? "The plan is active." : "No active plan found yet."
+            )
+        } catch {
+            billingFeedback = .failure(userMessage(from: error))
         }
     }
 
@@ -1152,6 +1318,9 @@ final class AppState: ObservableObject {
                 }
             }
 
+            actionFeedback = HealthActionFeedback(
+                kind: .success, message: "Your new storage is ready. Give agents the new token."
+            )
             await startObserversIfPossible()
             updateAutomaticSyncScheduling()
         }
@@ -1180,6 +1349,9 @@ final class AppState: ObservableObject {
                 $0.hostedWorkspaceID = response.workspaceID
                 $0.hostedAgentEndpoint = response.agentEndpoint
             }
+            actionFeedback = HealthActionFeedback(
+                kind: .success, message: "Here is the new token. The old one no longer works."
+            )
         }
     }
 
@@ -1262,10 +1434,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    func redeemHostedLicense(_ licenseKey: String) async -> Bool {
+    /// Turns on a plan that was bought on the website, and makes storage for it when there is none.
+    func turnOnWebPurchase(_ purchase: WebPurchase) async -> Bool {
         guard !isSyntheticDiagnosticsFixture, !isBillingBusy else { return false }
-        let key = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return false }
+        // The payment provider calls the code of a purchase a license key, and so does the server.
+        let key = purchase.code
         isBillingBusy = true
         billingFeedback = nil
         lastError = nil
@@ -1310,14 +1483,14 @@ final class AppState: ObservableObject {
                 if let redemptionError { throw redemptionError }
                 guard saved else { return false }
             }
-            billingFeedback = HealthActionFeedback(kind: .success, message: "License redeemed.")
+            billingFeedback = HealthActionFeedback(kind: .success, message: "Plus is on.")
             return true
         } catch APIClientError.serverRejected(422) {
-            lastError = "This license isn't active. Check the key in your purchase email."
+            lastError = "This purchase isn’t active. If you were charged, write to support."
         } catch APIClientError.serverRejected(409) {
-            lastError = "This license is already redeemed or this workspace has a subscription."
+            lastError = "This purchase is used elsewhere, or your storage already has a plan."
         } catch {
-            lastError = "Could not redeem your license. Try again."
+            lastError = "Plus could not be turned on. Try again."
         }
         return false
     }
@@ -1347,13 +1520,10 @@ final class AppState: ObservableObject {
             }
             return false
         case .userCancelled:
-            billingFeedback = HealthActionFeedback(kind: .info, message: "Purchase cancelled.")
+            billingFeedback = .purchaseCancelled
             return false
         case .pending:
-            billingFeedback = HealthActionFeedback(
-                kind: .info,
-                message: "Purchase is pending approval. Tap Restore Purchases once approved."
-            )
+            billingFeedback = .purchasePending
             return false
         @unknown default:
             return false
@@ -1370,27 +1540,53 @@ final class AppState: ObservableObject {
         lastError = nil
         defer { isBillingBusy = false }
 
+        var failure: String?
         do {
             try await AppStore.sync()
-            let client = APIClient(session: apiSession, maxAttempts: 1)
-            for await result in Transaction.currentEntitlements {
-                guard case .verified(let transaction) = result,
-                      HostedBillingPlanSlug.allAppleProductIDs.contains(transaction.productID)
-                else { continue }
-                _ = try? await client.submitAppleBillingTransaction(
+            failure = await submitAppleEntitlements(token: token)
+        } catch {
+            // The server is still asked below: the plan may be active from a web purchase.
+            failure = "Apple couldn’t restore your purchases. Try again."
+        }
+        guard let status = await refreshHostedBillingStatus() else {
+            billingFeedback = .failure(failure ?? "Your plan couldn’t be checked. Try again.")
+            return false
+        }
+        return reportRestore(status: status, failure: failure)
+    }
+
+    /// Sends every Apple subscription to the server, and returns why the last refused one failed.
+    private func submitAppleEntitlements(token: String) async -> String? {
+        let client = APIClient(session: apiSession, maxAttempts: 1)
+        var failure: String?
+        // StoreKit ends this sequence after the account's current entitlements.
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result,
+                  HostedBillingPlanSlug.allAppleProductIDs.contains(transaction.productID)
+            else { continue }
+            do {
+                _ = try await client.submitAppleBillingTransaction(
                     baseURL: AppSettings.hostedBackendURL,
                     token: token,
                     signedTransaction: result.jwsRepresentation
                 )
+            } catch {
+                failure = "Your Apple purchase couldn’t be added to this storage. "
+                    + userMessage(from: error)
             }
-        } catch {
-            // Still check unified server status (which may already be active via web Dodo).
         }
-        if let status = await refreshHostedBillingStatus() {
-            updateBillingFeedback(for: status)
-            return status.accessAllowed
+        return failure
+    }
+
+    /// Says how a restore ended. Only a plan that is on counts: while the server asks for no
+    /// plan it allows access to everyone, which restores nothing.
+    func reportRestore(status: HostedBillingStatusResponse, failure: String?) -> Bool {
+        guard HostedPlanState(status).isOn else {
+            billingFeedback = failure.map(HealthActionFeedback.failure) ?? .noApplePurchase
+            return false
         }
-        return false
+        billingFeedback = HealthActionFeedback(kind: .success, message: "The plan is active.")
+        return true
     }
 
     func hostedBillingTokenForCopy() -> String? {
@@ -1407,12 +1603,12 @@ final class AppState: ObservableObject {
         if status.accessAllowed {
             billingFeedback = HealthActionFeedback(
                 kind: .success,
-                message: "Hosted storage subscription is active."
+                message: "The plan is active."
             )
         } else {
             billingFeedback = HealthActionFeedback(
                 kind: .info,
-                message: "No active hosted storage subscription found yet."
+                message: "No active plan found yet."
             )
         }
     }
@@ -2453,6 +2649,7 @@ final class AppState: ObservableObject {
             appVersion: Self.routeCapabilityVersion
         )
         approvedTypes = types
+        approvedIncludeWorkoutRoutes = settings.includeWorkoutRoutes
         settings.hasRequestedHealthPermissions = true
         assert(approvedTypes == types, "The saved selection is the approved selection.")
     }
@@ -2731,6 +2928,8 @@ final class AppState: ObservableObject {
             "A diagnostic detail must stay within its bound."
         )
         await persistDiagnostic(finished)
+        // The plan ended since it was last checked, and Home explains that by the plan's state.
+        if failureCategory == .payment { await refreshHostedBillingStatus() }
     }
 
     private func finishManualDiagnostic(
@@ -2910,8 +3109,10 @@ final class AppState: ObservableObject {
                 return .authentication
             case .transientFailure(_):
                 return .network
+            case .paymentRequired:
+                return .payment
             case .noStorageDestination, .invalidBackendURL, .missingBackendURL,
-                 .paymentRequired, .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
+                 .routeEndpointUnsupported, .serverRejected(_), .invalidResponse:
                 return .backend
             }
         }

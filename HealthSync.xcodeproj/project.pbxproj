@@ -27,24 +27,50 @@
 		11000000000000000000000F /* LocalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11000000000000000000010E /* LocalStore.swift */; };
 		110000000000000000000010 /* HealthKitTypeRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11000000000000000000010F /* HealthKitTypeRegistry.swift */; };
 		110000000000000000000011 /* HealthKitManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000110 /* HealthKitManager.swift */; };
-		110000000000000000000012 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000111 /* OnboardingView.swift */; };
-		11000000000000000000001B /* OnboardingDestinationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011A /* OnboardingDestinationView.swift */; };
-		110000000000000000000013 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000112 /* DashboardView.swift */; };
 		110000000000000000000014 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000113 /* SettingsView.swift */; };
-		110000000000000000000015 /* BackfillView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000114 /* BackfillView.swift */; };
-		2100000000000000000000A1 /* HealthDataSelectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2100000000000000000000A2 /* HealthDataSelectionView.swift */; };
-		110000000000000000000016 /* SyncLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000115 /* SyncLogView.swift */; };
 		110000000000000000000017 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 110000000000000000000116 /* libsqlite3.tbd */; };
 		110000000000000000000018 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 110000000000000000000117 /* HealthKit.framework */; };
 		110000000000000000000019 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 110000000000000000000118 /* Security.framework */; };
 		11000000000000000000001A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 110000000000000000000119 /* Assets.xcassets */; };
 		310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 310000000000000000000002 /* SyncDiagnosticsUITests.swift */; };
 		31000000000000000000000E /* OnboardingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31000000000000000000000F /* OnboardingUITests.swift */; };
+		7ED5165000000000000A0102 /* AccessibilityAuditUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED5165000000000000A0101 /* AccessibilityAuditUITests.swift */; };
 		11000000000000000000001C /* SyncNowIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011B /* SyncNowIntent.swift */; };
 		DC0000000000000000000001 /* DeviceCheckHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000002 /* DeviceCheckHooks.swift */; };
 		DC0000000000000000000003 /* DeviceCheckConsentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000004 /* DeviceCheckConsentUITests.swift */; };
 		DC0000000000000000000005 /* DeviceCheckShortcutsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000006 /* DeviceCheckShortcutsUITests.swift */; };
 		11000000000000000000001D /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 11000000000000000000011C /* AppIntents.framework */; };
+		7ED516000000000000A00002 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00001 /* HomeView.swift */; };
+		7ED516000000000000A00004 /* ActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00003 /* ActivityView.swift */; };
+		7ED516000000000000A00006 /* DestinationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00005 /* DestinationView.swift */; };
+		7ED516000000000000A00008 /* OwnServerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00007 /* OwnServerView.swift */; };
+		7ED516000000000000A0000A /* HostedStorageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00009 /* HostedStorageView.swift */; };
+		7ED516000000000000A0000C /* PlansView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0000B /* PlansView.swift */; };
+		7ED516000000000000A0000E /* PlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0000D /* PlanView.swift */; };
+		7ED516000000000000A00010 /* WebPurchaseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0000F /* WebPurchaseView.swift */; };
+		7ED516000000000000A00012 /* WhatLeavesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00011 /* WhatLeavesView.swift */; };
+		7ED516000000000000A00014 /* HowOftenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00013 /* HowOftenView.swift */; };
+		7ED516000000000000A00016 /* OlderHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00015 /* OlderHistoryView.swift */; };
+		7ED516000000000000A00018 /* AgentAccessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00017 /* AgentAccessView.swift */; };
+		7ED516000000000000A0001A /* ShortcutsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00019 /* ShortcutsView.swift */; };
+		7ED516000000000000A0001C /* HealthAccessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0001B /* HealthAccessView.swift */; };
+		7ED516000000000000A0001E /* WelcomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0001D /* WelcomeView.swift */; };
+		7ED516000000000000A00020 /* HomePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0001F /* HomePresentation.swift */; };
+		7ED516000000000000A00022 /* ActivityFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00021 /* ActivityFeed.swift */; };
+		7ED516000000000000A00024 /* PlanPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00023 /* PlanPresentation.swift */; };
+		7ED516000000000000A00026 /* OlderHistoryRange.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00025 /* OlderHistoryRange.swift */; };
+		7ED516000000000000A00028 /* HostedPlanCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00027 /* HostedPlanCatalog.swift */; };
+		7ED516000000000000A0002A /* HealthField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00029 /* HealthField.swift */; };
+		7ED516000000000000A0002C /* HealthControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0002B /* HealthControls.swift */; };
+		7ED516000000000000A0002E /* HealthPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0002D /* HealthPage.swift */; };
+		7ED516000000000000A00030 /* HealthRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0002F /* HealthRoute.swift */; };
+		7ED516000000000000A00032 /* WelcomePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00031 /* WelcomePicture.swift */; };
+		7ED516000000000000A00034 /* AppNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00033 /* AppNavigation.swift */; };
+		7ED516000000000000A00036 /* AppStateFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00035 /* AppStateFixture.swift */; };
+		7ED516000000000000A00038 /* PresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00037 /* PresentationTests.swift */; };
+		7ED516000000000000A0003A /* ScreenGalleryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A00039 /* ScreenGalleryTests.swift */; };
+		7ED516000000000000A0003C /* RethinkSans-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0003B /* RethinkSans-Bold.ttf */; };
+		7ED516000000000000A0003E /* RethinkSans-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7ED516000000000000A0003D /* RethinkSans-OFL.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -83,13 +109,7 @@
 		11000000000000000000010E /* LocalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalStore.swift; sourceTree = "<group>"; };
 		11000000000000000000010F /* HealthKitTypeRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitTypeRegistry.swift; sourceTree = "<group>"; };
 		110000000000000000000110 /* HealthKitManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitManager.swift; sourceTree = "<group>"; };
-		110000000000000000000111 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
-		11000000000000000000011A /* OnboardingDestinationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingDestinationView.swift; sourceTree = "<group>"; };
-		110000000000000000000112 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		110000000000000000000113 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
-		110000000000000000000114 /* BackfillView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackfillView.swift; sourceTree = "<group>"; };
-		2100000000000000000000A2 /* HealthDataSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthDataSelectionView.swift; sourceTree = "<group>"; };
-		110000000000000000000115 /* SyncLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncLogView.swift; sourceTree = "<group>"; };
 		110000000000000000000116 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		110000000000000000000117 /* HealthKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = HealthKit.framework; path = System/Library/Frameworks/HealthKit.framework; sourceTree = SDKROOT; };
 		110000000000000000000118 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
@@ -102,6 +122,7 @@
 		110000000000000000000602 /* HealthSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		310000000000000000000002 /* SyncDiagnosticsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDiagnosticsUITests.swift; sourceTree = "<group>"; };
 		31000000000000000000000F /* OnboardingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingUITests.swift; sourceTree = "<group>"; };
+		7ED5165000000000000A0101 /* AccessibilityAuditUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityAuditUITests.swift; sourceTree = "<group>"; };
 		310000000000000000000003 /* HealthSyncUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthSyncUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		11000000000000000000011B /* SyncNowIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncNowIntent.swift; sourceTree = "<group>"; };
 		DC0000000000000000000002 /* DeviceCheckHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCheckHooks.swift; sourceTree = "<group>"; };
@@ -109,6 +130,37 @@
 		DC0000000000000000000006 /* DeviceCheckShortcutsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCheckShortcutsUITests.swift; sourceTree = "<group>"; };
 		11000000000000000000011C /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 		11000000000000000000011D /* HostedStorage.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = HostedStorage.storekit; sourceTree = "<group>"; };
+		7ED516000000000000A00001 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00003 /* ActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00005 /* DestinationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DestinationView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00007 /* OwnServerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnServerView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00009 /* HostedStorageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostedStorageView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0000B /* PlansView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlansView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0000D /* PlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0000F /* WebPurchaseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebPurchaseView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00011 /* WhatLeavesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatLeavesView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00013 /* HowOftenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HowOftenView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00015 /* OlderHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OlderHistoryView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00017 /* AgentAccessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentAccessView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00019 /* ShortcutsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0001B /* HealthAccessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthAccessView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0001D /* WelcomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeView.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0001F /* HomePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomePresentation.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00021 /* ActivityFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityFeed.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00023 /* PlanPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanPresentation.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00025 /* OlderHistoryRange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OlderHistoryRange.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00027 /* HostedPlanCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostedPlanCatalog.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00029 /* HealthField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthField.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0002B /* HealthControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthControls.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0002D /* HealthPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthPage.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0002F /* HealthRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthRoute.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00031 /* WelcomePicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomePicture.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00033 /* AppNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppNavigation.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00035 /* AppStateFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStateFixture.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00037 /* PresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationTests.swift; sourceTree = "<group>"; };
+		7ED516000000000000A00039 /* ScreenGalleryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenGalleryTests.swift; sourceTree = "<group>"; };
+		7ED516000000000000A0003B /* RethinkSans-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "RethinkSans-Bold.ttf"; sourceTree = "<group>"; };
+		7ED516000000000000A0003D /* RethinkSans-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "RethinkSans-OFL.txt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -154,6 +206,10 @@
 		110000000000000000000802 /* HealthSync */ = {
 			isa = PBXGroup;
 			children = (
+				7ED516000000000000A00033 /* AppNavigation.swift */,
+				7ED516000000000000A00035 /* AppStateFixture.swift */,
+				7ED516000000000000A0003F /* Design */,
+				7ED516000000000000A00040 /* Fonts */,
 				11000000000000000000011B /* SyncNowIntent.swift */,
 				DC0000000000000000000002 /* DeviceCheckHooks.swift */,
 				110000000000000000000101 /* HealthSyncApp.swift */,
@@ -191,6 +247,8 @@
 		110000000000000000000805 /* HealthSyncTests */ = {
 			isa = PBXGroup;
 			children = (
+				7ED516000000000000A00037 /* PresentationTests.swift */,
+				7ED516000000000000A00039 /* ScreenGalleryTests.swift */,
 				110000000000000000000201 /* HealthNormalizerTests.swift */,
 				110000000000000000000202 /* APIClientTests.swift */,
 				9F58F5C38F1D48A086AA1A04 /* DailyHealthStatisticsTests.swift */,
@@ -205,6 +263,7 @@
 			children = (
 				310000000000000000000002 /* SyncDiagnosticsUITests.swift */,
 				31000000000000000000000F /* OnboardingUITests.swift */,
+				7ED5165000000000000A0101 /* AccessibilityAuditUITests.swift */,
 				DC0000000000000000000004 /* DeviceCheckConsentUITests.swift */,
 				DC0000000000000000000006 /* DeviceCheckShortcutsUITests.swift */,
 			);
@@ -214,6 +273,10 @@
 		110000000000000000000806 /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				7ED516000000000000A0001F /* HomePresentation.swift */,
+				7ED516000000000000A00021 /* ActivityFeed.swift */,
+				7ED516000000000000A00023 /* PlanPresentation.swift */,
+				7ED516000000000000A00025 /* OlderHistoryRange.swift */,
 				110000000000000000000105 /* HealthMetric.swift */,
 				110000000000000000000106 /* HealthWorkout.swift */,
 				110000000000000000000107 /* SyncBatch.swift */,
@@ -225,6 +288,7 @@
 		110000000000000000000807 /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				7ED516000000000000A00027 /* HostedPlanCatalog.swift */,
 				110000000000000000000109 /* HealthNormalizer.swift */,
 				11000000000000000000010A /* APIClient.swift */,
 				11000000000000000000010B /* KeychainStore.swift */,
@@ -240,13 +304,22 @@
 		110000000000000000000808 /* Views */ = {
 			isa = PBXGroup;
 			children = (
-				110000000000000000000111 /* OnboardingView.swift */,
-				11000000000000000000011A /* OnboardingDestinationView.swift */,
-				110000000000000000000112 /* DashboardView.swift */,
+				7ED516000000000000A00001 /* HomeView.swift */,
+				7ED516000000000000A00003 /* ActivityView.swift */,
+				7ED516000000000000A00005 /* DestinationView.swift */,
+				7ED516000000000000A00007 /* OwnServerView.swift */,
+				7ED516000000000000A00009 /* HostedStorageView.swift */,
+				7ED516000000000000A0000B /* PlansView.swift */,
+				7ED516000000000000A0000D /* PlanView.swift */,
+				7ED516000000000000A0000F /* WebPurchaseView.swift */,
+				7ED516000000000000A00011 /* WhatLeavesView.swift */,
+				7ED516000000000000A00013 /* HowOftenView.swift */,
+				7ED516000000000000A00015 /* OlderHistoryView.swift */,
+				7ED516000000000000A00017 /* AgentAccessView.swift */,
+				7ED516000000000000A00019 /* ShortcutsView.swift */,
+				7ED516000000000000A0001B /* HealthAccessView.swift */,
+				7ED516000000000000A0001D /* WelcomeView.swift */,
 				110000000000000000000113 /* SettingsView.swift */,
-				110000000000000000000114 /* BackfillView.swift */,
-				2100000000000000000000A2 /* HealthDataSelectionView.swift */,
-				110000000000000000000115 /* SyncLogView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -260,6 +333,27 @@
 				110000000000000000000116 /* libsqlite3.tbd */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		7ED516000000000000A0003F /* Design */ = {
+			isa = PBXGroup;
+			children = (
+				7ED516000000000000A00029 /* HealthField.swift */,
+				7ED516000000000000A0002B /* HealthControls.swift */,
+				7ED516000000000000A0002D /* HealthPage.swift */,
+				7ED516000000000000A0002F /* HealthRoute.swift */,
+				7ED516000000000000A00031 /* WelcomePicture.swift */,
+			);
+			path = Design;
+			sourceTree = "<group>";
+		};
+		7ED516000000000000A00040 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				7ED516000000000000A0003B /* RethinkSans-Bold.ttf */,
+				7ED516000000000000A0003D /* RethinkSans-OFL.txt */,
+			);
+			path = Fonts;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -366,6 +460,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7ED516000000000000A0003C /* RethinkSans-Bold.ttf in Resources */,
+				7ED516000000000000A0003E /* RethinkSans-OFL.txt in Resources */,
 				11000000000000000000001A /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -391,6 +487,33 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7ED516000000000000A00002 /* HomeView.swift in Sources */,
+				7ED516000000000000A00004 /* ActivityView.swift in Sources */,
+				7ED516000000000000A00006 /* DestinationView.swift in Sources */,
+				7ED516000000000000A00008 /* OwnServerView.swift in Sources */,
+				7ED516000000000000A0000A /* HostedStorageView.swift in Sources */,
+				7ED516000000000000A0000C /* PlansView.swift in Sources */,
+				7ED516000000000000A0000E /* PlanView.swift in Sources */,
+				7ED516000000000000A00010 /* WebPurchaseView.swift in Sources */,
+				7ED516000000000000A00012 /* WhatLeavesView.swift in Sources */,
+				7ED516000000000000A00014 /* HowOftenView.swift in Sources */,
+				7ED516000000000000A00016 /* OlderHistoryView.swift in Sources */,
+				7ED516000000000000A00018 /* AgentAccessView.swift in Sources */,
+				7ED516000000000000A0001A /* ShortcutsView.swift in Sources */,
+				7ED516000000000000A0001C /* HealthAccessView.swift in Sources */,
+				7ED516000000000000A0001E /* WelcomeView.swift in Sources */,
+				7ED516000000000000A00020 /* HomePresentation.swift in Sources */,
+				7ED516000000000000A00022 /* ActivityFeed.swift in Sources */,
+				7ED516000000000000A00024 /* PlanPresentation.swift in Sources */,
+				7ED516000000000000A00026 /* OlderHistoryRange.swift in Sources */,
+				7ED516000000000000A00028 /* HostedPlanCatalog.swift in Sources */,
+				7ED516000000000000A0002A /* HealthField.swift in Sources */,
+				7ED516000000000000A0002C /* HealthControls.swift in Sources */,
+				7ED516000000000000A0002E /* HealthPage.swift in Sources */,
+				7ED516000000000000A00030 /* HealthRoute.swift in Sources */,
+				7ED516000000000000A00032 /* WelcomePicture.swift in Sources */,
+				7ED516000000000000A00034 /* AppNavigation.swift in Sources */,
+				7ED516000000000000A00036 /* AppStateFixture.swift in Sources */,
 				11000000000000000000001C /* SyncNowIntent.swift in Sources */,
 				DC0000000000000000000001 /* DeviceCheckHooks.swift in Sources */,
 				110000000000000000000001 /* HealthSyncApp.swift in Sources */,
@@ -408,13 +531,7 @@
 				110000000000000000000010 /* HealthKitTypeRegistry.swift in Sources */,
 				110000000000000000000011 /* HealthKitManager.swift in Sources */,
 				9F58F5C38F1D48A086AA1A01 /* DailyHealthStatisticsIntent.swift in Sources */,
-				110000000000000000000012 /* OnboardingView.swift in Sources */,
-				11000000000000000000001B /* OnboardingDestinationView.swift in Sources */,
-				110000000000000000000013 /* DashboardView.swift in Sources */,
 				110000000000000000000014 /* SettingsView.swift in Sources */,
-				110000000000000000000015 /* BackfillView.swift in Sources */,
-				2100000000000000000000A1 /* HealthDataSelectionView.swift in Sources */,
-				110000000000000000000016 /* SyncLogView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -422,6 +539,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7ED516000000000000A00038 /* PresentationTests.swift in Sources */,
+				7ED516000000000000A0003A /* ScreenGalleryTests.swift in Sources */,
 				110000000000000000000003 /* HealthNormalizerTests.swift in Sources */,
 				110000000000000000000004 /* APIClientTests.swift in Sources */,
 				9F58F5C38F1D48A086AA1A03 /* DailyHealthStatisticsTests.swift in Sources */,
@@ -436,6 +555,7 @@
 			files = (
 				310000000000000000000001 /* SyncDiagnosticsUITests.swift in Sources */,
 				31000000000000000000000E /* OnboardingUITests.swift in Sources */,
+				7ED5165000000000000A0102 /* AccessibilityAuditUITests.swift in Sources */,
 				DC0000000000000000000003 /* DeviceCheckConsentUITests.swift in Sources */,
 				DC0000000000000000000005 /* DeviceCheckShortcutsUITests.swift in Sources */,
 			);

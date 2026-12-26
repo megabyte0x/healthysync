@@ -100,3 +100,18 @@ jobs:
           name: ios-tests
           path: ${{ runner.temp }}/HealthSync-tests.xcresult
           if-no-files-found: ignore
+      - name: Collect the pictures of every screen
+        if: always()
+        run: |
+          set -euo pipefail
+          test -d "$RUNNER_TEMP/HealthSync-tests.xcresult" || exit 0
+          xcrun xcresulttool export attachments \
+            --path "$RUNNER_TEMP/HealthSync-tests.xcresult" --output-path "$RUNNER_TEMP/attachments"
+          python3 scripts/collect_screen_pictures.py "$RUNNER_TEMP/attachments" "$RUNNER_TEMP/app-screens"
+      - name: Save the pictures of every screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-screens
+          path: ${{ runner.temp }}/app-screens
+          if-no-files-found: ignore

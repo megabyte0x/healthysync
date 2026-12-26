@@ -1,5 +1,5 @@
 // Goal: verify Dodo Payments hosted storage billing security, entitlement enforcement,
-// 7-day grace period for existing workspaces, immediate enforcement for new workspaces,
+// 14-day grace period for existing workspaces, no trial, immediate enforcement for new workspaces,
 // cryptographic Standard Webhooks signature verification, atomic idempotency, out-of-order
 // reconciliation, workspace reset preservation, and checkout session ownership.
 import { test, before, after } from 'node:test';
@@ -14,7 +14,7 @@ const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
 const { build } = require('esbuild');
 const { unstable_splitSqlQuery } = require('wrangler');
 
-let mf, db, directoryDb, shard1Db, directory;
+let mf, db, directoryDb, shardDbs, directory;
 
 // Standard Webhooks signing secret: whsec_ + base64(32 bytes).
 const webhookRawSecret = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
@@ -176,7 +176,8 @@ const enforcedEnv = (extra = {}) => ({
     DODO_PRODUCT_ID_MONTHLY: 'pdt_test_monthly_5',
     DODO_PRODUCT_ID_YEARLY: 'pdt_test_yearly_15',
     BILLING_ENFORCEMENT_MODE: 'enforce',
-    BILLING_GRACE_DAYS: '7',
+    BILLING_GRACE_DAYS: '14',
+    BILLING_LAUNCH_AT: '2026-01-01T00:00:00Z',
     ...extra,
 });
 
@@ -184,6 +185,18 @@ async function provision(billingEnv) {
     const r = await call('/api/hosted/workspaces', { body: { label: 'Synthetic' }, billingEnv });
     assert.equal(r.status, 200);
     return r.body;
+}
+
+// Makes a workspace older, on whichever shard the directory placed it.
+async function backdate(ws, createdAt) {
+    let changed = 0;
+    for (const shard of shardDbs) {
+        const result = await shard.prepare('UPDATE workspaces SET created_at=? WHERE id=?')
+            .bind(createdAt, ws.workspace_id)
+            .run();
+        changed += result.meta.changes;
+    }
+    assert.ok(changed > 0, 'The workspace is on a shard');
 }
 
 before(async () => {
@@ -214,10 +227,9 @@ before(async () => {
             HOSTED_PUBLIC_BASE_URL: 'https://api.healthysync.app',
             LATEST_APP_VERSION: '1.0.3',
             MINIMUM_APP_VERSION: '1.0',
-            PAYWALL_STATE: 'off',
             DODO_PAYMENTS_ENVIRONMENT: 'test_mode',
             BILLING_ENFORCEMENT_MODE: 'disabled',
-            BILLING_GRACE_DAYS: '7',
+            BILLING_GRACE_DAYS: '14',
             BILLING_LAUNCH_AT: '',
             DODO_PRODUCT_ID_MONTHLY: '',
             DODO_PRODUCT_ID_YEARLY: '',
@@ -228,10 +240,9 @@ before(async () => {
     mf = new Miniflare(base);
     db = await mf.getD1Database('DB');
     directoryDb = await mf.getD1Database('DIRECTORY');
-    shard1Db = await mf.getD1Database('SHARD_1');
-    const shard2Db = await mf.getD1Database('SHARD_2');
+    shardDbs = [await mf.getD1Database('SHARD_1'), await mf.getD1Database('SHARD_2')];
     const migrations = new URL('../migrations/', import.meta.url);
-    for (const target of [db, shard1Db, shard2Db]) {
+    for (const target of [db, ...shardDbs]) {
         for (const file of (await readdir(migrations)).filter((f) => f.endsWith('.sql')).sort()) {
             const sql = await readFile(new URL(file, migrations), 'utf8');
             await target.batch(
@@ -312,15 +323,13 @@ test('new workspace under enforcement starts unpaid with no grace and returns 40
     assert.equal(rotate.status, 402);
 });
 
-test('existing workspace gets 7-day grace from launch and blocks after day 7', async () => {
-    // Provision workspace before launch timestamp (update created_at on its assigned shard).
+test('existing workspace gets 14-day grace from launch and blocks after day 14', async () => {
+    // Provision workspace before launch timestamp (backdated below).
     const ws = await provision();
-    await shard1Db.prepare('UPDATE workspaces SET created_at=? WHERE id=?')
-        .bind('2026-12-01T00:00:00.000000Z', ws.workspace_id)
-        .run();
+    await backdate(ws, '2026-12-01T00:00:00.000000Z');
 
-    // Launch was 1 day ago -> still inside 7-day grace window.
-    const activeGraceLaunch = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    // Launch was 13 days ago -> still inside the 14-day grace window.
+    const activeGraceLaunch = new Date(Date.now() - 13 * 24 * 60 * 60 * 1000).toISOString();
     const graceEnv = enforcedEnv({ BILLING_LAUNCH_AT: activeGraceLaunch });
 
     const graceStatus = await call('/api/hosted/billing/status', {
@@ -330,7 +339,16 @@ test('existing workspace gets 7-day grace from launch and blocks after day 7', a
     assert.equal(graceStatus.status, 200);
     assert.equal(graceStatus.body.access_allowed, true);
     assert.equal(graceStatus.body.billing_status, 'grace');
-    assert.ok(graceStatus.body.grace_ends_at);
+    assert.equal(
+        Date.parse(graceStatus.body.grace_ends_at),
+        Date.parse(activeGraceLaunch) + 14 * 24 * 60 * 60 * 1000,
+    );
+    const gracePlan = await call('/api/hosted/plan', {
+        token: ws.ingest_token,
+        billingEnv: graceEnv,
+    });
+    assert.equal(gracePlan.body.state, 'grace');
+    assert.equal(gracePlan.body.trial_ends_at, null);
 
     const graceIngest = await call('/api/apple-health/sync', {
         token: ws.ingest_token,
@@ -345,7 +363,7 @@ test('existing workspace gets 7-day grace from launch and blocks after day 7', a
     });
     assert.equal(graceAgent.status, 200);
 
-    // A failed checkout during the 7-day window does NOT cut short grandfathered grace.
+    // A failed checkout during the 14-day window does NOT cut short grandfathered grace.
     const failedSub = JSON.stringify({
         business_id: 'bus_test',
         type: 'subscription.failed',
@@ -382,8 +400,8 @@ test('existing workspace gets 7-day grace from launch and blocks after day 7', a
     assert.equal(stillInGrace.body.billing_status, 'grace');
     assert.equal(stillInGrace.body.grace_ends_at, graceStatus.body.grace_ends_at);
 
-    // Launch was 8 days ago -> 7-day grace expired.
-    const expiredGraceLaunch = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    // Launch was 15 days ago -> 14-day grace expired.
+    const expiredGraceLaunch = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
     const expiredEnv = enforcedEnv({ BILLING_LAUNCH_AT: expiredGraceLaunch });
 
     const expiredStatus = await call('/api/hosted/billing/status', {
@@ -401,6 +419,35 @@ test('existing workspace gets 7-day grace from launch and blocks after day 7', a
     });
     assert.equal(expiredIngest.status, 402);
     assert.equal(expiredIngest.body.billing_status, 'expired');
+});
+
+test('without a launch date enforcement stays off, so nobody is locked out unwarned', async () => {
+    const ws = await provision();
+    for (const launchAt of ['', 'not a date']) {
+        const env = enforcedEnv({ BILLING_LAUNCH_AT: launchAt });
+        const status = await call('/api/hosted/billing/status', {
+            token: ws.ingest_token,
+            billingEnv: env,
+        });
+        assert.equal(status.body.enforcement_mode, 'disabled');
+        assert.equal(status.body.access_allowed, true);
+        const ingest = await call('/api/apple-health/sync', {
+            token: ws.ingest_token,
+            body: sampleSyncPayload(),
+            billingEnv: env,
+        });
+        assert.equal(ingest.status, 200);
+    }
+});
+
+test('a workspace made after the launch gets no trial, even before the lock is on', async () => {
+    const env = enforcedEnv({ BILLING_ENFORCEMENT_MODE: 'disabled' });
+    const ws = await provision(env);
+    const plan = await call('/api/hosted/plan', { token: ws.ingest_token, billingEnv: env });
+    assert.equal(plan.body.state, 'free');
+    assert.equal(plan.body.billing_status, 'unpaid');
+    assert.equal(plan.body.trial_ends_at, null);
+    assert.equal(plan.body.grace_ends_at, null);
 });
 
 test('checkout enforces plan/return allowlists, auth, key guard, and ownership', async () => {
@@ -1001,9 +1048,7 @@ test('workspace reset preserves paid subscription and does not extend grace', as
 
     // 2. Grandfathered grace workspace keeps the exact same grace_ends_at across reset.
     const grandfathered = await provision();
-    await shard1Db.prepare('UPDATE workspaces SET created_at=? WHERE id=?')
-        .bind('2026-11-01T00:00:00.000000Z', grandfathered.workspace_id)
-        .run();
+    await backdate(grandfathered, '2026-11-01T00:00:00.000000Z');
     const beforeGrace = await call('/api/hosted/billing/status', {
         token: grandfathered.ingest_token,
         billingEnv: env,

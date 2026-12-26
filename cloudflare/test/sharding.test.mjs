@@ -128,7 +128,7 @@ test('the Worker serves health, provisioning and reads with no original DB bindi
         d1Databases: Object.fromEntries(bound.map(name => [name, 'retired-' + name])),
         bindings: {
             TOKEN_HASH_SECRET: 'synthetic-retired-secret', MIGRATION_STATE: 'active',
-            MINIMUM_APP_VERSION: '1.0', LATEST_APP_VERSION: '1.0.3', PAYWALL_STATE: 'off',
+            MINIMUM_APP_VERSION: '1.0', LATEST_APP_VERSION: '1.0.3',
         },
         outboundService: () => new Response('Network disabled', { status: 502 }),
     }));
@@ -187,7 +187,7 @@ test('an unexpected error is named in the log but not in the response', async t 
         d1Databases: Object.fromEntries(bound.map(name => [name, 'logged-' + name])),
         bindings: {
             TOKEN_HASH_SECRET: 'synthetic-logged-secret', MIGRATION_STATE: 'active',
-            MINIMUM_APP_VERSION: '1.0', LATEST_APP_VERSION: '1.0.3', PAYWALL_STATE: 'off',
+            MINIMUM_APP_VERSION: '1.0', LATEST_APP_VERSION: '1.0.3',
         },
         outboundService: () => new Response('Network disabled', { status: 502 }),
     }));

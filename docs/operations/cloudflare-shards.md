@@ -12,7 +12,7 @@
 
 Health rows, syncs, devices, token records and tombstones stay together by workspace. Aggregates and reads keep the existing API; nothing is downsampled. A single workspace must fit on a D1 database, including indexes and write headroom. A workspace that outgrows an empty shard needs finer-grained partitioning; adding more workspace shards alone cannot solve that case. Size each candidate before moving it; if unknown, rehearse with its maximum expected synthetic volume.
 
-Entitlements are copied and verified once at bootstrap, then read and written only in the directory, keyed by a stable billing ID across workspace resets. Keeping billing centralized lets transaction and renewal events resolve a purchase across different shards without querying a full original database or doing cross-shard billing writes. Do not re-enable the old billing writer after opening the directory. Keep the recovered paywall setting `off`; the existing optional free-tier write window is not the storage-capacity fix.
+Entitlements are copied and verified once at bootstrap, then read and written only in the directory, keyed by a stable billing ID across workspace resets. Keeping billing centralized lets transaction and renewal events resolve a purchase across different shards without querying a full original database or doing cross-shard billing writes. Do not re-enable the old billing writer after opening the directory. The recovered paywall setting and its free-tier write window are gone; [the Worker's guide](../../cloudflare/README.md#who-needs-a-plan-and-when) says who needs a plan.
 
 ## Local evidence
 
@@ -25,7 +25,7 @@ npm --prefix cloudflare run typecheck
 npm --prefix cloudflare run dry-run
 ```
 
-The local Miniflare rehearsal covers capacity-aware placement, workspace-scoped writes, a multi-page verified move, restart and cleanup, tombstone replay and existing/rotated tokens. The cutover scenario times bootstrap of 530 synthetic workspaces with 1,060 tokens and 530 entitlements and tests workspace isolation, an undrained request, a racing write, resume, rollback, and source retention. It also covers billing bootstrap, plans after a move and reset, purchase and notification routing with synthetic signature fixtures, malformed JWS rejection, app configuration, usage events, and the free-tier window when explicitly enforced. It does not validate production size/throughput, a genuine Apple-signed transaction, or live notification redelivery.
+The local Miniflare rehearsal covers capacity-aware placement, workspace-scoped writes, a multi-page verified move, restart and cleanup, tombstone replay and existing/rotated tokens. The cutover scenario times bootstrap of 530 synthetic workspaces with 1,060 tokens and 530 entitlements and tests workspace isolation, an undrained request, a racing write, resume, rollback, and source retention. It also covers billing bootstrap, plans after a move and reset, purchase and notification routing with synthetic signature fixtures, malformed JWS rejection, app configuration, and usage events. It does not validate production size/throughput, a genuine Apple-signed transaction, or live notification redelivery.
 
 ## Production — Team approval required
 
