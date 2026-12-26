@@ -72,8 +72,8 @@ export const guides: Guide[] = [
           {
             kind: "steps",
             items: [
-              "Select Hosted HealthSync storage and tap Create Hosted Storage to create " +
-                "your private workspace.",
+              "Choose HealthSync storage. It needs HealthSync Plus. Buy it in the app, or on " +
+                "this website and then open your purchase link on the iPhone.",
               "When the app says hosted storage is ready, tap Continue."
             ]
           },
