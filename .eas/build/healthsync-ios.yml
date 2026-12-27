@@ -2,6 +2,7 @@ build:
   name: HealthSync iOS App Store archive
   steps:
     - eas/checkout
+    - eas/resolve_build_config
     - run:
         name: Preserve numeric Xcode object references during signing setup
         command: sed -E -i '' 's/(= )([0-9]{24})(;)/\1"\2"\3/' HealthSync.xcodeproj/project.pbxproj
