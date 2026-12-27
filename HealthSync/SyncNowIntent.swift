@@ -3,6 +3,8 @@ import Foundation
 
 // App Intents titles, descriptions and phrases are extracted at build time and were reviewed for
 // the App Store, so each stays one unchanged string literal, even where a line runs long.
+// Apple refuses an upload whose texts here name its products, such as "iPhone" (error 90626);
+// scripts/app_intent_words_check.py catches that before a build.
 
 struct SyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now"
@@ -39,7 +41,7 @@ struct BackgroundSyncNowIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Now in Background"
     static var description = IntentDescription(
         """
-        Sync new health data in the background. While your iPhone is locked, HealthSync sends \
+        Sync new health data in the background. While your device is locked, HealthSync sends \
         uploads that are waiting and reads new data after you unlock. Complete setup first.
         """
     )

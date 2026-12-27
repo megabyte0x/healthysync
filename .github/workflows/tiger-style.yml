@@ -26,6 +26,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check 100-column lines and 70-line functions
         run: python3 scripts/tiger_style_check.py
+      - name: Check Shortcuts texts for product names that Apple refuses
+        run: python3 scripts/app_intent_words_check.py
 
   backend:
     name: Self-hosted API
@@ -38,12 +40,13 @@ jobs:
           python-version: "3.12"
       - name: Install the API's requirements
         run: python -m pip install --requirement backend/requirements.txt
-      - name: Test the API and the Cloudflare snapshot and schema size scripts
+      - name: Test the API and the Python scripts
         run: |
           set -euo pipefail
           python -m pytest --quiet Tests/backend
           python -m pytest --quiet scripts/test_cloudflare_snapshot.py
           python -m pytest --quiet scripts/test_d1_schema_size.py
+          python -m pytest --quiet scripts/test_app_intent_words_check.py
 
   hosted:
     name: Hosted Worker and website
