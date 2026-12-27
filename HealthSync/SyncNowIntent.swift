@@ -23,17 +23,38 @@ struct SyncNowIntent: AppIntent {
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
     }
 
+    /// The result of a foreground Sync Now run. A run that finds another sync already running
+    /// returns, because that sync is doing the work; every other incomplete run throws.
     static func successMessage(for outcome: SyncNowOutcome) throws -> String {
         switch outcome {
-        case .completed, .noNewData, .readsWaitForUnlock:
-            let message = outcome.dialogMessage
-            assert(!message.isEmpty, "A successful outcome must explain itself.")
-            return message
+        case .completed, .noNewData, .readsWaitForUnlock, .alreadyRunning:
+            return resultMessage(for: outcome)
         case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
-             .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart,
-             .interrupted, .uploadsPending, .failed:
+             .initialImportRequired, .settingsUpdating, .couldNotStart, .interrupted,
+             .uploadsPending, .destinationUnavailable, .failed:
             throw SyncNowIntentFailure(message: outcome.dialogMessage)
         }
+    }
+
+    /// The result of a background Sync Now run, which an automation may start many times an
+    /// hour. It throws, and so notifies, only when the person has to act: finish setup, grant
+    /// access or fix the destination. A run that couldn't sync this time returns its reason,
+    /// and the sync diagnostics record it, because a later run syncs on its own.
+    static func backgroundMessage(for outcome: SyncNowOutcome) throws -> String {
+        switch outcome {
+        case .completed, .noNewData, .readsWaitForUnlock, .alreadyRunning, .settingsUpdating,
+             .couldNotStart, .interrupted, .uploadsPending, .destinationUnavailable:
+            return resultMessage(for: outcome)
+        case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
+             .initialImportRequired, .failed:
+            throw SyncNowIntentFailure(message: outcome.dialogMessage)
+        }
+    }
+
+    private static func resultMessage(for outcome: SyncNowOutcome) -> String {
+        let message = outcome.dialogMessage
+        assert(!message.isEmpty, "A returned outcome must explain itself.")
+        return message
     }
 }
 
@@ -63,7 +84,7 @@ struct BackgroundSyncNowIntent: AppIntent {
             "sync-now-in-background", message: outcome.dialogMessage
         )
         #endif
-        let message = try SyncNowIntent.successMessage(for: outcome)
+        let message = try SyncNowIntent.backgroundMessage(for: outcome)
         return .result(value: message, dialog: IntentDialog(stringLiteral: message))
     }
 }

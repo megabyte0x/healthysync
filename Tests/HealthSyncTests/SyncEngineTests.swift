@@ -3372,19 +3372,19 @@ final class SyncNowOutcomeTests: XCTestCase {
         NetworkRecordingURLProtocol.reset()
     }
 
-    func testShortcutOnlyReturnsSuccessForCompletedNoNewDataOrLockedRun() throws {
-        let succeeded: [SyncNowOutcome] = [
+    func testShortcutReturnsSuccessOrARunningSyncAndThrowsOtherIncompleteRuns() throws {
+        let returned: [SyncNowOutcome] = [
             .completed, .noNewData, .readsWaitForUnlock(sentQueuedUploads: true, stillQueued: 0),
-            .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 2)
+            .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 2), .alreadyRunning
         ]
-        for outcome in succeeded {
+        for outcome in returned {
             XCTAssertEqual(try SyncNowIntent.successMessage(for: outcome), outcome.dialogMessage)
         }
 
         let incomplete: [SyncNowOutcome] = [
             .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
-            .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart,
-            .interrupted, .uploadsPending(1),
+            .initialImportRequired, .settingsUpdating, .couldNotStart, .interrupted,
+            .uploadsPending(1), .destinationUnavailable("The backend connection timed out."),
             .failed("The backend rejected the saved credential.")
         ]
         for outcome in incomplete {
@@ -3392,6 +3392,57 @@ final class SyncNowOutcomeTests: XCTestCase {
                 XCTAssertEqual(error.localizedDescription, outcome.dialogMessage)
             }
         }
+    }
+
+    func testBackgroundShortcutThrowsOnlyWhenThePersonHasToAct() throws {
+        let returned: [SyncNowOutcome] = [
+            .completed, .noNewData, .readsWaitForUnlock(sentQueuedUploads: false, stillQueued: 2),
+            .alreadyRunning, .settingsUpdating, .couldNotStart, .interrupted, .uploadsPending(3),
+            .destinationUnavailable("The backend connection timed out.")
+        ]
+        for outcome in returned {
+            XCTAssertEqual(
+                try SyncNowIntent.backgroundMessage(for: outcome), outcome.dialogMessage
+            )
+        }
+
+        let needsAction: [SyncNowOutcome] = [
+            .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
+            .initialImportRequired, .failed("The backend rejected the saved credential.")
+        ]
+        for outcome in needsAction {
+            XCTAssertThrowsError(try SyncNowIntent.backgroundMessage(for: outcome)) { error in
+                XCTAssertEqual(error.localizedDescription, outcome.dialogMessage)
+            }
+        }
+    }
+
+    func testBackgroundSyncReportsAnUnreachableDestinationWithoutThrowing() async throws {
+        let reader = MaintenanceHealthReader(
+            incremental: HealthKitIncrementalResult(
+                fetchResult: samples(1), anchors: [.stepCount: "after-offline-run"],
+                deletions: []
+            )
+        )
+        // The test URL protocol fails an unknown host as if the iPhone were offline.
+        let (appState, store) = try await makeConfiguredSyncNowState(
+            reader: reader, backend: "https://offline.example"
+        )
+
+        let outcome = await appState.syncNow(
+            requiresReadableHealthData: true, whenLocked: .sendQueuedUploads
+        )
+
+        guard case .destinationUnavailable = outcome else {
+            return XCTFail("Expected an unreachable destination, got \(outcome)")
+        }
+        XCTAssertEqual(try SyncNowIntent.backgroundMessage(for: outcome), outcome.dialogMessage)
+        XCTAssertThrowsError(try SyncNowIntent.successMessage(for: outcome))
+        let pending = try await store.pendingBatches()
+        XCTAssertEqual(pending.count, 1, "The upload stays queued for a later run.")
+        let shortcutRun = try await store.recentSyncDiagnostics().first
+        XCTAssertEqual(shortcutRun?.source, .shortcut)
+        XCTAssertEqual(shortcutRun?.outcome, .failed)
     }
 
     func testBackgroundSyncRunsWithoutUnlockButLastStatusRequiresIt() {

@@ -320,6 +320,9 @@ enum SyncNowOutcome: Equatable {
     case completed
     case noNewData
     case uploadsPending(Int)
+    /// The destination couldn't be reached this time: the iPhone was offline, or the server timed
+    /// out, refused the connection or asked HealthSync to slow down. The uploads stay queued.
+    case destinationUnavailable(String)
     case failed(String)
 
     var dialogMessage: String {
@@ -342,7 +345,7 @@ enum SyncNowOutcome: Equatable {
         case .initialImportRequired:
             "Open HealthSync and finish the initial import before using Sync Now."
         case .alreadyRunning:
-            "A sync is already running. Try Sync Now again after it finishes."
+            "A sync is already running, so this run was skipped. That sync sends what it found."
         case .interrupted:
             "Sync was stopped before it completed."
         case .completed:
@@ -352,6 +355,8 @@ enum SyncNowOutcome: Equatable {
                 + "If you expected records, check HealthSync's permissions in iOS Settings."
         case let .uploadsPending(count):
             Self.uploadsPendingMessage(count: count)
+        case let .destinationUnavailable(message):
+            message
         case let .failed(message):
             message
         }
@@ -2146,7 +2151,7 @@ final class AppState: ObservableObject {
                 // The iPhone locked during the read: finish as a locked run would.
                 outcome = try await sendQueuedUploadsOutcome(store: store)
             } catch {
-                outcome = .failed(SyncNowOutcome.failureMessage(from: error))
+                outcome = Self.syncNowFailure(from: error)
                 throw error
             }
             if outcome == .deviceLocked && whenLocked == .sendQueuedUploads {
@@ -2164,7 +2169,7 @@ final class AppState: ObservableObject {
             do {
                 outcome = try await sendQueuedUploadsOutcome(store: store)
             } catch {
-                outcome = .failed(SyncNowOutcome.failureMessage(from: error))
+                outcome = Self.syncNowFailure(from: error)
                 throw error
             }
         }
@@ -2257,15 +2262,27 @@ final class AppState: ObservableObject {
         case .deviceLocked, .healthDataUnavailable, .permissionsRequired, .healthTypesRequired,
              .initialImportRequired, .alreadyRunning, .settingsUpdating, .couldNotStart:
             .skipped
-        case .failed: .failed
+        case .failed, .destinationUnavailable: .failed
         }
+    }
+
+    /// The outcome of a Sync Now run that threw. A failure to reach the destination is told
+    /// apart, because a later run retries it on its own and nobody has to act.
+    private static func syncNowFailure(from error: Error) -> SyncNowOutcome {
+        let message = SyncNowOutcome.failureMessage(from: error)
+        assert(!message.isEmpty, "A failed run always explains itself.")
+        if diagnosticFailureCategory(from: error) == .network {
+            return .destinationUnavailable(message)
+        }
+        return .failed(message)
     }
 
     /// The reason a run stopped or what a locked run did, for the diagnostics. A sync that ran
     /// records only its outcome.
     private static func syncNowDiagnosticDetail(_ result: SyncNowOutcome) -> String? {
         switch result {
-        case .completed, .noNewData, .interrupted, .uploadsPending, .failed:
+        case .completed, .noNewData, .interrupted, .uploadsPending, .failed,
+             .destinationUnavailable:
             return nil
         case .deviceLocked, .readsWaitForUnlock, .healthDataUnavailable, .permissionsRequired,
              .healthTypesRequired, .initialImportRequired, .alreadyRunning, .settingsUpdating,
