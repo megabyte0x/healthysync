@@ -52,6 +52,12 @@
       "database_name": "healthsync-shard-2",
       "database_id": "ecc1af89-4b56-4972-a5a0-9a01afe9d1fe",
       "migrations_dir": "migrations"
+    },
+    {
+      "binding": "SHARD_V2_1",
+      "database_name": "healthsync-shard-v2-1",
+      "database_id": "833efdd3-23d0-4eef-90de-32ca4efa12ad",
+      "migrations_dir": "migrations-v2"
     }
   ],
   "observability": {

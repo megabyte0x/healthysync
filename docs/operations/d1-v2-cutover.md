@@ -2,6 +2,12 @@
 
 **Every production step below needs Megabyte's yes first.** Nothing here has been run against Cloudflare. The plan and its cost reasoning are in [d1-scaling-and-v2-migration.md](d1-scaling-and-v2-migration.md).
 
+## Status (December 29)
+
+- `healthsync-shard-v2-1` exists (created December 28, 23:58 UTC, ENAM, empty). It is bound as `SHARD_V2_1` in `wrangler.jsonc`, but nothing routes to it yet.
+- To put it in service, in this order: apply directory `0005` and the v2 schema, deploy `main`, then register the shard as the only one that takes new workspaces (month 1, steps 1 to 3 below). Existing workspaces stay where they are.
+- Shard 1 moves first (it holds 7.0 GB and stops taking new workspaces at 8 GB), then shard 2 the month after.
+
 ## What is built
 
 - **Schema:** [`cloudflare/migrations-v2/0001_v2.sql`](../../cloudflare/migrations-v2/0001_v2.sql) creates an empty v2 shard. Its small tables match v1. Its health tables use per-shard integer keys, lookup tables for names, microsecond timestamps and 16-byte HealthKit IDs. It also has read-only views with v1's exact columns.
