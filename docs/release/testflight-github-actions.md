@@ -1,6 +1,6 @@
 # TestFlight upload through GitHub Actions
 
-Use this when local Xcode cannot complete the App Store Connect archive/upload path, or when you want the release to run from a clean hosted macOS 26 runner.
+Use this when local Xcode cannot complete the App Store Connect archive/upload path, or when you want the release to run from a clean hosted Xcode 27 runner.
 
 ## One-time setup (repository owner or admin)
 
@@ -26,7 +26,7 @@ GitHub's [environment protection features](https://docs.github.com/en/actions/re
 5. Enable `export_only` to prepare a signed IPA artifact without uploading to TestFlight. Leave it disabled for the existing direct upload behavior.
 6. Have a different release reviewer verify the run's commit and dispatch inputs, then approve the `testflight-release` deployment. This approval is required for all credential-bearing modes, including status checks and signed exports.
 
-The workflow validates the ref and effective build number on Linux without Apple credentials. After approval, the archive/upload job on `macos-26` verifies the runner has an iOS 26 SDK and runs the complete iOS XCTest suite before writing the signing key. It then archives `HealthSync` using automatic signing for team `9UR77TD484`. With `export_only` enabled it exports a signed IPA into the `testflight-diagnostics` artifact. Otherwise it uploads directly to App Store Connect/TestFlight. Test results and distribution diagnostics are included in the artifact.
+The workflow validates the ref and effective build number on Linux without Apple credentials. After approval, the archive/upload job on `xcode-27` selects Xcode 27.2, verifies that it has the iOS 27 SDK and runs the complete iOS XCTest suite before writing the signing key. It then archives `HealthSync` using automatic signing for team `9UR77TD484`. With `export_only` enabled it exports a signed IPA into the `testflight-diagnostics` artifact. Otherwise it uploads directly to App Store Connect/TestFlight. Test results and distribution diagnostics are included in the artifact.
 
 ## Prepare the maintenance candidate
 

@@ -121,11 +121,13 @@ jobs:
       ${{ github.ref == 'refs/heads/main' && github.ref_protected &&
           !inputs.status_only && !inputs.prepare_store_version && !inputs.submit_store_version }}
     needs: validate
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: testflight-release
     timeout-minutes: 60
 
     env:
+      # The same Xcode as the store build's image in eas.json.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       APP_VERSION: ${{ inputs.version }}
       BUILD_NUMBER: ${{ needs.validate.outputs.build_number }}
       TEAM_ID: 9UR77TD484
@@ -135,22 +137,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26
+      - name: Check for the iOS 27 SDK
         run: |
           set -euo pipefail
-
-          XCODE_APP="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -print -quit)"
-          if [[ -n "$XCODE_APP" ]]; then
-            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          fi
 
           xcodebuild -version
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
           echo "iphoneos SDK: $SDK_VERSION"
 
           SDK_MAJOR="${SDK_VERSION%%.*}"
-          if (( SDK_MAJOR < 26 )); then
-            echo "::error::App Store Connect requires the iOS 26 SDK for iOS uploads. This runner has iphoneos $SDK_VERSION."
+          if (( SDK_MAJOR < 27 )); then
+            echo "::error::App Store Connect requires the iOS 27 SDK for iOS uploads from April 2027. This runner has iphoneos $SDK_VERSION."
             exit 1
           fi
 
@@ -167,11 +164,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          SIMULATOR_ID="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(device["udid"] for devices in json.load(sys.stdin)["devices"].values() for device in devices if device["isAvailable"] and device["name"].startswith("iPhone")))')"
           xcodebuild test \
             -project HealthSync.xcodeproj \
             -scheme HealthSync \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -destination "platform=iOS Simulator,name=iPhone 17,OS=latest" \
             -derivedDataPath "$RUNNER_TEMP/TestDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/HealthSync-tests.xcresult" \
             -parallel-testing-enabled NO \
