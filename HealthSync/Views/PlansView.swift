@@ -141,10 +141,11 @@ struct PlansView: View {
                 "A read-only address your agents and tools can read, with daily summaries",
                 "Every data type, background sync and older history"
             ])
-            Text(terms)
-                .font(.footnote)
-                .tint(HealthField.plus.ink)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(renewal).fixedSize(horizontal: false, vertical: true)
+                legalLinks
+            }
+            .font(.footnote)
             Text("Already have a plan? Open your purchase link on this iPhone.")
                 .font(.footnote)
                 .fixedSize(horizontal: false, vertical: true)
@@ -163,27 +164,35 @@ struct PlansView: View {
         .padding(.bottom, 26)
     }
 
-    private var terms: AttributedString {
-        var text = AttributedString(
-            catalog.layout.showsWebLink ? "Prices on the website follow your country. " : ""
-        )
-        text += AttributedString("Renews until you cancel. ")
-        if let termsOfUse = HealthSyncLinks.termsOfUse {
-            text += Self.link("Terms of use", to: termsOfUse)
-            text += AttributedString(" and ")
-            text += Self.link("privacy policy", to: HealthSyncLinks.privacyPolicy)
-        } else {
-            text += Self.link("Privacy policy", to: HealthSyncLinks.privacyPolicy)
-        }
-        text += AttributedString(".")
-        return text
+    private var renewal: String {
+        (catalog.layout.showsWebLink ? "Prices on the website follow your country. " : "")
+            + "Renews until you cancel."
     }
 
-    private static func link(_ title: String, to url: URL) -> AttributedString {
-        var link = AttributedString(title)
-        link.link = url
-        link.underlineStyle = .single
-        return link
+    /// Links of their own, because a link inside a sentence is only as tall as its text, which
+    /// is too small to touch. Side by side where they fit, and one under the other in large text.
+    private var legalLinks: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 24) { legalLinkItems }
+            VStack(alignment: .leading, spacing: 0) { legalLinkItems }
+        }
+    }
+
+    @ViewBuilder private var legalLinkItems: some View {
+        if let termsOfUse = HealthSyncLinks.termsOfUse {
+            legalLink("Terms of use", to: termsOfUse)
+        }
+        legalLink("Privacy policy", to: HealthSyncLinks.privacyPolicy)
+    }
+
+    private func legalLink(_ title: String, to url: URL) -> some View {
+        Link(destination: url) {
+            Text(title)
+                .underline()
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(HealthField.plus.ink)
     }
 
     /// Messages of another screen don't belong here, and these don't belong on another one.
