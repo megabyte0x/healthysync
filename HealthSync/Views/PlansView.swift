@@ -179,9 +179,7 @@ struct PlansView: View {
     }
 
     @ViewBuilder private var legalLinkItems: some View {
-        if let termsOfUse = HealthSyncLinks.termsOfUse {
-            legalLink("Terms of use", to: termsOfUse)
-        }
+        legalLink("Terms of use", to: HealthSyncLinks.termsOfUse)
         legalLink("Privacy policy", to: HealthSyncLinks.privacyPolicy)
     }
 

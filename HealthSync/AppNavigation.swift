@@ -139,7 +139,9 @@ enum HealthSyncLinks {
     static let webPlans = URL(string: "https://healthysync.app/billing")!
     static let sourceCode = URL(string: "https://github.com/megabyte0x/healthysync")!
     static let shortcutsApp = URL(string: "shortcuts://")!
-    /// The website has no terms page yet. Apple asks for a link to one beside a subscription,
-    /// so set this once the page exists: the plans screen then shows the link.
-    static let termsOfUse: URL? = nil
+    /// Apple asks for a working link to the terms beside a subscription. These are Apple's standard
+    /// terms, which the store text links to as well. The website has no terms page yet.
+    static let termsOfUse = URL(
+        string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/"
+    )!
 }
