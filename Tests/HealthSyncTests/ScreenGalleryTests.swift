@@ -15,6 +15,7 @@ final class ScreenGalleryTests: XCTestCase {
         var path: [AppRoute] = []
         var activityMode = AppNavigator.ActivityMode.sent
         var countryCode: String? = "USA"
+        var prices: [HostedBillingPlanSlug: String] = [:]
         var hostedToken: String? = "sample-ingest-token"
         var customToken: String? = "sample-upload-token"
     }
@@ -23,16 +24,23 @@ final class ScreenGalleryTests: XCTestCase {
         let name: String
         let scheme: UIUserInterfaceStyle
         let textSize: UIContentSizeCategory
+        var width: CGFloat = 402
         let height: CGFloat
     }
 
-    private static let width: CGFloat = 402
     private static let styles = [
         Style(name: "light", scheme: .light, textSize: .large, height: 874),
         Style(name: "dark", scheme: .dark, textSize: .large, height: 874),
         // Tall enough to show a whole page at a text size that breaks most fixed layouts.
-        Style(name: "large-text", scheme: .light, textSize: .accessibilityLarge, height: 2_400)
+        Style(name: "large-text", scheme: .light, textSize: .accessibilityLarge, height: 2_400),
+        // The largest text size on the narrowest iPhone that the app supports.
+        Style(
+            name: "largest-text", scheme: .light,
+            textSize: .accessibilityExtraExtraExtraLarge, width: 375, height: 3_200
+        )
     ]
+    /// A line is drawn with soft edges, so its layer can be a little wider than what shows.
+    private static let sideTolerance: CGFloat = 1
     /// Navigation and the App Store answer settle well within this time.
     private static let settleTime = Duration.milliseconds(700)
 
@@ -81,9 +89,11 @@ final class ScreenGalleryTests: XCTestCase {
         let shell = AppShell()
             .environmentObject(appState)
             .environmentObject(navigator)
-            .environmentObject(HostedPlanCatalog(fixedCountryCode: scene.countryCode))
+            .environmentObject(
+                HostedPlanCatalog(fixedCountryCode: scene.countryCode, prices: scene.prices)
+            )
 
-        window.frame = CGRect(x: 0, y: 0, width: Self.width, height: style.height)
+        window.frame = CGRect(x: 0, y: 0, width: style.width, height: style.height)
         window.overrideUserInterfaceStyle = style.scheme
         window.traitOverrides.preferredContentSizeCategory = style.textSize
         window.rootViewController = UIHostingController(rootView: shell)
@@ -96,6 +106,11 @@ final class ScreenGalleryTests: XCTestCase {
                 scrollView.contentSize.width, scrollView.bounds.width + 0.5,
                 "\(scene.name) runs off the side in \(style.name)"
             )
+            // SwiftUI centers content that is wider than the page and cuts it off on both sides,
+            // and the content size doesn't show it.
+            for frame in Self.cutOffFrames(in: scrollView, window: window) {
+                XCTFail("\(scene.name) is cut off at the side in \(style.name): \(frame)")
+            }
             // A bottom inset as tall as the screen lets the page scroll on to an empty one.
             XCTAssertLessThan(
                 scrollView.adjustedContentInset.bottom, scrollView.bounds.height / 2,
@@ -117,6 +132,24 @@ final class ScreenGalleryTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// What is drawn in `scrollView` past the left or the right side of the window.
+    private static func cutOffFrames(in scrollView: UIScrollView, window: UIWindow) -> [CGRect] {
+        var found: [CGRect] = []
+        var remaining = scrollView.layer.sublayers ?? []
+        // The layer tree is finite, and every layer is visited once.
+        while let layer = remaining.popLast() {
+            // A text field scrolls its own long text sideways, which is how it should be.
+            if layer.isHidden || layer.opacity == 0 || layer.delegate is UITextField { continue }
+            let frame = layer.convert(layer.bounds, to: window.layer)
+            let isInside = frame.minX >= window.bounds.minX - sideTolerance
+                && frame.maxX <= window.bounds.maxX + sideTolerance
+            // The blur behind the tab bar is wider than the window and has no contents of its own.
+            if layer.contents != nil, !isInside { found.append(frame) }
+            remaining.append(contentsOf: layer.sublayers ?? [])
+        }
+        return found
     }
 
     private static func scrollViews(in root: UIView) -> [UIScrollView] {
@@ -161,7 +194,9 @@ extension ScreenGalleryTests {
         ),
         Scene(
             name: "setup-3-plans-elsewhere", fixture: setupFixture,
-            path: [.destination, .plans], countryCode: "IND", hostedToken: nil
+            path: [.destination, .plans], countryCode: "IND",
+            // Longer than the US prices, so they show first where a price has too little room.
+            prices: [.hostedMonthly: "₹499.00", .hostedYearly: "₹1,499.00"], hostedToken: nil
         ),
         Scene(
             name: "setup-4-web-purchase", fixture: setupFixture,
@@ -220,6 +255,11 @@ extension ScreenGalleryTests {
             occurredAt: ago(minutes: 101), finishedAt: ago(minutes: 99), kind: .sync,
             source: .bgAppRefresh, appState: .background, outcome: .failed,
             failureCategory: .network
+        ),
+        // From another day, so that its line shows the date and the time.
+        SyncDiagnosticEntry(
+            occurredAt: ago(minutes: 2_900), finishedAt: ago(minutes: 2_899), kind: .sync,
+            source: .bgAppRefresh, appState: .background, outcome: .completed
         )
     ]
 
@@ -331,6 +371,15 @@ extension ScreenGalleryTests {
         ),
         Scene(
             name: "line-6-agent", fixture: sentFixture, path: [.destination, .agentAccess]
+        ),
+        Scene(
+            name: "line-6-agent-old-storage",
+            fixture: changed(sentFixture) {
+                $0.settings.hostedAgentEndpoint = nil
+                $0.settings.hostedWorkspaceID = nil
+                $0.agentToken = ""
+            },
+            path: [.destination, .agentAccess]
         ),
         Scene(name: "line-7-older-history", fixture: sentFixture, path: [.olderHistory]),
         Scene(

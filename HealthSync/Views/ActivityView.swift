@@ -215,14 +215,16 @@ private struct ActivityLine: View {
         Text(time)
             .font(.footnote)
             .foregroundStyle(HealthPalette.dim)
-            .lineLimit(1)
-            .fixedSize()
+            // A date under the title takes a second line rather than run off the side.
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
     }
 
     private var mark: some View {
         VStack(spacing: 4) {
             Image(systemName: level.icon)
                 .font(.callout)
+                .healthColumnIcon()
                 .foregroundStyle(level.color)
             if !isLast {
                 Capsule()

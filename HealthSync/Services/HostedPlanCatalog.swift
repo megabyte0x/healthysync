@@ -16,9 +16,11 @@ final class HostedPlanCatalog: ObservableObject {
 
     init() { isFixed = false }
 
-    /// A catalog with a fixed country and Apple's US prices, for tests and pictures.
-    init(fixedCountryCode: String?) {
+    /// A catalog with a fixed country, and Apple's US prices unless others are given, for tests
+    /// and pictures.
+    init(fixedCountryCode: String?, prices: [HostedBillingPlanSlug: String] = [:]) {
         countryCode = fixedCountryCode
+        self.prices = prices
         isFixed = true
     }
 

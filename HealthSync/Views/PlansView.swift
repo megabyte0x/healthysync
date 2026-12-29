@@ -258,13 +258,23 @@ private struct PlanOption: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// At the accessibility sizes the unit stands under the price. A long price then shrinks to
+    /// fit, because one that breaks over two lines is hard to read.
     private var priceText: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
+        priceLayout {
             Text(price)
                 .font(.healthPrice)
+                .minimumScaleFactor(0.5)
             Text("/\(unit)")
                 .font(.footnote)
         }
-        .fixedSize()
+        .lineLimit(1)
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+    }
+
+    private var priceLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 1))
     }
 }

@@ -122,6 +122,7 @@ struct HealthRow: View {
             if let icon {
                 Image(systemName: icon)
                     .font(.body)
+                    .healthColumnIcon()
                     .foregroundStyle(isDestructive ? HealthPalette.bad : HealthPalette.dim)
                     .frame(width: 26)
                     .accessibilityHidden(true)

@@ -70,6 +70,14 @@ extension View {
     }
 }
 
+extension View {
+    /// An icon in a column of fixed width stops growing at the largest ordinary text size. The
+    /// text beside it says the same and keeps growing, and needs the room.
+    func healthColumnIcon() -> some View {
+        dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+}
+
 /// The buttons that stay at the bottom of a screen.
 struct HealthFooter<Content: View>: View {
     var field = HealthField.paper
@@ -218,6 +226,7 @@ struct HealthPoints: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: icon)
                         .font(.callout.weight(.semibold))
+                        .healthColumnIcon()
                         .foregroundStyle(field == .paper ? HealthPalette.good : field.line)
                         .frame(width: 24)
                         .accessibilityHidden(true)
