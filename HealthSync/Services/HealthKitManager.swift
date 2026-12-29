@@ -813,35 +813,38 @@ final class HealthKitManager: HealthKitSyncReading {
         return IncrementalTypeRead(cursor: cursor, fetchResult: converted, deletions: deletions)
     }
 
-    /// Reads route changes since the route anchor. A route failure becomes a warning in
-    /// `fetchResult` and keeps the old anchor, so that workouts still sync and routes retry.
+    /// Query failures preserve the old cursor. Per-route failures travel with the next
+    /// cursor as pending IDs, so readable siblings can be queued independently.
     private func fetchIncrementalRoutes(
         routeAnchor: String?, fetchResult: inout HealthKitFetchResult
     ) async throws -> (routeAnchor: String?, deletedRouteIDs: [String]) {
         var updatedRouteAnchor: String?
         var deletedRouteIDs: [String] = []
-        let currentRouteAnchor = try routeAnchor.flatMap(decodeAnchor)
         do {
+            let state = try RouteDiscoveryCursor.load(routeAnchor)
+            let currentRouteAnchor = try state.anchor.flatMap(decodeAnchor)
             let (routeSamples, routeDeletions, newRouteAnchor) = try await anchoredSamples(
                 type: HKSeriesType.workoutRoute(), anchor: currentRouteAnchor
             )
             guard let newRouteAnchor else { throw HealthKitManagerError.missingAnchor }
             let changedRouteIDs = Set(routeSamples.map(\.uuid))
-            let routeRead = try await fetchIncrementalRouteRead(
-                currentRouteAnchor: currentRouteAnchor, changedRouteIDs: changedRouteIDs
-            )
-            deletedRouteIDs = routeDeletions.map { "healthkit:\($0.uuid.uuidString)" }.sorted()
+            let deletedIDs = Set(routeDeletions.map(\.uuid))
+            let now = Date()
+            let due = state.due(changed: changedRouteIDs, deleted: deletedIDs, now: now)
+            let routeRead = try await fetchIncrementalRouteRead(routeIDs: due)
+            try Task.checkCancellation()
             fetchResult.workoutRouteWarnings += routeRead.warnings
-            let unresolvedRouteIDs = changedRouteIDs.subtracting(routeRead.matchedRouteIDs)
-            if unresolvedRouteIDs.isEmpty {
-                fetchResult.workoutRoutes += routeRead.routes
-                updatedRouteAnchor = try encodeAnchor(newRouteAnchor)
-            } else {
+            if !due.isSubset(of: routeRead.matchedRouteIDs) {
                 fetchResult.workoutRouteWarnings.append(
-                    "Some workout route samples did not match readable workouts; "
-                        + "the route anchor was preserved for retry."
+                    "Some workout routes could not be read and remain pending for retry."
                 )
             }
+            updatedRouteAnchor = try state.advanced(
+                anchor: try encodeAnchor(newRouteAnchor), changed: changedRouteIDs,
+                deleted: deletedIDs, extracted: routeRead.matchedRouteIDs, now: now
+            )
+            fetchResult.workoutRoutes += routeRead.routes
+            deletedRouteIDs = deletedIDs.map { "healthkit:\($0.uuidString)" }.sorted()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -851,27 +854,13 @@ final class HealthKitManager: HealthKitSyncReading {
         return (updatedRouteAnchor, deletedRouteIDs)
     }
 
-    /// The first route read has no anchor and reads every route. Later reads fetch only the
-    /// routes that changed, and nothing at all when none changed.
-    private func fetchIncrementalRouteRead(
-        currentRouteAnchor: HKQueryAnchor?, changedRouteIDs: Set<UUID>
-    ) async throws -> WorkoutRouteRead {
-        let readsEveryRoute = currentRouteAnchor == nil
-        if !readsEveryRoute {
-            if changedRouteIDs.isEmpty {
-                return ([], [], [])
-            }
-        }
+    /// Even on first discovery, restrict extraction to the anchored snapshot.
+    /// A later association query may still see a withdrawn or newly added route.
+    private func fetchIncrementalRouteRead(routeIDs: Set<UUID>) async throws -> WorkoutRouteRead {
+        guard !routeIDs.isEmpty else { return ([], [], []) }
         let allWorkouts = try await samples(sampleType: HKObjectType.workoutType(), predicate: nil)
             .compactMap { $0 as? HKWorkout }
-        let routeRead = try await workoutRoutes(
-            for: allWorkouts,
-            routeIDs: readsEveryRoute ? nil : changedRouteIDs
-        )
-        if !readsEveryRoute {
-            assert(routeRead.matchedRouteIDs.isSubset(of: changedRouteIDs), "Only changed routes.")
-        }
-        return routeRead
+        return try await workoutRoutes(for: allWorkouts, routeIDs: routeIDs)
     }
 
     func forEachIncrementalPage(
@@ -1246,16 +1235,33 @@ final class HealthKitManager: HealthKitSyncReading {
         for workout in workouts {
             try Task.checkCancellation()
             let predicate = HKQuery.predicateForObjects(from: workout)
-            let routeSamples = try await samples(
-                sampleType: HKSeriesType.workoutRoute(), predicate: predicate
-            )
+            let routeSamples: [HKSample]
+            do {
+                routeSamples = try await samples(
+                    sampleType: HKSeriesType.workoutRoute(), predicate: predicate
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                warnings.append(workoutRouteWarning(error))
+                continue
+            }
             try Task.checkCancellation()
             for route in routeSamples.compactMap({ $0 as? HKWorkoutRoute }) {
                 if let routeIDs {
                     guard routeIDs.contains(route.uuid) else { continue }
                 }
-                matchedRouteIDs.insert(route.uuid)
-                let locations = try await workoutRouteLocations(route)
+                let locations: [CLLocation]
+                do {
+                    locations = try await workoutRouteLocations(route)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    warnings.append(workoutRouteWarning(error))
+                    continue
+                }
                 try Task.checkCancellation()
                 guard locations.count <= WorkoutRouteLimits.maximumPointsPerExport else {
                     let limitError = HealthKitManagerError.workoutRoutePointLimitExceeded
@@ -1263,7 +1269,10 @@ final class HealthKitManager: HealthKitSyncReading {
                     continue
                 }
                 let points = Self.workoutRoutePoints(from: locations)
-                guard !points.isEmpty else { continue }
+                guard !points.isEmpty else {
+                    warnings.append("Workout route has no readable locations yet.")
+                    continue
+                }
                 routes.append(HealthWorkoutRoute(
                     routeID: "healthkit:\(route.uuid.uuidString)",
                     workoutID: "healthkit:\(workout.uuid.uuidString)",
@@ -1272,6 +1281,7 @@ final class HealthKitManager: HealthKitSyncReading {
                     sourceName: route.sourceRevision.source.name,
                     points: points
                 ))
+                matchedRouteIDs.insert(route.uuid)
             }
         }
         return (routes, matchedRouteIDs, warnings)

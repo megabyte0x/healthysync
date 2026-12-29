@@ -9,6 +9,63 @@ import SQLite3
 // API, then reopens the file with a new store, or reads it with the raw SQLite C API, to check
 // what was persisted. Failure paths are forced with SQLite triggers that abort a write.
 final class LocalStoreTests: XCTestCase {
+    func testRouteDeltaCommitsQueueAndAnchorTogetherAcrossRestart() async throws {
+        let url = temporaryDatabaseURL()
+        let store = try SQLiteLocalStore(url: url)
+        var settings = AppSettings.default
+        settings.storageMode = .customBackend
+        settings.backendURL = "https://example.com"
+        settings.includeWorkoutRoutes = true
+        settings.selectedTypes = [.workouts]
+        try await store.saveSettings(settings)
+        let destination = try XCTUnwrap(settings.uploadDestination)
+        let parts = WorkoutRouteUploadPayload.make(
+            routes: [], deletedRouteIDs: ["route-1"], deviceID: "phone"
+        )
+        XCTAssertEqual(parts.count, 1)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let reject = "CREATE TRIGGER reject_anchor BEFORE INSERT ON workout_route_anchors"
+            + " BEGIN SELECT RAISE(ABORT, 'interrupted'); END"
+        XCTAssertEqual(sqlite3_exec(db, reject, nil, nil, nil), SQLITE_OK)
+        do {
+            try await store.stageRouteDelta(
+                parts, anchor: "next", destination: destination, appVersion: "1"
+            )
+            XCTFail("Expected rejected anchor")
+        } catch {}
+        let pending = try await store.pendingWorkoutRouteBatches(destination: destination)
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertEqual(sqlite3_exec(db, "DROP TRIGGER reject_anchor", nil, nil, nil), SQLITE_OK)
+        try await store.stageRouteDelta(
+            parts, anchor: "next", destination: destination, appVersion: "1"
+        )
+        let reopened = try SQLiteLocalStore(url: url)
+        let queued = try await reopened.pendingWorkoutRouteBatches(destination: destination)
+        let anchor = try await reopened.loadWorkoutRouteAnchor(
+            destination: destination, appVersion: "1"
+        )
+        XCTAssertEqual(queued.map { $0.payload }, parts)
+        XCTAssertEqual(anchor, "next")
+        try await reopened.suppressWorkoutRoutes(destination: destination, appVersion: "1")
+        let paused = try await reopened.shouldSyncWorkoutRoutes(
+            destination: destination, appVersion: "1"
+        )
+        XCTAssertFalse(paused)
+        let retained = try await store.pendingWorkoutRouteBatches(destination: destination)
+        XCTAssertEqual(retained, queued)
+        let nextBuild = try await store.shouldSyncWorkoutRoutes(
+            destination: destination, appVersion: "2"
+        )
+        XCTAssertTrue(nextBuild)
+        try await store.saveHealthSelection(
+            [.workouts], includeWorkoutRoutes: false, destination: destination, appVersion: "1"
+        )
+        let cleared = try await store.pendingWorkoutRouteBatches(destination: destination)
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
     func testMissingOpenSyncPreferenceMigratesFromBackgroundFrequency() throws {
         XCTAssertFalse(AppSettings.default.syncOnOpenEnabled)
 

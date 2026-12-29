@@ -4049,3 +4049,186 @@ final class SyncNowOutcomeTests: XCTestCase {
         FileManager.default.temporaryDirectory.appendingPathComponent("SyncNow-\(UUID()).sqlite")
     }
 }
+
+final class RouteDiscoveryTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+    private let empty = UUID()
+    private let readable = UUID()
+    private let orphan = UUID()
+
+    func testEmptyAndUnmatchedSurviveRestartWithoutRequeuingReadableSibling() throws {
+        let old = try RouteDiscoveryCursor.load("legacy")
+        XCTAssertEqual(old.anchor, "legacy")
+        let ids: Set<UUID> = [empty, readable, orphan]
+        let first = try old.advanced(
+            anchor: "second", changed: ids, deleted: [], extracted: [readable], now: now
+        )
+        let reopened = try RouteDiscoveryCursor.load(first)
+        XCTAssertEqual(reopened.anchor, "second")
+        XCTAssertEqual(reopened.due(changed: [], deleted: [], now: now), [])
+        let later = now.addingTimeInterval(900)
+        XCTAssertEqual(reopened.due(changed: [], deleted: [], now: later), [empty, orphan])
+        let last = try reopened.advanced(
+            anchor: "third", changed: [], deleted: [orphan], extracted: [empty], now: later
+        )
+        XCTAssertEqual(last, "third")
+        XCTAssertThrowsError(try RouteDiscoveryCursor.load("routes-v1:broken"))
+    }
+
+    func testBoundedRetriesDoNotDropOverflowAndChangesBypassDelay() throws {
+        let ids = Set((0..<66).map { _ in UUID() })
+        let old = try RouteDiscoveryCursor.load(nil)
+        let value = try old.advanced(
+            anchor: "next", changed: ids, deleted: [], extracted: [], now: now
+        )
+        let state = try RouteDiscoveryCursor.load(value)
+        XCTAssertEqual(state.due(changed: [empty], deleted: [], now: now), [empty])
+        XCTAssertEqual(state.due(changed: [empty], deleted: [empty], now: now), [])
+        let later = now.addingTimeInterval(900)
+        let due = state.due(changed: [], deleted: [], now: later)
+        XCTAssertEqual(due.count, 64)
+        let second = try state.advanced(
+            anchor: "next", changed: [], deleted: [], extracted: [], now: later
+        )
+        let restarted = try RouteDiscoveryCursor.load(second)
+        XCTAssertEqual(restarted.due(changed: [], deleted: [], now: later), ids.subtracting(due))
+        XCTAssertEqual(RouteDiscoveryCursor.delay(99), 86_400)
+    }
+
+    private struct Receiver: WorkoutRouteUploading {
+        func upload(
+            routeBatch: WorkoutRouteBatch, configuration: UploadConfiguration
+        ) async throws {
+            if routeBatch.payload.routeID == "first" {
+                throw RouteAcknowledgementError.unconfirmed
+            }
+        }
+    }
+
+    func testUnconfirmedPartKeepsIdentityAcrossRestartAndSiblingProgresses() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try SQLiteLocalStore(url: url)
+        var settings = AppSettings.default
+        settings.storageMode = .customBackend
+        settings.backendURL = "https://example.com"
+        settings.selectedTypes = [.workouts]
+        settings.includeWorkoutRoutes = true
+        try await store.saveSettings(settings)
+        let config = UploadConfiguration(
+            baseURL: settings.backendURL, token: "test", deviceID: "device", appVersion: "1"
+        )
+        let point = HealthWorkoutRoutePoint(
+            t: now, lat: 1, lon: 2, alt: nil, hAcc: nil, vAcc: nil, speed: nil, course: nil
+        )
+        let routes = ["first", "second"].map {
+            HealthWorkoutRoute(
+                routeID: $0, workoutID: "workout", startAt: now, endAt: now,
+                sourceName: "Fixture", points: [point]
+            )
+        }
+        let payloads = WorkoutRouteUploadPayload.make(
+            routes: routes, deletedRouteIDs: [], deviceID: config.deviceID
+        )
+        let destination = config.destination
+        let version = config.workoutRouteCapabilityVersion
+        try await store.stageRouteDelta(
+            payloads, anchor: "a", destination: destination, appVersion: version
+        )
+        let engine = SyncEngine(store: store, routeStore: store, routeUploader: Receiver())
+        let result = try await engine.uploadPendingWorkoutRoutes(configuration: config)
+        XCTAssertEqual(result.uploadedCount, 1)
+        XCTAssertEqual(result.failureCategory, .backend)
+        let reopened = try SQLiteLocalStore(url: url)
+        let queue = try await reopened.pendingWorkoutRouteBatches(destination: destination)
+        XCTAssertEqual(queue.map(\.payload), [payloads[0]])
+        XCTAssertNotNil(queue.first?.retryAfter)
+        let deletions = WorkoutRouteUploadPayload.make(
+            routes: [], deletedRouteIDs: ["first"], deviceID: config.deviceID
+        )
+        try await reopened.stageRouteDelta(
+            deletions, anchor: "b", destination: destination, appVersion: version
+        )
+        let after = try await reopened.pendingWorkoutRouteBatches(destination: destination)
+        XCTAssertEqual(after.map(\.payload), deletions)
+    }
+    func testHistoricalReadSatisfiesOnlyItsDeferredIdentity() throws {
+        let seed = try RouteDiscoveryCursor.load(nil)
+        let value = try seed.advanced(
+            anchor: "same", changed: [empty, orphan], deleted: [], extracted: [], now: now
+        )
+        let cursor = try RouteDiscoveryCursor.load(value)
+        let point = HealthWorkoutRoutePoint(
+            t: now, lat: 1, lon: 2, alt: nil, hAcc: nil, vAcc: nil, speed: nil, course: nil
+        )
+        let route = HealthWorkoutRoute(
+            routeID: "healthkit:\(empty.uuidString)", workoutID: "workout",
+            startAt: now, endAt: now, sourceName: "Synthetic",
+            points: Array(repeating: point, count: 2_001)
+        )
+        let parts = WorkoutRouteUploadPayload.make(
+            routes: [route], deletedRouteIDs: [], deviceID: "fixture"
+        )
+        XCTAssertNil(try cursor.afterBackfill(Array(parts.suffix(1))))
+        let updated = try RouteDiscoveryCursor.load(cursor.afterBackfill(parts))
+        XCTAssertEqual(updated.anchor, "same")
+        XCTAssertEqual(updated.due(changed: [], deleted: [], now: .distantFuture), [orphan])
+    }
+
+    private actor LostReply: WorkoutRouteUploading {
+        var sent = [WorkoutRouteUploadPayload]()
+        func upload(
+            routeBatch: WorkoutRouteBatch, configuration: UploadConfiguration
+        ) async throws {
+            sent.append(routeBatch.payload)
+            if sent.count == 2 { throw URLError(.networkConnectionLost) }
+        }
+    }
+
+    func testMultipartRetryUsesOriginalExportAfterPartialSuccessAndRestart() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try SQLiteLocalStore(url: url)
+        var settings = AppSettings.default
+        settings.storageMode = .customBackend
+        settings.backendURL = "https://example.com"
+        settings.selectedTypes = [.workouts]
+        settings.includeWorkoutRoutes = true
+        try await store.saveSettings(settings)
+        let config = UploadConfiguration(
+            baseURL: settings.backendURL, token: "test", deviceID: "device", appVersion: "1"
+        )
+        let point = HealthWorkoutRoutePoint(
+            t: now, lat: 1, lon: 2, alt: nil, hAcc: nil, vAcc: nil, speed: nil, course: nil
+        )
+        let route = HealthWorkoutRoute(
+            routeID: "r", workoutID: "w", startAt: now, endAt: now,
+            sourceName: "Synthetic", points: Array(repeating: point, count: 2_001)
+        )
+        let parts = WorkoutRouteUploadPayload.make(
+            routes: [route], deletedRouteIDs: [], deviceID: config.deviceID
+        )
+        XCTAssertEqual(parts.map { $0.points.count }, [2_000, 1])
+        try await store.stageRouteDelta(
+            parts, anchor: "saved", destination: config.destination,
+            appVersion: config.workoutRouteCapabilityVersion
+        )
+        let uploader = LostReply()
+        let engine = SyncEngine(store: store, routeStore: store, routeUploader: uploader)
+        let result = try await engine.uploadPendingWorkoutRoutes(configuration: config)
+        XCTAssertEqual(result.uploadedCount, 1)
+        let restarted = try SQLiteLocalStore(url: url)
+        let retry = SyncEngine(store: restarted, routeStore: restarted, routeUploader: uploader)
+        let resumed = try await retry.uploadPendingWorkoutRoutes(configuration: config)
+        XCTAssertEqual(resumed.uploadedCount, 1)
+        let sent = await uploader.sent
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(sent[1], sent[2])
+        XCTAssertEqual(Set(sent.map(\.exportID)), [parts[0].exportID])
+        XCTAssertEqual(Set(sent.compactMap(\.part)), [1, 2])
+        let remaining = try await restarted.pendingWorkoutRouteBatches(
+            destination: config.destination
+        )
+        XCTAssertTrue(remaining.isEmpty)
+    }
+}
