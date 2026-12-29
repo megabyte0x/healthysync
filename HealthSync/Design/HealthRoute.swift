@@ -132,8 +132,8 @@ struct RouteStretchView: View {
                     .frame(width: RouteMetrics.columnWidth)
                     .accessibilityHidden(true)
             }
-            // Without a note only the thin line would count, which is hard to find by touch.
-            .contentShape([.interaction, .accessibility], Rectangle())
+            // VoiceOver outlines the whole row, not only the thin line that is drawn in it.
+            .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
                 note.map { "\(stretch.spokenStatus). \($0)" } ?? stretch.spokenStatus
