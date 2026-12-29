@@ -132,6 +132,8 @@ struct RouteStretchView: View {
                     .frame(width: RouteMetrics.columnWidth)
                     .accessibilityHidden(true)
             }
+            // VoiceOver outlines the whole row, not only the thin line that is drawn in it.
+            .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
                 note.map { "\(stretch.spokenStatus). \($0)" } ?? stretch.spokenStatus
