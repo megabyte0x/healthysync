@@ -96,6 +96,11 @@ final class ScreenGalleryTests: XCTestCase {
                 scrollView.contentSize.width, scrollView.bounds.width + 0.5,
                 "\(scene.name) runs off the side in \(style.name)"
             )
+            // A bottom inset as tall as the screen lets the page scroll on to an empty one.
+            XCTAssertLessThan(
+                scrollView.adjustedContentInset.bottom, scrollView.bounds.height / 2,
+                "\(scene.name) scrolls past its end in \(style.name)"
+            )
         }
         let name = "\(scene.name)--\(style.name)"
         keepPicture(named: name)

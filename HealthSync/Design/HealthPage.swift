@@ -37,7 +37,11 @@ struct HealthPage<Header: View, Content: View, Footer: View>: View {
                 .background(field.background, ignoresSafeAreaEdges: .top)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            footer.environment(\.healthField, .paper)
+            // Without this check an `EmptyView` footer takes the whole height of the screen, and
+            // the page then scrolls on to an empty one.
+            if Footer.self != EmptyView.self {
+                footer.environment(\.healthField, .paper)
+            }
         }
         .toolbarBackground(field.background, for: .navigationBar)
         .toolbarColorScheme(field == .plus ? .dark : nil, for: .navigationBar)
