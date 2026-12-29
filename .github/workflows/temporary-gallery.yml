@@ -1,0 +1,28 @@
+name: Try the largest text size (temporary)
+on:
+  push:
+    branches: [claude/project-thread-ed6fqx]
+permissions:
+  contents: read
+jobs:
+  gallery:
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          gallery() {
+            echo "=== $1"
+            xcodebuild test -project HealthSync.xcodeproj -scheme HealthSync \
+              -destination "platform=iOS Simulator,name=iPhone 17,OS=latest" \
+              -derivedDataPath "$RUNNER_TEMP/DD" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+              -only-testing:HealthSyncTests/ScreenGalleryTests -only-testing:HealthSyncTests/AppSettingsHostedEndpointTests 2>&1 \
+              | grep -E "Test Case .*(passed|failed)|error:|Executed|TEST" | cut -c1-400 || true
+          }
+          gallery fixed
+          git checkout origin/main -- HealthSync/Views/PlansView.swift HealthSync/Views/ActivityView.swift
+          gallery "old plans and wake-ups"
