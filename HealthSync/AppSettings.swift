@@ -124,6 +124,7 @@ enum HealthDataPreset: String, CaseIterable, Identifiable {
 
 struct AppSettings: Codable, Equatable {
     static let hostedBackendURL = "https://api.healthysync.app"
+    private static let hostedAgentPath = "/api/agent/health-data"
 
     var backendURL: String
     var selectedTypes: Set<HealthDataType>
@@ -175,6 +176,13 @@ struct AppSettings: Codable, Equatable {
         case nil:
             ""
         }
+    }
+
+    /// Where agents read HealthSync storage. Storage set up by an old version of the app has no
+    /// saved address, but every workspace has the same one: the token says whose data it is.
+    var agentAddress: String {
+        let saved = (hostedAgentEndpoint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return saved.isEmpty ? Self.hostedBackendURL + Self.hostedAgentPath : saved
     }
 
     /// The destination new batches are queued for, or `nil` while no destination is chosen.

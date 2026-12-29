@@ -930,6 +930,19 @@ final class AppSettingsHostedEndpointTests: XCTestCase {
         XCTAssertEqual(decoded.selectedTypes, legacyDefaultSelectedTypes)
     }
 
+    func testStorageWithoutASavedAgentAddressStillHasOne() {
+        var settings = AppSettings.default
+        let shared = "https://api.healthysync.app/api/agent/health-data"
+        for missing in [nil, "", " \n"] {
+            settings.hostedAgentEndpoint = missing
+            XCTAssertEqual(settings.agentAddress, shared)
+        }
+        settings.hostedAgentEndpoint = "https://api.example.com/api/agent/health-data"
+        XCTAssertEqual(
+            settings.agentAddress, "https://api.example.com/api/agent/health-data"
+        )
+    }
+
     func testDecodingCustomSelectedTypesPreservesUserChoice() throws {
         let customSelectedTypes: Set<HealthDataType> = [.stepCount, .sleepAnalysis]
         let settings = AppSettings(

@@ -5,7 +5,6 @@ struct AgentAccessView: View {
     @State private var isConfirmingToken = false
     @State private var feedback: HealthActionFeedback?
 
-    private var endpoint: String { Self.trimmed(appState.settings.hostedAgentEndpoint) }
     private var workspaceID: String { Self.trimmed(appState.settings.hostedWorkspaceID) }
 
     var body: some View {
@@ -30,8 +29,8 @@ struct AgentAccessView: View {
                 .accessibilityIdentifier("agent-new-token")
                 HealthFinePrint(text: "The old token stops working at once.")
                 HealthFinePrint(
-                    text: "If your agent uses an old HealthSync address, replace it with the one "
-                        + "above and keep the same token."
+                    text: "If your agent uses an old HealthSync address, replace it with the "
+                        + "address above and keep the same token."
                 )
             }
         }
@@ -50,9 +49,7 @@ struct AgentAccessView: View {
 
     @ViewBuilder
     private var credentials: some View {
-        if !endpoint.isEmpty {
-            HealthCopyBlock(title: "Address", value: endpoint)
-        }
+        HealthCopyBlock(title: "Address", value: appState.settings.agentAddress)
         if appState.hostedAgentToken.isEmpty {
             HealthNotice(
                 kind: .caution,
