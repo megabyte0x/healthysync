@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PlansView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var navigator: AppNavigator
@@ -170,12 +171,14 @@ struct PlansView: View {
     }
 
     /// Links of their own, because a link inside a sentence is only as tall as its text, which
-    /// is too small to touch. Side by side where they fit, and one under the other in large text.
+    /// is too small to touch. Side by side, and one under the other at the accessibility sizes.
+    /// The same links stay at every size. Swapping in a copy of them when the text grows, as
+    /// `ViewThatFits` does, fails the accessibility audit of text sizes.
     private var legalLinks: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 24) { legalLinkItems }
-            VStack(alignment: .leading, spacing: 0) { legalLinkItems }
-        }
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 24))
+        return layout { legalLinkItems }
     }
 
     @ViewBuilder private var legalLinkItems: some View {
