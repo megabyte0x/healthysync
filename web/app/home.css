@@ -53,6 +53,10 @@
   max-width: 36em;
 }
 
+.hp-head .hp-inline {
+  white-space: nowrap;
+}
+
 .hp-inline {
   text-decoration: underline;
   text-decoration-thickness: 1px;
@@ -789,7 +793,7 @@
 
 .types-rows button {
   align-items: center;
-  align-self: stretch;
+  align-self: start;
   background: none;
   border: 0;
   border-radius: var(--radius);
@@ -863,6 +867,11 @@
 .types-rows summary:hover .types-size {
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+
+/* The open list has the examples in it. */
+.types-rows details[open] .types-examples {
+  visibility: hidden;
 }
 
 .types-size::after {
