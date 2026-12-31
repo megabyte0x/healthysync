@@ -240,9 +240,10 @@ function LicenseCheckout() {
     <section aria-labelledby="license-plans-title" style={{ marginBottom: "2rem" }}>
       <h2 id="license-plans-title">Buy HealthSync Plus</h2>
       <p>
-        No workspace or token needed at checkout. After payment, Dodo Payments emails your
-        license key. In HealthSync on iPhone, open Settings → Hosted Storage → Have a license key?
-        to redeem it.
+        No workspace or token needed at checkout. After payment you get a link that opens
+        HealthSync on your iPhone and turns on your plan. It needs HealthSync 1.1 or later.
+        Dodo Payments also emails you your purchase code, so you can make the link again.
+        Already paid? <a href="/billing/success">Get your link</a>.
       </p>
       <p>
         Prices adjust to your country, and you pay in your local currency where Dodo supports
@@ -292,8 +293,8 @@ function TokenForm({
         <span>Web checkout via Dodo Payments</span>
       </div>
       <p>
-        Paste your Web Billing Token from HealthSync on iPhone (Settings → Hosted Storage → Copy
-        web billing token) to check your server-verified entitlement or subscribe on the web.
+        Paste your Web Billing Token from HealthSync on iPhone (Settings → HealthSync Plus →
+        Copy web billing token) to check your server-verified entitlement or subscribe on the web.
         Your token stays in this browser tab only and is never added to URLs.
       </p>
       <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", marginTop: "1rem" }}>
@@ -349,7 +350,8 @@ function BillingStatusPanel({
           </li>
           {status.grace_ends_at && (
             <li>
-              <strong>7-day grace ends:</strong> {new Date(status.grace_ends_at).toLocaleString()}
+              <strong>Time to choose a plan ends:</strong>{" "}
+              {new Date(status.grace_ends_at).toLocaleString()}
             </li>
           )}
           {status.current_period_end && (
