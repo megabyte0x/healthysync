@@ -880,6 +880,8 @@
   max-width: 100%;
   overflow-x: auto;
   padding: 18px 20px;
+  scrollbar-color: var(--petrol-700) transparent;
+  scrollbar-width: thin;
 }
 
 .hp-place dl {
@@ -1258,7 +1260,7 @@
   }
 
   .trip-beats li {
-    min-height: 62vh;
+    min-height: 50vh;
   }
 
   .hp-places {
@@ -1333,6 +1335,20 @@
 
   .day-sleep i span {
     display: none;
+  }
+
+  /* The upright step counts need the room above their bars. */
+  .day-heart {
+    height: 36%;
+  }
+
+  .day-sleep {
+    height: 6%;
+    top: 58%;
+  }
+
+  .day-steps {
+    top: 78%;
   }
 
   .day-steps i {

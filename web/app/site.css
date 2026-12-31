@@ -595,8 +595,10 @@
 }
 
 .kb-mode-head {
-  align-items: center;
+  align-items: baseline;
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
   justify-content: space-between;
   margin-bottom: 14px;
 }
@@ -605,13 +607,18 @@
   font-size: 1.1rem;
 }
 
+.kb-mode-head h2 {
+  margin-bottom: 0;
+}
+
 .kb-mode-head span {
-  background: var(--petrol-700);
-  border-radius: 999px;
-  color: #ffffff;
-  font-size: 0.72rem;
+  color: var(--accent);
+  font-size: 0.98rem;
   font-weight: 600;
-  padding: 4px 10px;
+}
+
+.kb-content section.kb-mode {
+  padding: clamp(22px, 3vw, 32px);
 }
 
 .kb-mode ul {
