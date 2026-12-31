@@ -3,10 +3,11 @@
 import { useState } from "react";
 import { healthCategories, healthTypeCount } from "@/lib/healthTypes";
 
-// All the types the app can sync, with the app's own category switches. Turning a category on
-// darkens its names in place, so the visitor sees what would leave the iPhone and what would not.
+// All the types the app can sync, one row for each of the app's own categories. Switching a row on
+// fills it, so the visitor sees what would leave the iPhone and what would not.
 
 const startCategories = ["Activity", "Heart", "Sleep & mindfulness"];
+const foodPrefix = "Dietary ";
 
 export function TypePicker() {
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(startCategories));
@@ -22,28 +23,33 @@ export function TypePicker() {
 
   return (
     <div className="types">
-      <div className="types-switches" role="group" aria-label="Categories to sync">
-        {healthCategories.map(({ name, types }) => (
-          <button
-            key={name}
-            type="button"
-            aria-pressed={picked.has(name)}
-            onClick={() => toggle(name)}
-          >
-            {name} <span>{types.length}</span>
-          </button>
-        ))}
-      </div>
       <p className="types-count" aria-live="polite">
-        <strong>{pickedCount}</strong> of {healthTypeCount} types would sync
+        <strong>{pickedCount}</strong> of {healthTypeCount} would sync
       </p>
-      <ul className="types-wall">
-        {healthCategories.flatMap(({ name, types }) =>
-          types.map((type) => (
-            <li key={type} data-on={picked.has(name) || undefined}>{type}</li>
-          ))
-        )}
+      <ul className="types-rows">
+        {healthCategories.map(({ name, types }) => (
+          <li key={name} data-on={picked.has(name) || undefined}>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={picked.has(name)}
+              onClick={() => toggle(name)}
+            >
+              <span className="types-switch" aria-hidden="true" />
+              <strong>{name}</strong> <span className="types-size">{types.length}</span>
+            </button>
+            <p>{types.map(shortName).join(", ")}</p>
+          </li>
+        ))}
       </ul>
     </div>
   );
+}
+
+// The app calls most of its nutrition types "Dietary iron" and so on. Under the heading Nutrition
+// the first word only repeats.
+function shortName(type: string): string {
+  if (!type.startsWith(foodPrefix)) return type;
+  const rest = type.slice(foodPrefix.length);
+  return rest[0].toUpperCase() + rest.slice(1);
 }

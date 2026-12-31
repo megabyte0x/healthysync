@@ -290,7 +290,7 @@
   max-width: 25em;
 }
 
-.hs-footer-col h2 {
+.hs-footer .hs-footer-col h2 {
   color: var(--on-dark);
   font-size: 1rem;
   font-weight: 600;
