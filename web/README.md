@@ -16,6 +16,16 @@ Documentation content lives in `lib/docs.ts`. HTML guides under `/docs/<slug>` a
 Markdown versions under `/docs/<slug>/index.md` share the same source. Adding a guide
 there includes it in navigation, the sitemap, and `llms.txt`.
 
+## Design
+
+The site uses the app's colors, and they carry the app's meaning: mint is saved, amber is
+waiting, coral has failed. Rethink Sans sets the text and Geist Mono sets code and records.
+The tokens are at the top of `app/globals.css`.
+
+The home page follows one sample day from `lib/sampleDay.ts`. The charts, the batch, and the
+code samples all quote it, so change a number there and nowhere else. The list of types in
+`lib/healthTypes.ts` mirrors `HealthDataType` in the iPhone app.
+
 ## Run locally
 
 Use Node.js 22.12 or later for Wrangler.

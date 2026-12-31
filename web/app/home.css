@@ -189,12 +189,30 @@
   color: var(--petrol-900);
 }
 
+/* Each count has the room between the page's edge and the line, and bows out when that is short. */
+
+.day-room {
+  container: day-room / inline-size;
+  height: 3em;
+  position: absolute;
+  top: 30px;
+}
+
+.day-phone .day-room {
+  right: var(--edge);
+}
+
+.day-database .day-room {
+  left: var(--edge);
+}
+
 .day-count {
   font-size: clamp(1rem, 1.5vw, 1.35rem);
   font-weight: 500;
   line-height: 1.15;
   position: absolute;
-  top: 30px;
+  transition: opacity 160ms ease;
+  white-space: nowrap;
 }
 
 .day-count strong {
@@ -203,12 +221,14 @@
 }
 
 .day-phone .day-count {
-  right: var(--edge);
+  right: 0;
   text-align: right;
 }
 
-.day-database .day-count {
-  left: var(--edge);
+@container day-room (max-width: 235px) {
+  .day-count {
+    opacity: 0;
+  }
 }
 
 .day-lanes i {
@@ -288,7 +308,7 @@
 }
 
 .day-heart span:first-child {
-  transform: translate(5px, -50%);
+  transform: translate(1px, -50%);
 }
 
 .day-sleep i {
@@ -1313,6 +1333,14 @@
 
   .day-count {
     max-width: 7.5em;
+    white-space: normal;
+    width: max-content;
+  }
+
+  @container day-room (min-width: 124px) {
+    .day-count {
+      opacity: 1;
+    }
   }
 
   .day-name {

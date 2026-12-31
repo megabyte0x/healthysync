@@ -47,9 +47,11 @@ export function SyncDay({ chart, records }: { chart: ReactNode; records: ReactNo
     >
       <div className="day-side day-phone" aria-hidden="true">
         {chart}
-        <p className="day-count">
-          <strong>{dayRecordCount - sent}</strong> still on your iPhone
-        </p>
+        <div className="day-room" style={{ left: `${part * 100}%` }}>
+          <p className="day-count">
+            <strong>{dayRecordCount - sent}</strong> still on your iPhone
+          </p>
+        </div>
       </div>
       <div
         className="day-side day-database"
@@ -57,7 +59,9 @@ export function SyncDay({ chart, records }: { chart: ReactNode; records: ReactNo
         style={{ clipPath: `inset(0 ${(1 - part) * 100}% 0 0)` }}
       >
         {records}
-        <p className="day-count"><strong>{sent}</strong> in your database</p>
+        <div className="day-room" style={{ right: `${(1 - part) * 100}%` }}>
+          <p className="day-count"><strong>{sent}</strong> in your database</p>
+        </div>
       </div>
       <SyncLine minute={minute} sent={sent} onMove={moveTo} />
     </div>

@@ -324,6 +324,15 @@
   font-size: clamp(2.3rem, 4.6vw, 3.6rem);
 }
 
+.kb-hero .lp-lede + a {
+  color: var(--mint);
+  display: inline-block;
+  font-weight: 600;
+  margin-top: 24px;
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+
 .kb-quick {
   display: flex;
   flex-wrap: wrap;
