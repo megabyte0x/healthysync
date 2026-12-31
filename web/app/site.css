@@ -76,6 +76,7 @@
   min-height: 44px;
   padding: 0 18px;
   transition: background-color 160ms ease, transform 160ms var(--ease-out);
+  white-space: nowrap;
 }
 
 .hs-nav-cta:hover {
@@ -167,7 +168,7 @@
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 940px) {
   .hs-nav {
     display: none;
   }
