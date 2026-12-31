@@ -773,7 +773,7 @@
   padding: 0;
 }
 
-.types-rows li {
+.types-rows > li {
   background: var(--surface);
   border-radius: var(--radius);
   color: var(--muted);
@@ -782,7 +782,7 @@
   transition: background-color 220ms ease, color 220ms ease;
 }
 
-.types-rows li[data-on] {
+.types-rows > li[data-on] {
   background: var(--mint);
   color: var(--petrol-900);
 }
@@ -808,8 +808,9 @@
 }
 
 .types-size {
+  color: var(--petrol-900);
+  flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
-  opacity: 0.75;
 }
 
 .types-switch {
@@ -835,18 +836,63 @@
   width: 20px;
 }
 
-.types-rows li[data-on] .types-switch {
+.types-rows > li[data-on] .types-switch {
   background: var(--petrol-700);
 }
 
-.types-rows li[data-on] .types-switch::after {
+.types-rows > li[data-on] .types-switch::after {
   transform: translateX(18px);
 }
 
-.types-rows p {
-  align-self: center;
-  line-height: 1.55;
-  padding: 14px 24px 14px 0;
+.types-rows summary {
+  align-items: center;
+  border-radius: var(--radius);
+  cursor: pointer;
+  display: flex;
+  gap: 24px;
+  justify-content: space-between;
+  list-style: none;
+  min-height: 58px;
+  padding-right: 24px;
+}
+
+.types-rows summary::-webkit-details-marker {
+  display: none;
+}
+
+.types-rows summary:hover .types-size {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.types-size::after {
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  content: "";
+  display: inline-block;
+  height: 7px;
+  margin: 0 2px 3px 12px;
+  transform: rotate(45deg);
+  transition: transform 160ms ease;
+  width: 7px;
+}
+
+.types-rows details[open] .types-size::after {
+  transform: translateY(4px) rotate(225deg);
+}
+
+.types-rows details ul {
+  columns: 3 180px;
+  column-gap: 28px;
+  line-height: 1.4;
+  list-style: none;
+  margin: 0;
+  padding: 6px 24px 22px 0;
+}
+
+.types-rows details li {
+  break-inside: avoid;
+  padding: 4px 0;
 }
 
 /* Two destinations */
@@ -1292,18 +1338,35 @@
     padding-inline: clamp(20px, 4vw, 56px);
   }
 
-  .types-rows li {
-    grid-template-columns: minmax(0, 1fr);
+  /* The switch and the count share one line, and the list opens under both. */
+  .types-rows > li {
+    display: block;
+    position: relative;
   }
 
-  .types-rows p {
-    font-size: 0.98rem;
-    padding: 0 20px 18px;
+  .types-rows button {
+    font-size: 1.06rem;
+    left: 0;
+    padding: 0 0 0 14px;
+    position: absolute;
+    top: 0;
   }
 
-  /* On a phone a row lists its types only while it is on. */
-  .types-rows li:not([data-on]) p {
+  .types-rows summary {
+    justify-content: flex-end;
+    padding-right: 16px;
+  }
+
+  .types-examples,
+  .types-size > span {
     display: none;
+  }
+
+  .types-rows details ul {
+    columns: 2 130px;
+    column-gap: 20px;
+    font-size: 0.98rem;
+    padding: 4px 16px 18px;
   }
 
   .hp-steps {

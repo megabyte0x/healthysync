@@ -165,9 +165,8 @@ function AlternativesPrivateApiFit() {
         <div>
           <h2 id="fit-title">Choose HealthSync when backend ownership is the point.</h2>
           <p className="resource-support">
-            If you only need a file export, spreadsheet, webhook automation, or cross-service
-            fitness sync, another tool may be better. HealthSync is for users who want HealthKit
-            data to land in their own API with predictable payloads and local control.
+            If you only need a file export, a spreadsheet, or a sync between fitness services,
+            another tool may be better.
           </p>
         </div>
         <ul className="resource-list">
@@ -189,19 +188,12 @@ function AlternativesSearchContext() {
         </div>
         <div className="resource-copy">
           <p>
-            Search results for Apple Health sync include other products with similar names,
-            including <a href="https://healthsync.app/about/">Health Sync by appyhapps</a>. This
-            page uses the more precise phrase <strong>Apple Health to private API</strong> so users
-            can distinguish this project from consumer fitness-sync products.
+            <a href="https://healthsync.app/about/">Health Sync by appyhapps</a> is a different
+            product. This page is about <strong>Apple Health to private API</strong> sync.
           </p>
           <p>
-            Comparison details are based on the linked public product documentation and were
-            reviewed on August 5, 2026. Features and prices can change; check each product's
-            source before deciding.
-          </p>
-          <p>
-            For implementation details, supported data types, and the HealthKit permission model,
-            use the primary{" "}
+            The comparison comes from the linked product pages, reviewed on August 5, 2026. For
+            details on HealthSync, read the{" "}
             <a href="/apple-health-app-sync">HealthSync Apple Health app sync guide</a>.
           </p>
         </div>

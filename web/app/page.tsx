@@ -49,9 +49,8 @@ function HomeHero() {
         </h1>
         <div className="hp-hero-row">
           <p>
-            HealthSync runs on your iPhone, reads only the types you turn on, and sends them to
-            your own server or to private hosted storage. Dashboards, databases, and AI agents
-            read them from there.
+            HealthSync reads only the types you turn on, and sends them from your iPhone to your
+            own server or to private hosted storage.
           </p>
           <div className="hp-actions">
             <AppStoreButton />
@@ -76,8 +75,7 @@ function HomeDataTypes() {
             {healthTypeCount} kinds of health data. You decide which ones leave.
           </h2>
           <p>
-            Turn on a whole category or a single type. HealthSync asks Apple Health for read access
-            to those and nothing else.{" "}
+            Turn on a whole category or a single type.{" "}
             <a className="hp-inline" href="/support#data-types">See the export format</a>
           </p>
         </header>
@@ -94,8 +92,8 @@ function HomeDestinations() {
       <div className="hp-place hp-place-own">
         <h3>Send it to your own server.</h3>
         <p>
-          Run the included FastAPI and Postgres backend, or accept the same request in your own
-          code. Your records never pass through ours.
+          Run the included FastAPI and Postgres backend, or your own code. Your records never
+          pass through ours.
         </p>
         <pre tabIndex={0} aria-label="Commands to start the server">{serverCommands}</pre>
         <p className="hp-price"><strong>Free</strong> and open source</p>
@@ -104,8 +102,8 @@ function HomeDestinations() {
       <div className="hp-place hp-place-hosted">
         <h3>Or let us store it for you.</h3>
         <p>
-          Hosted storage gives you a private workspace, a sync address, and a read-only address for
-          your AI agent. There is no server to run.
+          You get a private workspace and a read-only address for your AI agent, with no server to
+          run.
         </p>
         <dl>
           <div><dt>Monthly</dt><dd>$5</dd></div>
@@ -127,8 +125,8 @@ function HomeDevelopers() {
         <header>
           <h2 id="dev-title">One POST in. Plain JSON out.</h2>
           <p>
-            Metrics, workouts, and deletions arrive in a single request with a bearer token. IDs
-            come from Apple Health and stay the same, so you can upsert on every retry.
+            Metrics, workouts, and deletions arrive in one request. Their IDs never change, so you
+            can upsert on every retry.
           </p>
           <div className="hp-actions">
             <a className="hp-button" href="/support#api">API reference</a>
@@ -179,7 +177,7 @@ function HomePrivacy() {
         <header>
           <h2 id="privacy-title">What it can do, and what it never does.</h2>
           <p>
-            The app and the server are open source, so you can check every line of this list.{" "}
+            It is all open source, so you can check every line.{" "}
             <a className="hp-inline" href="/privacy">Read the privacy policy</a>
           </p>
         </header>
@@ -272,20 +270,19 @@ const steps = [
     screen: "/screens/01-onboarding.webp",
     alt: "HealthSync onboarding screen with hosted storage and controlled sync options",
     title: "Choose where it goes",
-    body:
-      "Pick hosted storage or type in your server's address and token. Nothing is chosen for you."
+    body: "Pick hosted storage, or type in your server's address and token."
   },
   {
     screen: "/screens/02-health-access-prompt.webp",
     alt: "Apple Health permission sheet asking to allow HealthSync to read selected data",
     title: "Allow read access",
-    body: "Apple's own screen asks you, type by type. You can change your mind in Settings."
+    body: "Apple's own screen asks you, type by type."
   },
   {
     screen: "/screens/06-historical-sync.webp",
     alt: "HealthSync historical sync screen with a start and end date",
     title: "Send your history",
-    body: "Pick any date range and send it once. New records follow in the background."
+    body: "Pick any date range and send it once."
   }
 ];
 

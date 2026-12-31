@@ -10,37 +10,27 @@ import { assert } from "@/lib/assert";
 const beats = [
   {
     title: "Apple Health saves something new.",
-    body:
-      "Apple Health wakes HealthSync when the types you picked change. An hourly or daily " +
-      "check catches the rest. iOS decides the exact moment.",
+    body: "It wakes HealthSync when the types you picked change. iOS decides the exact moment.",
     log: "New records in Apple Health"
   },
   {
     title: "The batch waits in a queue.",
-    body:
-      "New records are written to a queue on your iPhone first, so none of this depends on a " +
-      "good connection.",
+    body: "It is written on your iPhone first, so a bad connection does not matter.",
     log: "3 records queued"
   },
   {
     title: "The upload fails, and nothing is lost.",
-    body:
-      "No signal, or your server is down. The batch stays in the queue and goes out again with " +
-      "the next sync.",
+    body: "No signal, or your server is down. The batch goes out again with the next sync.",
     log: "Upload failed, still queued"
   },
   {
     title: "Your server says it has it.",
-    body:
-      "Only then does the batch count as sent. A record keeps the same ID on every try, so the " +
-      "included server skips the ones it already has.",
+    body: "Only then does the batch count as sent. The included server skips repeats.",
     log: "200 · received 3, duplicates 0"
   },
   {
     title: "Delete it in Health, and it goes here too.",
-    body:
-      "HealthSync sends deletions as well. Your copy keeps matching what Apple Health says, " +
-      "without a cleanup job.",
+    body: "Deletions are sent as well, so your copy keeps matching Apple Health.",
     log: "200 · deleted 1"
   }
 ];

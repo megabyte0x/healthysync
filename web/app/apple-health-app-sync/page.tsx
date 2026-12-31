@@ -124,14 +124,8 @@ function SyncGuideHowItWorks() {
         </div>
         <div className="resource-copy">
           <p>
-            Apple Health access runs through HealthKit on the iPhone after the user grants
-            permission. HealthSync handles HealthKit authorization, selected data type toggles,
-            local persistence, and sync inside the iOS app.
-          </p>
-          <p>
-            Apple describes HealthKit as the central store for health and fitness data on iPhone
-            and Apple Watch, with app access controlled by user permission. HealthSync follows
-            that model and sends data only to the backend URL and token configured inside the app.
+            HealthSync reads HealthKit on the iPhone, after you give permission. It sends data only
+            to the backend URL set inside the app.
           </p>
           <p>
             Reference:{" "}
@@ -156,8 +150,7 @@ function SyncGuideTypes() {
         <div>
           <h2 id="types-title">Selected HealthKit types, not a bulk data dump.</h2>
           <p className="resource-support">
-            HealthSync is built around explicit toggles and predictable backend payloads, so a
-            private API can ingest only the health data types the user chooses.
+            Every type has its own switch, so your API gets only what you choose.
           </p>
         </div>
         <ul className="resource-list">
@@ -177,8 +170,8 @@ function SyncGuideUseCases() {
         <div>
           <h2 id="uses-title">Built for private Apple Health sync workflows.</h2>
           <p className="resource-support">
-            The best fit is a user-controlled backend: a local API, hosted FastAPI service,
-            Supabase-backed endpoint, or another HTTPS service that you operate.
+            Use it with a local API, a hosted FastAPI service, a Supabase-backed endpoint, or any
+            HTTPS service you operate.
           </p>
         </div>
         <ul className="resource-list accent">
@@ -215,12 +208,8 @@ function SyncGuideAlternatives() {
         </div>
         <div className="resource-copy">
           <p>
-            If you are comparing HealthSync with Health Auto Export, Health Sync, or one-off
-            HealthKit export scripts, use the comparison page to decide whether you need a private
-            API sync workflow or a simpler export tool.
-          </p>
-          <p>
-            Read the{" "}
+            See how it differs from Health Auto Export and one-off HealthKit export scripts in
+            the{" "}
             <a href="/apple-health-sync-alternatives">
               Apple Health sync alternatives comparison
             </a>

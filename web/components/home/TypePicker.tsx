@@ -4,7 +4,8 @@ import { useState } from "react";
 import { healthCategories, healthTypeCount } from "@/lib/healthTypes";
 
 // All the types the app can sync, one row for each of the app's own categories. Switching a row on
-// fills it, so the visitor sees what would leave the iPhone and what would not.
+// fills it, so the visitor sees what would leave the iPhone and what would not. A row names a few
+// familiar types and opens to the whole list, which is always in the page for search engines.
 
 const startCategories = ["Activity", "Heart", "Sleep & mindfulness"];
 const foodPrefix = "Dietary ";
@@ -27,7 +28,7 @@ export function TypePicker() {
         <strong>{pickedCount}</strong> of {healthTypeCount} would sync
       </p>
       <ul className="types-rows">
-        {healthCategories.map(({ name, types }) => (
+        {healthCategories.map(({ name, examples, types }) => (
           <li key={name} data-on={picked.has(name) || undefined}>
             <button
               type="button"
@@ -36,9 +37,17 @@ export function TypePicker() {
               onClick={() => toggle(name)}
             >
               <span className="types-switch" aria-hidden="true" />
-              <strong>{name}</strong> <span className="types-size">{types.length}</span>
+              <strong>{name}</strong>
             </button>
-            <p>{types.map(shortName).join(", ")}</p>
+            <details>
+              <summary aria-label={`All ${types.length} types in ${name}`}>
+                <span className="types-examples">{examples.map(shortName).join(", ")}</span>
+                <span className="types-size"><span>All </span>{types.length}</span>
+              </summary>
+              <ul>
+                {types.map((type) => <li key={type}>{shortName(type)}</li>)}
+              </ul>
+            </details>
           </li>
         ))}
       </ul>

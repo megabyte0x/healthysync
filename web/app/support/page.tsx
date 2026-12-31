@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Icon } from "@/components/Icon";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { assert } from "@/lib/assert";
+import { healthCategories, healthTypeCount } from "@/lib/healthTypes";
 import { absoluteUrl, APP_STORE_URL, CONTACT_EMAIL, GITHUB_URL } from "@/lib/site";
 
 const pageTitle = "Docs & Support";
@@ -69,8 +70,7 @@ function SupportHero() {
       <div className="lp-shell">
         <h1 id="kb-title">Everything you need to sync Apple Health.</h1>
         <p className="lp-lede">
-          Guides for setting up HealthSync, running your own backend, understanding the data
-          format, and fixing common issues. Still stuck? Email us anytime.
+          Setup, your own backend, the data format, and common fixes. Still stuck? Email us.
         </p>
         <div className="kb-quick">
           {quickLinks.map((link) => (
@@ -215,10 +215,8 @@ function SupportDataTypes() {
     <section id="data-types" aria-labelledby="data-title">
       <h2 id="data-title">Data types &amp; export format</h2>
       <p>
-        HealthSync supports 180+ Apple Health types across 11 categories: Activity, Heart,
-        Body, Sleep &amp; Mindfulness, Nutrition, Respiratory, Mobility, Hearing &amp;
-        Environment, Clinical, Reproductive Health, and Symptoms &amp; Events, plus
-        Workouts.
+        HealthSync supports {healthTypeCount} Apple Health types in {healthCategories.length}{" "}
+        categories. <a href="/#data-types">See them all</a>.
       </p>
       <ul className="kb-list">
         <li>
@@ -262,9 +260,8 @@ function SupportBackground() {
         </div>
       </div>
       <p>
-        iOS controls when background work actually runs, so timing is not exact. Manual sync
-        and backfill are always the reliable paths. Successful batches are pruned from the
-        device after 7 days; failed ones stay queued until they upload.
+        iOS decides when background work runs, so run a manual sync when timing matters. Sent
+        batches are removed from the device after 7 days; failed ones stay queued.
       </p>
     </section>
   );

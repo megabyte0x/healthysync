@@ -3,11 +3,17 @@ import { assert } from "./assert";
 // Every Apple Health type the app can sync, under the app's own categories and names. The source is
 // `HealthDataType` in `HealthSync/Services/HealthNormalizer.swift`; change the two together.
 
-export type HealthCategory = { name: string; types: readonly string[] };
+// The examples are the few types most people know. The home page shows them in place of the list.
+export type HealthCategory = {
+  name: string;
+  examples: readonly string[];
+  types: readonly string[];
+};
 
 export const healthCategories: readonly HealthCategory[] = [
   {
     name: "Activity",
+    examples: ["Steps", "Workouts", "Flights climbed"],
     types: [
       "Active energy", "Apple exercise time", "Apple move time", "Apple stand time", "Basal energy",
       "Cross country skiing speed", "Cycling cadence", "Cycling functional threshold power",
@@ -22,6 +28,7 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Heart",
+    examples: ["Heart rate", "HRV", "VO2 max"],
     types: [
       "Atrial fibrillation burden", "Heart rate", "Heart rate recovery one minute",
       "Resting heart rate", "HRV", "Peripheral perfusion index", "VO2 max",
@@ -32,12 +39,14 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Sleep & mindfulness",
+    examples: ["Sleep", "Mindful session"],
     types: [
       "Mindful session", "Sleep", "Night sweats", "Sleep changes"
     ]
   },
   {
     name: "Body",
+    examples: ["Weight", "Height", "Body temperature"],
     types: [
       "Apple sleeping wrist temperature", "Body fat percentage", "Weight", "Body mass index",
       "Electrodermal activity", "Height", "Lean body mass", "Waist circumference",
@@ -46,6 +55,7 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Respiratory",
+    examples: ["Oxygen saturation", "Respiratory rate"],
     types: [
       "Apple sleeping breathing disturbances", "Forced expiratory volume 1",
       "Forced vital capacity", "Inhaler usage", "Oxygen saturation", "Peak expiratory flow rate",
@@ -55,6 +65,7 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Nutrition",
+    examples: ["Water", "Dietary protein", "Dietary caffeine"],
     types: [
       "Dietary biotin", "Dietary caffeine", "Dietary calcium", "Dietary energy",
       "Dietary carbohydrates", "Dietary chloride", "Dietary cholesterol", "Dietary chromium",
@@ -70,6 +81,7 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Mobility",
+    examples: ["Walking speed", "Stair ascent speed"],
     types: [
       "Apple walking steadiness", "Running ground contact time", "Running stride length",
       "Running vertical oscillation", "Six minute walk test distance", "Stair ascent speed",
@@ -80,6 +92,7 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Hearing & environment",
+    examples: ["Headphone audio exposure", "Time in daylight"],
     types: [
       "Environmental audio exposure", "Environmental sound reduction", "Headphone audio exposure",
       "Time in daylight", "UV exposure", "Water temperature", "Environmental audio exposure event",
@@ -88,12 +101,14 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Clinical",
+    examples: ["Blood glucose", "Insulin delivery"],
     types: [
       "Blood alcohol content", "Insulin delivery", "Number of alcoholic beverages", "Blood glucose"
     ]
   },
   {
     name: "Reproductive health",
+    examples: ["Menstrual flow", "Pregnancy"],
     types: [
       "Bleeding after pregnancy", "Bleeding during pregnancy", "Cervical mucus quality",
       "Contraceptive", "Infrequent menstrual cycles", "Intermenstrual bleeding",
@@ -105,6 +120,7 @@ export const healthCategories: readonly HealthCategory[] = [
   },
   {
     name: "Symptoms & events",
+    examples: ["Headache", "Fever", "Fatigue"],
     types: [
       "Apple stand hour", "Handwashing event", "Toothbrushing event", "Abdominal cramps", "Acne",
       "Appetite changes", "Bladder incontinence", "Bloating", "Breast pain", "Chills",
@@ -120,4 +136,8 @@ export const healthTypeCount = healthCategories.reduce((sum, { types }) => sum +
 
 const names = healthCategories.flatMap(({ types }) => types);
 assert(new Set(names).size === names.length, "every health type is listed once");
+assert(
+  healthCategories.every(({ examples, types }) => examples.every((name) => types.includes(name))),
+  "every example is one of its category's types"
+);
 assert(healthTypeCount === 189, "the app syncs 189 types; update the website's copy with the list");
