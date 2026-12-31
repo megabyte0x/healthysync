@@ -75,14 +75,8 @@ function SupportHero() {
         <div className="kb-quick">
           {quickLinks.map((link) => (
             <a className="kb-quick-card" href={link.href} key={link.title}>
-              <div className="lp-card-icon">
-                <Icon name={link.icon} />
-              </div>
-              <div>
-                <strong>{link.title}</strong>
-                <span>{link.body}</span>
-              </div>
-              <Icon name="arrow" />
+              <strong>{link.title}</strong>
+              <span>{link.body}</span>
             </a>
           ))}
         </div>
@@ -255,17 +249,14 @@ function SupportBackground() {
       <p>HealthSync combines three wake-up paths to keep data current:</p>
       <div className="kb-mini-grid">
         <div>
-          <Icon name="heart" />
           <strong>HealthKit delivery</strong>
           <span>Wakes the app when Apple Health saves or deletes selected samples.</span>
         </div>
         <div>
-          <Icon name="calendar" />
           <strong>Scheduled refresh</strong>
           <span>Hourly or daily best-effort background refresh, set in Settings.</span>
         </div>
         <div>
-          <Icon name="sync" />
           <strong>Catch-up on open</strong>
           <span>Every time you open the app, queued and recent changes are synced.</span>
         </div>
@@ -427,19 +418,16 @@ const toc = [
 const quickLinks = [
   {
     href: "/docs",
-    icon: "book",
     title: "Setup guides",
     body: "Step-by-step server and agent guides."
   },
   {
     href: "#api",
-    icon: "code",
     title: "API reference",
     body: "Endpoints, headers, and the JSON payload."
   },
   {
     href: "#troubleshooting",
-    icon: "message",
     title: "Get help",
     body: "Common fixes and how to contact us."
   }

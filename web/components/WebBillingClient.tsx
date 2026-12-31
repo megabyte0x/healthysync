@@ -190,7 +190,7 @@ export function WebBillingClient() {
   }
 
   return (
-    <div className="kb-content" style={{ maxWidth: 760, margin: "0 auto", padding: "2rem 0 4rem" }}>
+    <div className="kb-content" style={{ padding: "3rem 0 6rem" }}>
       <LicenseCheckout />
       <TokenForm
         token={state.token} loading={state.loading} connected={state.status !== null}

@@ -3,10 +3,6 @@ import { assert } from "@/lib/assert";
 import { guides } from "@/lib/docs";
 import { DocsShell } from "./DocsShell";
 
-// The guide number is rendered as a single zero-padded digit ("01" to "09"), so the overview can
-// list at most nine guides before the numbering would need another format.
-const guideNumberMax = 9;
-
 export const metadata: Metadata = {
   title: "Documentation",
   description:
@@ -22,7 +18,6 @@ export const metadata: Metadata = {
 
 export default function DocsPage() {
   assert(guides.length > 0, "the documentation overview must list at least one guide");
-  assert(guides.length <= guideNumberMax, "guide numbers are formatted as a single digit");
 
   return (
     <DocsShell>
@@ -32,10 +27,10 @@ export default function DocsPage() {
         Start with hosted storage or run the server yourself.
       </p>
       <div className="docs-guides">
-        {guides.map((guide, index) => (
+        {guides.map((guide) => (
           <a className="docs-guide-link" key={guide.slug} href={`/docs/${guide.slug}`}>
-            <span className="resource-kicker">0{index + 1}</span>
-            <div><h2>{guide.title}</h2><p>{guide.description}</p></div>
+            <h2>{guide.title}</h2>
+            <p>{guide.description}</p>
             <span aria-hidden="true">→</span>
           </a>
         ))}

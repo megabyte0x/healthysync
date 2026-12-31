@@ -190,9 +190,9 @@ nav a {
 
 .resource-shell {
   margin: 0 auto;
-  max-width: 1180px;
-  padding-left: clamp(20px, 4.5vw, 64px);
-  padding-right: clamp(20px, 4.5vw, 64px);
+  max-width: 1360px;
+  padding-left: clamp(20px, 4vw, 56px);
+  padding-right: clamp(20px, 4vw, 56px);
 }
 
 .resource-hero {
@@ -391,7 +391,7 @@ nav a {
 }
 
 .resource-list.accent li::before {
-  background: var(--coral);
+  background: var(--accent);
 }
 
 .policy-updated {
@@ -642,11 +642,11 @@ nav a {
 
 .docs-shell {
   display: grid;
-  gap: clamp(28px, 4vw, 64px);
-  grid-template-columns: 180px minmax(0, 1fr);
+  gap: clamp(28px, 5vw, 88px);
+  grid-template-columns: 212px minmax(0, 1fr);
   margin: 0 auto;
-  max-width: 1260px;
-  padding: 48px clamp(20px, 4vw, 40px) 80px;
+  max-width: 1360px;
+  padding: clamp(40px, 5vw, 72px) clamp(20px, 4vw, 56px) 112px;
 }
 
 .docs-sidebar {
@@ -656,14 +656,14 @@ nav a {
 }
 
 .docs-nav-label {
-  color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 650;
+  color: var(--text);
+  font-size: 0.98rem;
+  font-weight: 600;
   line-height: 1.5;
 }
 
 .docs-sidebar-desktop > p {
-  margin: 0 10px 12px;
+  margin: 0 0 12px;
 }
 
 .docs-sidebar nav {
@@ -671,13 +671,17 @@ nav a {
   gap: 3px;
 }
 
+.docs-sidebar-desktop nav {
+  margin-left: -12px;
+}
+
 .docs-sidebar nav a {
   border-radius: var(--radius);
   color: var(--muted);
   display: block;
-  font-size: 0.9rem;
+  font-size: 0.98rem;
   line-height: 1.4;
-  padding: 9px 10px;
+  padding: 9px 12px;
 }
 
 .docs-sidebar nav a:hover {
@@ -692,10 +696,7 @@ nav a {
 }
 
 .docs-sidebar .docs-agent-link {
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-  margin-top: 14px;
-  padding-top: 16px;
+  margin-top: 20px;
 }
 
 .docs-sidebar-mobile {
@@ -710,7 +711,7 @@ nav a {
   display: grid;
   gap: 28px clamp(24px, 3vw, 44px);
   grid-template-areas: "intro toc" "reading toc";
-  grid-template-columns: minmax(0, 1fr) 180px;
+  grid-template-columns: minmax(0, 1fr) 208px;
 }
 
 .docs-intro {
@@ -723,10 +724,9 @@ nav a {
 }
 
 .docs-content h1 {
-  font-size: clamp(2.2rem, 4.4vw, 3.45rem);
-  letter-spacing: -0.045em;
-  line-height: 1.08;
-  margin-top: 12px;
+  font-size: clamp(2.3rem, 4.6vw, 3.75rem);
+  letter-spacing: -0.035em;
+  line-height: 1.04;
 }
 
 .docs-lede {
@@ -739,8 +739,9 @@ nav a {
 
 .docs-content .docs-up {
   color: var(--muted);
-  display: inline-block;
+  display: none;
   font-weight: 500;
+  margin-bottom: 12px;
   text-decoration: none;
 }
 
@@ -757,13 +758,12 @@ nav a {
 
 .docs-content .docs-markdown {
   background: var(--surface);
-  border: 1px solid var(--border);
   border-radius: var(--radius);
   display: inline-block;
-  font-size: 0.85rem;
+  font-size: 0.95rem;
   font-weight: 600;
-  margin-top: 18px;
-  padding: 7px 12px;
+  margin-top: 22px;
+  padding: 10px 16px;
   text-decoration: none;
 }
 
@@ -773,10 +773,8 @@ nav a {
 
 .docs-toc {
   align-self: start;
-  border-left: 1px solid var(--border);
   display: block;
   grid-area: toc;
-  padding-left: 16px;
   position: sticky;
   top: calc(var(--header-height) + 32px);
 }
@@ -792,9 +790,9 @@ nav a {
 .docs-toc li > a:first-child {
   color: var(--muted);
   display: block;
-  font-size: 0.87rem;
+  font-size: 0.95rem;
   line-height: 1.4;
-  padding: 5px 0;
+  padding: 6px 0;
   text-decoration: none;
 }
 
@@ -804,17 +802,15 @@ nav a {
 }
 
 .docs-section {
-  border-top: 1px solid var(--border);
-  margin-top: 34px;
-  padding-top: 27px;
+  margin-top: 60px;
 }
 
 .docs-reading > .docs-section:first-child {
-  margin-top: 0;
+  margin-top: 28px;
 }
 
 .docs-section h2 {
-  font-size: clamp(1.33rem, 2.25vw, 1.75rem);
+  font-size: clamp(1.45rem, 2.3vw, 1.9rem);
   letter-spacing: -0.025em;
   line-height: 1.25;
   scroll-margin-top: calc(var(--header-height) + 24px);
@@ -823,7 +819,7 @@ nav a {
 .docs-section p,
 .docs-section ul {
   color: var(--muted);
-  font-size: 1rem;
+  font-size: 1.05rem;
   line-height: 1.7;
   margin-top: 14px;
   max-width: 68ch;
@@ -840,16 +836,16 @@ nav a {
 
 .docs-steps {
   color: var(--muted);
+  font-size: 1.05rem;
   line-height: 1.65;
   margin: 16px 0 0;
   max-width: 68ch;
-  padding: 0 0 0 2.1rem;
+  padding: 0 0 0 1.6rem;
   overflow-wrap: anywhere;
 }
 
 .docs-steps li {
-  border-left: 1px solid var(--border);
-  padding: 4px 0 4px 12px;
+  padding: 5px 0 5px 8px;
 }
 
 .docs-steps li::marker {
@@ -859,10 +855,9 @@ nav a {
 
 .docs-callout {
   background: var(--accent-soft);
-  border-inline-start: 3px solid var(--accent);
   border-radius: var(--radius);
-  margin: 18px 0 0;
-  padding: 13px 16px;
+  margin: 22px 0 0;
+  padding: 18px 22px;
 }
 
 .docs-callout p {
@@ -917,29 +912,28 @@ nav a {
 }
 
 .docs-code {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--petrol-900);
   border-radius: var(--radius);
-  margin: 18px 0 0;
+  color: var(--on-dark);
+  margin: 22px 0 0;
 }
 
 .docs-code figcaption {
-  background: var(--surface-strong);
-  border-bottom: 1px solid var(--border);
-  border-radius: var(--radius) var(--radius) 0 0;
-  color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 650;
-  padding: 8px 14px;
+  color: var(--on-dark-muted);
+  font-size: 0.95rem;
+  font-weight: 500;
+  padding: 14px 20px 0;
 }
 
 .docs-section pre {
-  font-size: 0.87rem;
+  font-size: 0.92rem;
   line-height: 1.7;
   margin: 0;
   max-width: 100%;
   overflow-x: auto;
-  padding: 14px;
+  padding: 10px 20px 18px;
+  scrollbar-color: var(--petrol-700) transparent;
+  scrollbar-width: thin;
 }
 
 .docs-section code {
@@ -947,34 +941,65 @@ nav a {
 }
 
 .docs-guides {
-  border-top: 1px solid var(--border);
-  margin-top: 38px;
+  display: grid;
+  gap: 8px;
+  margin-top: 48px;
 }
 
 .docs-content .docs-guide-link {
-  align-items: start;
-  border-bottom: 1px solid var(--border);
+  align-items: baseline;
+  background: var(--surface);
+  border-radius: var(--radius-large);
   color: var(--text);
   display: grid;
-  gap: 20px;
-  grid-template-columns: 28px minmax(0, 1fr) 20px;
-  padding: 28px 0;
+  gap: 8px 32px;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.2fr) 20px;
+  padding: 26px 28px;
   text-decoration: none;
+  transition: background-color 160ms ease;
+}
+
+/* The one guide everybody starts with. */
+.docs-content .docs-guide-link:first-child {
+  background: var(--petrol-900);
+  color: var(--on-dark);
+  padding-block: 52px;
+}
+
+.docs-guide-link:first-child h2 {
+  font-size: clamp(1.7rem, 2.8vw, 2.3rem);
+}
+
+.docs-guide-link:first-child p {
+  color: var(--on-dark-muted);
 }
 
 .docs-guide-link h2 {
-  font-size: 1.35rem;
-  line-height: 1.3;
+  font-size: 1.4rem;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
 
-.docs-guide-link:hover h2 {
-  color: var(--accent);
+.docs-content .docs-guide-link:hover {
+  background: var(--accent-soft);
+}
+
+.docs-content .docs-guide-link:first-child:hover {
+  background: var(--petrol-700);
 }
 
 .docs-guide-link p {
   color: var(--muted);
-  line-height: 1.6;
-  margin-top: 10px;
+  font-size: 1.05rem;
+  line-height: 1.55;
+}
+
+.docs-guide-link > span {
+  transition: transform 160ms var(--ease-out);
+}
+
+.docs-guide-link:hover > span {
+  transform: translateX(4px);
 }
 
 .docs-footer {
@@ -1009,9 +1034,8 @@ nav a {
 
   .docs-toc {
     background: var(--surface);
-    border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 14px 16px;
+    padding: 18px 20px;
     position: static;
   }
 
@@ -1033,6 +1057,23 @@ nav a {
   }
 
   .docs-sidebar-desktop {
+    display: none;
+  }
+
+  .docs-content .docs-up {
+    display: inline-block;
+  }
+
+  .docs-content .docs-guide-link {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: 22px;
+  }
+
+  .docs-content .docs-guide-link:first-child {
+    padding-block: 32px;
+  }
+
+  .docs-guide-link > span {
     display: none;
   }
 
@@ -1083,8 +1124,7 @@ nav a {
   }
 
   .docs-section {
-    margin-top: 26px;
-    padding-top: 22px;
+    margin-top: 44px;
   }
 
   .docs-table th,
