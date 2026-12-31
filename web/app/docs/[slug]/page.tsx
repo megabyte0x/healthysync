@@ -52,7 +52,7 @@ export default async function GuidePage({ params }: Props) {
           dangerouslySetInnerHTML={{ __html: guideStructuredDataJson(guide) }}
         />
         <header className="docs-intro">
-          <p className="resource-kicker">Documentation</p>
+          <a className="docs-up" href="/docs">All documentation</a>
           <h1>{guide.title}</h1>
           <p className="docs-lede">{guide.description}</p>
           <a className="docs-markdown" href={`/docs/${slug}/index.md`}>Read as Markdown</a>

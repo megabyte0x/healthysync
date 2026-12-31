@@ -1,5 +1,5 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Geist_Mono, Rethink_Sans } from "next/font/google";
 import {
   absoluteUrl,
   APP_STORE_ID,
@@ -13,7 +13,7 @@ import {
 import "./globals.css";
 import "./site.css";
 
-const sans = Geist({ subsets: ["latin"], variable: "--font-sans" });
+const sans = Rethink_Sans({ subsets: ["latin"], variable: "--font-sans" });
 const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-mono" });
 
 const siteStructuredData = {
@@ -94,6 +94,8 @@ export const metadata: Metadata = {
     follow: true
   }
 };
+
+export const viewport: Viewport = { themeColor: "#06252f" };
 
 export default function RootLayout({
   children

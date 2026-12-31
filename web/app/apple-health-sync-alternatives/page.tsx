@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { assert } from "@/lib/assert";
 import { absoluteUrl, APP_STORE_URL, ORGANIZATION_ID } from "@/lib/site";
@@ -68,7 +67,6 @@ function AlternativesHero() {
     <section className="resource-hero" aria-labelledby="alternatives-title">
       <div className="resource-shell resource-hero-grid">
         <div>
-          <p className="resource-kicker">Apple Health sync alternatives</p>
           <h1 id="alternatives-title">Compare Apple Health sync options for private APIs.</h1>
           <p className="resource-lede">
             HealthSync is built for a narrow use case: reading selected Apple Health data through
@@ -95,7 +93,6 @@ function AlternativesHero() {
 function AlternativesHeroProof() {
   return (
     <div className="resource-proof" aria-label="HealthSync positioning">
-      <Image src="/healthsync-logo.png" alt="" width={92} height={92} priority />
       <dl>
         <div>
           <dt>Focus</dt>
@@ -122,7 +119,6 @@ function AlternativesComparison() {
   return (
     <section className="resource-band muted" id="comparison" aria-labelledby="comparison-title">
       <div className="resource-shell">
-        <p className="resource-kicker">Comparison</p>
         <h2 id="comparison-title">Not every Apple Health export tool solves private API sync.</h2>
         <div className="comparison-table" role="table" aria-label="Apple Health sync alternatives">
           <div className="comparison-row comparison-head" role="row">
@@ -167,7 +163,6 @@ function AlternativesPrivateApiFit() {
     <section className="resource-band" id="private-api" aria-labelledby="fit-title">
       <div className="resource-shell resource-list-grid">
         <div>
-          <p className="resource-kicker">Private API fit</p>
           <h2 id="fit-title">Choose HealthSync when backend ownership is the point.</h2>
           <p className="resource-support">
             If you only need a file export, spreadsheet, webhook automation, or cross-service
@@ -190,7 +185,6 @@ function AlternativesSearchContext() {
     <section className="resource-band muted" aria-labelledby="search-title">
       <div className="resource-shell resource-columns">
         <div>
-          <p className="resource-kicker">Search context</p>
           <h2 id="search-title">The HealthSync name is shared by other apps.</h2>
         </div>
         <div className="resource-copy">

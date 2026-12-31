@@ -67,7 +67,6 @@ function SupportHero() {
   return (
     <section className="kb-hero" aria-labelledby="kb-title">
       <div className="lp-shell">
-        <p className="lp-kicker">Docs &amp; Support</p>
         <h1 id="kb-title">Everything you need to sync Apple Health.</h1>
         <p className="lp-lede">
           Guides for setting up HealthSync, running your own backend, understanding the data

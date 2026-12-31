@@ -26,7 +26,6 @@ export default function DocsPage() {
 
   return (
     <DocsShell>
-      <p className="resource-kicker">Documentation</p>
       <h1>Set up your sync.</h1>
       <p className="docs-lede">
         Connect Apple Health, choose where your data lives, and give your tools access.

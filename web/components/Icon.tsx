@@ -9,6 +9,7 @@ const heartPath = [
 
 const paths: Record<string, React.ReactNode> = {
   check: <path d="m6.8 12.4 3.2 3.2 7.2-7.2" />,
+  cross: <path d="m7.5 7.5 9 9M16.5 7.5l-9 9" />,
   steps: (
     <>
       <path d="M9.5 5.4a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z" />

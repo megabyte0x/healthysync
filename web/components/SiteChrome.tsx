@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { SiteMenu } from "@/components/SiteMenu";
 import { assert } from "@/lib/assert";
 import { APP_STORE_URL, CONTACT_EMAIL, GITHUB_URL } from "@/lib/site";
 
@@ -17,7 +18,7 @@ const githubMarkPath = [
 
 const navLinks = [
   { href: "/#how-it-works", label: "How it works" },
-  { href: "/#features", label: "Features" },
+  { href: "/#data-types", label: "What syncs" },
   { href: "/#developers", label: "Developers" },
   { href: "/billing", label: "Plus" },
   { href: "/docs", label: "Docs" },
@@ -46,8 +47,9 @@ export function SiteHeader() {
             </svg>
           </a>
           <a className="hs-nav-cta" href={APP_STORE_URL}>
-            Download
+            Get the app
           </a>
+          <SiteMenu links={[...navLinks, { href: GITHUB_URL, label: "Source on GitHub" }]} />
         </div>
       </div>
     </header>
@@ -59,7 +61,7 @@ const footerColumns = [
     title: "Product",
     links: [
       { href: "/#how-it-works", label: "How it works" },
-      { href: "/#features", label: "Features" },
+      { href: "/#features", label: "Queue and retries" },
       { href: "/#data-types", label: "What syncs" },
       { href: "/billing", label: "HealthSync Plus" },
       { href: APP_STORE_URL, label: "App Store" }
@@ -112,7 +114,7 @@ export function SiteFooter() {
         ))}
       </div>
       <div className="hs-footer-base">
-        <span>© 2026 megabyte0x. Licensed under Apache-2.0.</span>
+        <span>© 2026–2027 megabyte0x. Licensed under Apache-2.0.</span>
         <span>HealthSync is a data sync utility, not a medical device.</span>
       </div>
     </footer>

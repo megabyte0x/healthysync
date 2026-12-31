@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { absoluteUrl, CONTACT_EMAIL } from "@/lib/site";
 import { assert } from "@/lib/assert";
@@ -62,7 +61,6 @@ function PrivacyHero() {
     <section className="resource-hero policy-hero" aria-labelledby="privacy-title">
       <div className="resource-shell resource-hero-grid">
         <div>
-          <p className="resource-kicker">Privacy policy</p>
           <h1 id="privacy-title">HealthSync privacy policy.</h1>
           <p className="resource-lede">
             HealthSync is built around user-controlled Apple Health sync. The app reads selected
@@ -80,7 +78,6 @@ function PrivacyHero() {
 function PrivacyHeroProof() {
   return (
     <div className="resource-proof" aria-label="Privacy summary">
-      <Image src="/healthsync-logo.png" alt="" width={92} height={92} priority />
       <dl>
         <div>
           <dt>Contact</dt>
@@ -109,7 +106,6 @@ function PrivacySummary() {
   return (
     <section className="resource-band muted" aria-labelledby="summary-title">
       <div className="resource-shell">
-        <p className="resource-kicker">Summary</p>
         <h2 id="summary-title">The important points.</h2>
         <div className="policy-summary-grid">
           {summaryItems.map((item) => (
@@ -129,7 +125,6 @@ function PrivacyCollected() {
     <section className="resource-band" aria-labelledby="collect-title">
       <div className="resource-shell resource-list-grid">
         <div>
-          <p className="resource-kicker">Information collected</p>
           <h2 id="collect-title">What HealthSync may store or process.</h2>
           <p className="resource-support">
             The exact data depends on your settings, selected HealthKit categories, and whether
@@ -151,7 +146,6 @@ function PrivacyUse() {
     <section className="resource-band muted" aria-labelledby="use-title">
       <div className="resource-shell resource-list-grid">
         <div>
-          <p className="resource-kicker">Use of information</p>
           <h2 id="use-title">Why this information is used.</h2>
         </div>
         <ul className="resource-list accent">
@@ -169,7 +163,6 @@ function PrivacySharing() {
     <section className="resource-band" aria-labelledby="sharing-title">
       <div className="resource-shell resource-columns">
         <div>
-          <p className="resource-kicker">Sharing</p>
           <h2 id="sharing-title">No sale of health data.</h2>
         </div>
         <div className="resource-copy">
@@ -203,7 +196,6 @@ function PrivacyRetention() {
     <section className="resource-band muted" aria-labelledby="retention-title">
       <div className="resource-shell resource-columns">
         <div>
-          <p className="resource-kicker">Retention and control</p>
           <h2 id="retention-title">You control Health permissions and sync setup.</h2>
         </div>
         <div className="resource-copy">
@@ -228,7 +220,6 @@ function PrivacyLimits() {
     <section className="resource-band" aria-labelledby="limits-title">
       <div className="resource-shell resource-columns">
         <div>
-          <p className="resource-kicker">Limits</p>
           <h2 id="limits-title">Not medical advice.</h2>
         </div>
         <div className="resource-copy">

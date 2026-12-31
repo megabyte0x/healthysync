@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { absoluteUrl, APP_STORE_URL, ORGANIZATION_ID } from "@/lib/site";
 import { assert } from "@/lib/assert";
@@ -69,7 +68,6 @@ function SyncGuideHero() {
     <section className="resource-hero" aria-labelledby="resource-title">
       <div className="resource-shell resource-hero-grid">
         <div>
-          <p className="resource-kicker">Apple Health app sync</p>
           <h1 id="resource-title">Sync Apple Health data to your own backend.</h1>
           <p className="resource-lede">
             HealthSync is a native iOS app that reads selected HealthKit data on-device and
@@ -95,7 +93,6 @@ function SyncGuideHero() {
 function SyncGuideHeroProof() {
   return (
     <div className="resource-proof" aria-label="HealthSync sync summary">
-      <Image src="/healthsync-logo.png" alt="" width={92} height={92} priority />
       <dl>
         <div>
           <dt>Source</dt>
@@ -123,7 +120,6 @@ function SyncGuideHowItWorks() {
     <section className="resource-band" id="how-it-works" aria-labelledby="how-title">
       <div className="resource-shell resource-columns">
         <div>
-          <p className="resource-kicker">How it works</p>
           <h2 id="how-title">The website never reads your Apple Health data.</h2>
         </div>
         <div className="resource-copy">
@@ -158,7 +154,6 @@ function SyncGuideTypes() {
     <section className="resource-band muted" aria-labelledby="types-title">
       <div className="resource-shell resource-list-grid">
         <div>
-          <p className="resource-kicker">Supported data</p>
           <h2 id="types-title">Selected HealthKit types, not a bulk data dump.</h2>
           <p className="resource-support">
             HealthSync is built around explicit toggles and predictable backend payloads, so a
@@ -180,7 +175,6 @@ function SyncGuideUseCases() {
     <section className="resource-band" id="use-cases" aria-labelledby="uses-title">
       <div className="resource-shell resource-list-grid">
         <div>
-          <p className="resource-kicker">Use cases</p>
           <h2 id="uses-title">Built for private Apple Health sync workflows.</h2>
           <p className="resource-support">
             The best fit is a user-controlled backend: a local API, hosted FastAPI service,
@@ -217,7 +211,6 @@ function SyncGuideAlternatives() {
     <section className="resource-band muted" aria-labelledby="alternatives-title">
       <div className="resource-shell resource-columns">
         <div>
-          <p className="resource-kicker">Alternatives</p>
           <h2 id="alternatives-title">Compare Apple Health sync options.</h2>
         </div>
         <div className="resource-copy">

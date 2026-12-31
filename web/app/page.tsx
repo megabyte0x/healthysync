@@ -1,12 +1,23 @@
 import Image from "next/image";
-import type { ReactNode } from "react";
+import { BatchTrip } from "@/components/home/BatchTrip";
+import { CodeSample } from "@/components/home/CodeSample";
+import { ContractTabs } from "@/components/home/ContractTabs";
+import { DayAsChart, DayAsRecords } from "@/components/home/DayCharts";
+import { DayDone } from "@/components/home/DayDone";
+import { SyncDay } from "@/components/home/SyncDay";
+import { TypePicker } from "@/components/home/TypePicker";
 import { Icon } from "@/components/Icon";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { assert } from "@/lib/assert";
+import { healthTypeCount } from "@/lib/healthTypes";
+import { stepSummary, threadSteps } from "@/lib/sampleDay";
 import { absoluteUrl, APP_STORE_URL, GITHUB_URL, ORGANIZATION_ID } from "@/lib/site";
+import "./home.css";
 
 // The home page is built from one named component per section, so that each stays short enough
-// to read on one screen. The page keeps only the order of the sections.
+// to read on one screen. The page keeps only the order of the sections. One hour of steps, 1,243 of
+// them, runs through the page: it is a bar in the opening day, a row in the batch, a value in the
+// request, and part of the agent's summary.
 export default function Home() {
   return (
     <main className="hp">
@@ -16,13 +27,14 @@ export default function Home() {
       />
       <SiteHeader />
       <HomeHero />
-      <HomeHowItWorks />
-      <HomeFeatures />
+      <BatchTrip />
       <HomeDataTypes />
+      <HomeDestinations />
       <HomeDevelopers />
+      <HomeSetup />
       <HomePrivacy />
       <HomeFaq />
-      <HomeFinalCallToAction />
+      <HomeClose />
       <SiteFooter />
     </main>
   );
@@ -31,125 +43,26 @@ export default function Home() {
 function HomeHero() {
   return (
     <section className="hp-hero" aria-labelledby="hero-title">
-      <div className="lp-shell hp-hero-grid">
-        <div className="hp-hero-copy">
-          <a className="hp-announce" href={GITHUB_URL}>
-            <span className="hp-dot" aria-hidden="true" />
-            Open source under Apache-2.0
-            <Icon name="arrow" />
-          </a>
-          <h1 id="hero-title">
-            Your Apple Health data, <span>synced to an API you own.</span>
-          </h1>
-          <p className="hp-lede">
-            HealthSync runs on your iPhone, reads only the HealthKit data you choose, and keeps
-            it in sync with your own backend or a private hosted workspace. Ready for
-            dashboards, databases, and AI agents.
+      <div className="hp-shell hp-hero-copy">
+        <h1 id="hero-title">
+          Your Apple Health data, <span>synced to an API you own.</span>
+        </h1>
+        <div className="hp-hero-row">
+          <p>
+            HealthSync runs on your iPhone, reads only the types you turn on, and sends them to
+            your own server or to private hosted storage. Dashboards, databases, and AI agents
+            read them from there.
           </p>
           <div className="hp-actions">
             <AppStoreButton />
-            <a className="hp-button-secondary" href="/apple-health-app-sync">
-              How Apple Health sync works
-            </a>
+            <a className="hp-button" href="/apple-health-app-sync">How the sync works</a>
           </div>
-          <ul className="hp-meta" aria-label="Highlights">
-            <li>Free on iPhone</li>
-            <li>Read-only HealthKit</li>
-            <li>No analytics</li>
-          </ul>
-        </div>
-        <HomeHeroVisual />
-      </div>
-    </section>
-  );
-}
-
-function HomeHeroVisual() {
-  return (
-    <div className="hp-hero-visual">
-      <div className="hp-hero-back">
-        <Device
-          src="/screens/05-activity-types.webp"
-          alt="HealthSync choosing Apple Health activity types to sync"
-        />
-      </div>
-      <div className="hp-hero-front">
-        <Device
-          src="/screens/04-settings.webp"
-          alt={
-            "HealthSync settings with a custom backend, 189 data types selected, and a saved " +
-            "token"
-          }
-          priority
-        />
-      </div>
-      <div className="hp-hero-log" aria-hidden="true">
-        <span className="hp-status-ok">200</span>
-        <code>POST /api/apple-health/sync</code>
-        <span className="hp-hero-log-meta">142 metrics · 1 workout</span>
-      </div>
-    </div>
-  );
-}
-
-function HomeHowItWorks() {
-  assert(steps.length > 0, "the how-it-works section must list at least one step");
-  assert(steps.length <= stepNumberMax, "step numbers are formatted as a single digit");
-
-  return (
-    <section className="hp-section" id="how-it-works" aria-labelledby="how-title">
-      <div className="lp-shell">
-        <header className="hp-head">
-          <div>
-            <p className="hp-eyebrow">How it works</p>
-            <h2 id="how-title">From your iPhone to your database in three steps.</h2>
-          </div>
-          <p>
-            Apple doesn&apos;t offer a cloud API for Health data. HealthSync is the bridge: it
-            runs where the data lives and delivers it to an endpoint you control.
-          </p>
-        </header>
-        <ol className="hp-steps">
-          {steps.map((step, index) => (
-            <li key={step.title}>
-              <div className="hp-step-shot">
-                <Image src={step.screen} alt={step.alt} width={640} height={1387} />
-              </div>
-              <span className="hp-step-index">0{index + 1}</span>
-              <h3>{step.title}</h3>
-              <p>{step.body}</p>
-            </li>
-          ))}
-        </ol>
-      </div>
-    </section>
-  );
-}
-
-function HomeFeatures() {
-  return (
-    <section className="hp-section hp-tint" id="features" aria-labelledby="features-title">
-      <div className="lp-shell">
-        <header className="hp-head">
-          <div>
-            <p className="hp-eyebrow">Features</p>
-            <h2 id="features-title">Set it up once. It keeps your data current.</h2>
-          </div>
-          <p>
-            HealthSync handles permissions, background delivery, retries, and deletions, so the
-            copy in your database stays accurate without babysitting.
-          </p>
-        </header>
-        <div className="hp-features">
-          {features.map((feature) => (
-            <article key={feature.title}>
-              <Icon name={feature.icon} />
-              <h3>{feature.title}</h3>
-              <p>{feature.body}</p>
-            </article>
-          ))}
         </div>
       </div>
+      <SyncDay chart={<DayAsChart />} records={<DayAsRecords />} />
+      <p className="hp-shell hp-hero-note">
+        Sample data. Drag the line to move the last sync.
+      </p>
     </section>
   );
 }
@@ -157,27 +70,51 @@ function HomeFeatures() {
 function HomeDataTypes() {
   return (
     <section className="hp-section" id="data-types" aria-labelledby="data-title">
-      <div className="lp-shell hp-split">
-        <div className="hp-split-copy">
-          <p className="hp-eyebrow">What syncs</p>
-          <h2 id="data-title">180+ Apple Health types. You choose which.</h2>
+      <div className="hp-shell">
+        <header className="hp-head">
+          <h2 id="data-title">
+            {healthTypeCount} kinds of health data. You decide which ones leave.
+          </h2>
           <p>
-            Toggle whole categories or individual types in the app. HealthSync only asks for
-            read permission on what you enable.
+            Turn on a whole category or a single type. HealthSync asks Apple Health for read access
+            to those and nothing else.{" "}
+            <a className="hp-inline" href="/support#data-types">See the export format</a>
           </p>
-          <a className="hp-link" href="/support#data-types">
-            See the export format
-            <Icon name="arrow" />
-          </a>
-        </div>
-        <dl className="hp-data">
-          {dataCategories.map((category) => (
-            <div key={category.name}>
-              <dt>{category.name}</dt>
-              <dd>{category.examples}</dd>
-            </div>
-          ))}
+        </header>
+        <TypePicker />
+      </div>
+    </section>
+  );
+}
+
+function HomeDestinations() {
+  return (
+    <section className="hp-places" id="storage" aria-labelledby="places-title">
+      <h2 id="places-title" className="hp-hidden">Two places your data can go</h2>
+      <div className="hp-place hp-place-own">
+        <h3>Send it to your own server.</h3>
+        <p>
+          Run the included FastAPI and Postgres backend, or accept the same request in your own
+          code. Your records never pass through ours.
+        </p>
+        <pre tabIndex={0} aria-label="Commands to start the server">{serverCommands}</pre>
+        <p className="hp-price"><strong>Free</strong> and open source</p>
+        <a className="hp-button" href="/docs/self-hosting">Set up a server</a>
+      </div>
+      <div className="hp-place hp-place-hosted">
+        <h3>Or let us store it for you.</h3>
+        <p>
+          Hosted storage gives you a private workspace, a sync address, and a read-only address for
+          your AI agent. There is no server to run.
+        </p>
+        <dl>
+          <div><dt>Monthly</dt><dd>$5</dd></div>
+          <div><dt>Yearly</dt><dd>$15</dd></div>
         </dl>
+        <p className="hp-price">
+          <strong>HealthSync Plus</strong> is the plan for it. Many countries pay less.
+        </p>
+        <a className="hp-button" href="/billing">See your price</a>
       </div>
     </section>
   );
@@ -186,108 +123,95 @@ function HomeDataTypes() {
 function HomeDevelopers() {
   return (
     <section className="hp-section hp-dark" id="developers" aria-labelledby="dev-title">
-      <div className="lp-shell hp-split">
-        <div className="hp-split-copy">
-          <p className="hp-eyebrow">For developers</p>
-          <h2 id="dev-title">One documented JSON contract.</h2>
+      <div className="hp-shell hp-contract">
+        <header>
+          <h2 id="dev-title">One POST in. Plain JSON out.</h2>
           <p>
-            Every batch is a single authenticated POST with metrics, workouts, and deletions.
-            Record IDs are stable, so your backend can upsert safely on every retry.
+            Metrics, workouts, and deletions arrive in a single request with a bearer token. IDs
+            come from Apple Health and stay the same, so you can upsert on every retry.
           </p>
-          <HomeDeveloperChecks />
           <div className="hp-actions">
-            <a className="hp-button-light" href="/support#api">
-              API reference
-            </a>
-            <a className="hp-link light" href={GITHUB_URL}>
-              View on GitHub
-              <Icon name="arrow" />
-            </a>
+            <a className="hp-button" href="/support#api">API reference</a>
+            <a className="hp-inline" href={GITHUB_URL}>Source on GitHub</a>
           </div>
-        </div>
-        <figure className="hp-code" aria-label="Example sync request">
-          <figcaption>
-            <span>sync-request.http</span>
-            <span className="hp-status-ok">200 OK</span>
-          </figcaption>
-          <pre>
-            <code>{highlight(samplePayload)}</code>
-          </pre>
-        </figure>
+        </header>
+        <ContractTabs
+          tabs={contractSamples.map(({ source, ...tab }) => ({
+            ...tab, code: <CodeSample source={source} />
+          }))}
+        />
       </div>
     </section>
   );
 }
 
-function HomeDeveloperChecks() {
+function HomeSetup() {
+  assert(steps.length === 3, "the heading promises three steps");
+
   return (
-    <ul className="hp-checks">
-      <li>
-        <Icon name="check" /> Bearer-token auth with per-device headers
-      </li>
-      <li>
-        <Icon name="check" /> Deterministic <code>healthkit:&#123;uuid&#125;</code> record
-        IDs
-      </li>
-      <li>
-        <Icon name="check" /> Open-source FastAPI and Postgres backend
-      </li>
-      <li>
-        <Icon name="check" /> Read-only agent endpoint with daily summaries
-      </li>
-    </ul>
+    <section className="hp-section hp-soft" id="how-it-works" aria-labelledby="how-title">
+      <div className="hp-shell">
+        <header className="hp-head">
+          <h2 id="how-title">Three steps on your iPhone, then it runs by itself.</h2>
+        </header>
+        <ol className="hp-steps">
+          {steps.map((step) => (
+            <li key={step.title}>
+              <div>
+                <h3>{step.title}</h3>
+                <p>{step.body}</p>
+              </div>
+              <div className="hp-phone">
+                <Image src={step.screen} alt={step.alt} width={640} height={1387} />
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
   );
 }
 
 function HomePrivacy() {
   return (
     <section className="hp-section" id="privacy" aria-labelledby="privacy-title">
-      <div className="lp-shell">
-        <header className="hp-head">
-          <div>
-            <p className="hp-eyebrow">Privacy</p>
-            <h2 id="privacy-title">Private by design, not by promise.</h2>
-          </div>
+      <div className="hp-shell hp-privacy">
+        <header>
+          <h2 id="privacy-title">What it can do, and what it never does.</h2>
           <p>
-            Your health data stays on your iPhone until you sync it, and then it goes only where
-            you point it. This website never reads or accesses it.{" "}
-            <a className="hp-inline" href="/privacy">
-              Read the privacy policy
-            </a>
-            .
+            The app and the server are open source, so you can check every line of this list.{" "}
+            <a className="hp-inline" href="/privacy">Read the privacy policy</a>
           </p>
         </header>
-        <div className="hp-privacy">
-          {privacyPoints.map((point) => (
-            <article key={point.title}>
-              <Icon name={point.icon} />
-              <h3>{point.title}</h3>
-              <p>{point.body}</p>
-            </article>
-          ))}
-        </div>
+        <PrivacyList title="HealthSync can" icon="check" items={allowed} />
+        <PrivacyList title="HealthSync never" icon="cross" items={refused} />
       </div>
     </section>
   );
 }
 
+function PrivacyList({ title, icon, items }: { title: string; icon: string; items: string[] }) {
+  return (
+    <div className={`hp-can hp-can-${icon}`}>
+      <h3>{title}</h3>
+      <ul>
+        {items.map((item) => (
+          <li key={item}><Icon name={icon} />{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function HomeFaq() {
   return (
-    <section className="hp-section hp-tint" id="faq" aria-labelledby="faq-title">
-      <div className="lp-shell hp-split">
-        <div className="hp-split-copy">
-          <p className="hp-eyebrow">FAQ</p>
-          <h2 id="faq-title">Questions, answered.</h2>
+    <section className="hp-section hp-faq" id="faq" aria-labelledby="faq-title">
+      <div className="hp-shell hp-split">
+        <div>
+          <h2 id="faq-title">Before you install it</h2>
           <p>
-            Can&apos;t find what you need? Browse the{" "}
-            <a className="hp-inline" href="/docs">
-              documentation
-            </a>{" "}
-            or visit{" "}
-            <a className="hp-inline" href="/support">
-              Support
-            </a>
-            .
+            More answers are in the <a className="hp-inline" href="/docs">documentation</a> and on
+            the <a className="hp-inline" href="/support">support page</a>.
           </p>
         </div>
         <div className="faq-list">
@@ -303,29 +227,25 @@ function HomeFaq() {
   );
 }
 
-function HomeFinalCallToAction() {
+function HomeClose() {
   return (
-    <section className="hp-cta-wrap" aria-labelledby="final-title">
-      <div className="lp-shell">
-        <div className="hp-cta">
-          <Image src="/healthsync-logo.png" alt="" width={56} height={56} />
-          <h2 id="final-title">Own your Apple Health data.</h2>
-          <p>Free on the App Store. Syncing in under a minute.</p>
-          <div className="hp-actions center">
-            <AppStoreButton variant="light" />
-            <a className="hp-button-secondary dark" href="/docs/getting-started">
-              Getting started guide
-            </a>
-          </div>
+    <section className="hp-close" aria-labelledby="final-title">
+      <div className="hp-shell">
+        <h2 id="final-title">Own your Apple Health data.</h2>
+        <div className="hp-actions">
+          <AppStoreButton />
+          <a className="hp-button" href="/docs/getting-started">Read the setup guide</a>
         </div>
+        <p>Free on iPhone. Needs iOS 17 or later.</p>
       </div>
+      <DayDone chart={<DayAsChart />} records={<DayAsRecords />} />
     </section>
   );
 }
 
-function AppStoreButton({ variant = "dark" }: { variant?: "dark" | "light" }) {
+function AppStoreButton() {
   return (
-    <a className={`hp-store ${variant}`} href={APP_STORE_URL}>
+    <a className="hp-button hp-store" href={APP_STORE_URL}>
       <svg aria-hidden="true" viewBox="0 0 24 24">
         <path d={appleLogoPath} />
       </svg>
@@ -333,82 +253,6 @@ function AppStoreButton({ variant = "dark" }: { variant?: "dark" | "light" }) {
     </a>
   );
 }
-
-function Device({ src, alt, priority = false }: { src: string; alt: string; priority?: boolean }) {
-  assert(src.startsWith("/screens/"), "a device frame must show an app screenshot");
-  assert(alt.length > 0, "a device screenshot must have alternative text");
-
-  return (
-    <div className="hp-device">
-      <Image src={src} alt={alt} width={640} height={1387} priority={priority} />
-    </div>
-  );
-}
-
-// Colors JSON keys, strings, and numbers in the sample request. Text between tokens stays plain.
-// Each span is keyed by its offset in the source, which is unique and stable across renders.
-function highlight(source: string) {
-  const pieces = highlightPieces(source);
-  const parts: ReactNode[] = pieces.map((piece) => {
-    if (piece.kind === null) {
-      return piece.text;
-    } else {
-      return (
-        <span className={`hp-tok-${piece.kind}`} key={piece.offset}>
-          {piece.text}
-        </span>
-      );
-    }
-  });
-  assert(parts.length === pieces.length, "every highlight piece must render once");
-  return parts;
-}
-
-type HighlightPiece = { text: string; kind: "key" | "str" | "num" | null; offset: number };
-
-// Splits the source into plain and token pieces. Plain gaps are kept even when empty, because the
-// rendered child list must stay exactly as it was before this function was introduced.
-function highlightPieces(source: string): HighlightPiece[] {
-  assert(source.length > 0, "the highlighted source must not be empty");
-
-  const pieces: HighlightPiece[] = [];
-  const token = /("[^"]*")(\s*:)?|\b\d+\b/g;
-  let last = 0;
-  for (const match of source.matchAll(token)) {
-    assert(pieces.length + 3 <= highlightPieceCountMax, "the highlighted source is too long");
-    assert(match.index !== undefined, "matchAll must report each match's index");
-    const index = match.index;
-    pieces.push({ text: source.slice(last, index), kind: null, offset: last });
-    pieces.push({ text: match[1] ?? match[0], kind: highlightKind(match), offset: index });
-    if (match[2]) {
-      pieces.push({ text: match[2], kind: null, offset: index + match[1].length });
-    }
-    last = index + match[0].length;
-  }
-  pieces.push({ text: source.slice(last), kind: null, offset: last });
-
-  assert(pieces.map((piece) => piece.text).join("") === source, "pieces must cover the source");
-  return pieces;
-}
-
-function highlightKind(match: RegExpMatchArray): "key" | "str" | "num" {
-  if (match[1]) {
-    if (match[2]) {
-      return "key";
-    } else {
-      return "str";
-    }
-  } else {
-    return "num";
-  }
-}
-
-// The step number is rendered as a single zero-padded digit ("01" to "09").
-const stepNumberMax = 9;
-
-// The sample request is ours, so its highlighted pieces have a fixed upper bound well above the
-// current count. Raising the sample past it is a programmer error that fails the build.
-const highlightPieceCountMax = 512;
 
 const appleLogoPath = [
   "M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 ",
@@ -418,110 +262,45 @@ const appleLogoPath = [
   "1.1.1 2.1-.6 2.8-1.4Z"
 ].join("");
 
+const serverCommands = `git clone ${GITHUB_URL}.git
+cd healthysync
+cp .env.example .env   # add your tokens
+docker compose up --build`;
+
 const steps = [
-  {
-    screen: "/screens/02-health-access-prompt.webp",
-    alt: "Apple Health permission sheet asking to allow HealthSync to read selected data",
-    title: "Grant read-only access",
-    body:
-      "Choose exactly which Apple Health types HealthSync may read. It never writes to Health, " +
-      "and you can change access any time."
-  },
   {
     screen: "/screens/01-onboarding.webp",
     alt: "HealthSync onboarding screen with hosted storage and controlled sync options",
-    title: "Pick a destination",
+    title: "Choose where it goes",
     body:
-      "No destination is preselected. During setup, choose and confirm hosted storage or enter " +
-      "your own backend URL and token and tap Save and Test."
+      "Pick hosted storage or type in your server's address and token. Nothing is chosen for you."
+  },
+  {
+    screen: "/screens/02-health-access-prompt.webp",
+    alt: "Apple Health permission sheet asking to allow HealthSync to read selected data",
+    title: "Allow read access",
+    body: "Apple's own screen asks you, type by type. You can change your mind in Settings."
   },
   {
     screen: "/screens/06-historical-sync.webp",
     alt: "HealthSync historical sync screen with a start and end date",
-    title: "Sync and backfill",
-    body:
-      "New samples, edits, and deletions upload in the background. Backfill any date range when " +
-      "you need history."
+    title: "Send your history",
+    body: "Pick any date range and send it once. New records follow in the background."
   }
 ];
 
-const features = [
-  {
-    icon: "sync",
-    title: "Background sync",
-    body:
-      "HealthKit change delivery, hourly or daily catch-up, and a sync every time you open the " +
-      "app."
-  },
-  {
-    icon: "calendar",
-    title: "Historical backfill",
-    body: "Import any date range from Apple Health, or re-sync the last 24 hours with one tap."
-  },
-  {
-    icon: "layers",
-    title: "Retry-safe queue",
-    body:
-      "Failed batches stay queued on the device. Stable record IDs make every retry " +
-      "duplicate-free."
-  },
-  {
-    icon: "check",
-    title: "Deletions included",
-    body:
-      "When a sample is removed from Apple Health, the deletion syncs too, so your copy stays " +
-      "accurate."
-  },
-  {
-    icon: "server",
-    title: "Hosted or self-hosted",
-    body:
-      "Start with a private hosted workspace, or run the open-source FastAPI and Postgres " +
-      "backend."
-  },
-  {
-    icon: "sparkle",
-    title: "Ready for AI agents",
-    body: "Hosted workspaces include a read-only agent endpoint with daily summaries for LLM tools."
-  }
+const allowed = [
+  "Read the Apple Health types you turn on",
+  "Send them to the one address you set",
+  "Keep unsent batches on your iPhone until they arrive",
+  "Store your tokens in the iOS Keychain"
 ];
 
-const dataCategories = [
-  { name: "Activity", examples: "Steps, distance, active energy, exercise minutes" },
-  { name: "Heart", examples: "Heart rate, resting HR, HRV, VO2 max, blood pressure" },
-  { name: "Sleep & Mindfulness", examples: "Sleep stages, mindful minutes" },
-  { name: "Body", examples: "Weight, body fat, BMI, lean mass, wrist temperature" },
-  { name: "Workouts", examples: "Type, duration, energy, distance, heart rate, effort" },
-  { name: "Nutrition", examples: "Calories, macros, water, vitamins, minerals" },
-  { name: "Respiratory", examples: "Respiratory rate, blood oxygen, lung function" },
-  { name: "Mobility", examples: "Walking steadiness, gait, stair speed" },
-  { name: "Hearing & Environment", examples: "Audio exposure, daylight, UV" },
-  { name: "Clinical", examples: "Blood glucose, insulin, alcohol" },
-  { name: "Reproductive Health", examples: "Cycle tracking and related records" },
-  { name: "Symptoms & Events", examples: "Symptoms, hygiene, and other events" }
-];
-
-const privacyPoints = [
-  {
-    icon: "shield",
-    title: "Read-only HealthKit",
-    body: "HealthSync never writes to Apple Health and only reads the types you enable."
-  },
-  {
-    icon: "lock",
-    title: "Tokens in the Keychain",
-    body: "Backend and agent tokens live in the iOS Keychain and are never written to logs."
-  },
-  {
-    icon: "check",
-    title: "No analytics in the app",
-    body: "No tracking, telemetry, ad SDKs, or third-party health SDKs. Nothing phones home."
-  },
-  {
-    icon: "code",
-    title: "Open source",
-    body: "The app and backend are Apache-2.0 licensed, so you can audit exactly what is sent."
-  }
+const refused = [
+  "Writes to Apple Health",
+  "Puts analytics, ads, or tracking in the app",
+  "Shows your health data to this website",
+  "Writes your tokens to its logs"
 ];
 
 const faqItems = [
@@ -561,7 +340,12 @@ const faqItems = [
   }
 ];
 
-const samplePayload = `POST /api/apple-health/sync
+const contractSamples = [
+  {
+    id: "upload",
+    label: "The upload",
+    note: "What your iPhone sends for one hour of walking.",
+    source: `POST /api/apple-health/sync
 Authorization: Bearer ••••••••
 
 {
@@ -573,15 +357,76 @@ Authorization: Bearer ••••••••
     {
       "id": "healthkit:9E1D…",
       "type": "step_count",
-      "value": 1243,
+      "value": ${threadSteps},
       "unit": "count",
-      "start_at": "2026-10-16T08:00:00Z",
-      "end_at": "2026-10-16T09:00:00Z"
+      "start_at": "2026-10-16T06:00:00Z",
+      "end_at": "2026-10-16T07:00:00Z"
     }
   ],
   "workouts": [ … ],
   "deletions": [ … ]
-}`;
+}`
+  },
+  {
+    id: "answer",
+    label: "The answer",
+    note: "What the included server says back. Any 2xx status takes the batch off the queue.",
+    source: `HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "ok": true,
+  "received": 3,
+  "duplicates": 0,
+  "deleted": 0
+}`
+  },
+  {
+    id: "read",
+    label: "Read it back",
+    note: "The same hour, read from your own server.",
+    source: `GET /api/apple-health/metrics?type=step_count
+Authorization: Bearer ••••••••
+
+{
+  "items": [
+    {
+      "id": "healthkit:9E1D…",
+      "type": "step_count",
+      "value": ${threadSteps},
+      "unit": "count",
+      "local_date": "2026-10-16",
+      "timezone": "Europe/Berlin",
+      "source_name": "iPhone"
+    }
+  ],
+  "page": { "limit": 100, "offset": 0, "has_more": false }
+}`
+  },
+  {
+    id: "agent",
+    label: "For an AI agent",
+    note: "Hosted storage has a read-only address that adds up each day.",
+    source: `GET /api/agent/health-data
+Authorization: Bearer ••••••••
+
+{
+  "metric_daily_summaries": [
+    {
+      "local_date": "2026-10-16",
+      "type": "step_count",
+      "unit": "count",
+      "sample_count": ${stepSummary.count},
+      "total_value": ${stepSummary.total},
+      "minimum_value": ${stepSummary.minimum},
+      "maximum_value": ${stepSummary.maximum}
+    }
+  ],
+  "workout_daily_summaries": [ … ],
+  "metrics": [ … ]
+}`
+  }
+];
 
 const homeStructuredData = {
   "@context": "https://schema.org",
@@ -638,16 +483,9 @@ const homeStructuredData = {
 // Each list below is rendered with one of its fields as the React key, so that field must be
 // unique within the list. These checks run once, when the page module loads during the build.
 assert(new Set(steps.map((step) => step.title)).size === steps.length, "step titles repeat");
+assert(new Set([...allowed, ...refused]).size === allowed.length + refused.length, "items repeat");
 assert(
-  new Set(features.map((feature) => feature.title)).size === features.length,
-  "feature titles repeat"
-);
-assert(
-  new Set(dataCategories.map((category) => category.name)).size === dataCategories.length,
-  "data category names repeat"
-);
-assert(
-  new Set(privacyPoints.map((point) => point.title)).size === privacyPoints.length,
-  "privacy point titles repeat"
+  new Set(contractSamples.map(({ id }) => id)).size === contractSamples.length,
+  "contract sample ids repeat"
 );
 assert(new Set(faqItems.map((item) => item.question)).size === faqItems.length, "FAQs repeat");
