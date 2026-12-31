@@ -144,9 +144,8 @@
 .hs-menu nav {
   align-items: stretch;
   animation: menu-in 220ms var(--ease-out);
-  background: var(--petrol-900);
-  border-top: 1px solid var(--petrol-800);
-  box-shadow: 0 24px 40px rgba(6, 37, 47, 0.35);
+  background: var(--petrol-700);
+  color: var(--on-dark);
   flex-direction: column;
   font-size: 1.15rem;
   gap: 0;
@@ -779,6 +778,10 @@
 @media (max-width: 640px) {
   .hs-header-inner {
     gap: 20px;
+  }
+
+  .kb-quick-card {
+    flex-basis: 100%;
   }
 
   .kb-mode-grid,
