@@ -12,6 +12,20 @@ enum HTTPStatusClassification: Equatable {
     case permanent
 }
 
+// Defer this part without holding up unrelated exports. A later sync can retry it.
+enum RouteAcknowledgementError: LocalizedError {
+    case pending, ignored, withdrawn, unconfirmed
+
+    var errorDescription: String? {
+        switch self {
+        case .pending: "Route waiting for the backend. Part kept for retry."
+        case .ignored: "Route declined by the backend. Part kept for retry."
+        case .withdrawn: "Backend reports a withdrawn route. Part kept for reconciliation."
+        case .unconfirmed: "Route retention unconfirmed. Part kept for retry."
+        }
+    }
+}
+
 enum APIClientError: LocalizedError, Equatable {
     case noStorageDestination
     case invalidBackendURL
@@ -348,6 +362,10 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
         request.setValue(payload.deviceID, forHTTPHeaderField: "X-Device-Id")
         request.setValue(appVersion, forHTTPHeaderField: "X-App-Version")
         request.httpBody = try PayloadJSON.encoder.encode(payload)
+        // Only negotiate for data parts. A deletion has no retained part to acknowledge.
+        if payload.part != nil {
+            request.setValue("1", forHTTPHeaderField: "X-Route-Ack")
+        }
         assert(request.httpBody != nil, "A route request always carries its payload.")
         return request
     }
@@ -537,9 +555,13 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
         for attempt in 0..<maxAttempts {
             try Task.checkCancellation()
             do {
-                let (_, response) = try await session.data(for: request)
-                try Self.checkWorkoutRouteResponse(response)
+                let (data, response) = try await session.data(for: request)
+                try Self.checkWorkoutRouteResponse(
+                    response, data: data, payload: routeBatch.payload
+                )
                 return
+            } catch let error as RouteAcknowledgementError {
+                throw error
             } catch {
                 lastTransientError = try Self.retryableFailure(from: error)
             }
@@ -588,10 +610,68 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
         }
     }
 
+    private struct RouteReceipt: Decodable {
+        let routeAck: Int
+        let exportId: UUID
+        let part: Int
+        let outcome: String
+        let retained: Bool
+    }
+
+    private static func checkRouteReceipt(
+        _ data: Data, status: Int, payload: WorkoutRouteUploadPayload
+    ) throws {
+        // Older endpoints acknowledge by status alone or return ordinary upload counts.
+        guard let part = payload.part, !data.isEmpty else { return }
+        guard let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            if status == 503 { return }
+            throw RouteAcknowledgementError.unconfirmed
+        }
+        let keys: Set<String> = ["route_ack", "export_id", "part", "outcome", "retained"]
+        if keys.subtracting(["export_id"]).isDisjoint(with: fields.keys) {
+            if let export = fields["export_id"] {
+                guard let id = export as? String, UUID(uuidString: id) == payload.exportID,
+                      fields["ok"] as? Bool == true, fields["received"] != nil
+                else { throw RouteAcknowledgementError.unconfirmed }
+            }
+            if let ignored = fields["ignored"], (ignored as? Int) != 0 {
+                throw RouteAcknowledgementError.ignored
+            }
+            if let ok = fields["ok"], (ok as? Bool) != true {
+                throw RouteAcknowledgementError.unconfirmed
+            }
+            return
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        // The v1 object is flat with five scalar fields. Reject duplicate keys too,
+        // since Foundation may otherwise choose one of two contradictory values.
+        guard keys == Set(fields.keys),
+              data.filter({ $0 == 0x3A }).count == keys.count,
+              let receipt = try? decoder.decode(RouteReceipt.self, from: data),
+              receipt.routeAck == 1, receipt.exportId == payload.exportID,
+              receipt.part == part
+        else { throw RouteAcknowledgementError.unconfirmed }
+        switch (status, receipt.retained, receipt.outcome) {
+        case (200, true, "partial"), (200, true, "complete"), (200, true, "duplicate"):
+            return // Only this part can be retired, even on complete.
+        case (503, false, "pending_parent"), (503, false, "temporary_failure"):
+            throw RouteAcknowledgementError.pending
+        case (200, false, "withdrawn"):
+            throw RouteAcknowledgementError.withdrawn
+        case (200, false, "ignored"), (200, false, "rejected"):
+            throw RouteAcknowledgementError.ignored
+        default:
+            throw RouteAcknowledgementError.unconfirmed
+        }
+    }
+
     /// Checks one route response. Returns when the backend accepted the route part and throws
     /// the same errors as a sync response otherwise. A 404 means that the backend predates
     /// workout routes, which stops route sync rather than retrying.
-    private static func checkWorkoutRouteResponse(_ response: URLResponse) throws {
+    static func checkWorkoutRouteResponse(
+        _ response: URLResponse, data: Data, payload: WorkoutRouteUploadPayload
+    ) throws {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw APIClientError.invalidResponse
         }
@@ -601,9 +681,12 @@ final class APIClient: SyncUploading, WorkoutRouteUploading {
         if httpResponse.statusCode == 402 {
             throw APIClientError.paymentRequired
         }
+        if httpResponse.statusCode == 503 {
+            try checkRouteReceipt(data, status: 503, payload: payload)
+        }
         switch classify(statusCode: httpResponse.statusCode) {
         case .accepted:
-            return
+            try checkRouteReceipt(data, status: httpResponse.statusCode, payload: payload)
         case .authError:
             throw APIClientError.authRejected
         case .permanent:

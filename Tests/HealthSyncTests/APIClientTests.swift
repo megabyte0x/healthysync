@@ -1858,3 +1858,103 @@ final class HostedBillingAPITests: XCTestCase {
         XCTAssertTrue(message.contains("$15/year"))
     }
 }
+
+final class WorkoutRouteReceiptTests: XCTestCase {
+    func testNegotiatedRouteReceiptsAndLegacyFallback() throws {
+        let payload = WorkoutRouteUploadPayload(
+            deviceID: "device", exportID: UUID(), routeID: "route", workoutID: "workout",
+            startAt: nil, endAt: nil, sourceName: nil, part: 1, parts: 2,
+            points: [], deletedRouteIDs: []
+        )
+        let request = try APIClient.makeWorkoutRouteRequest(
+            baseURL: "https://example.com", token: "test", appVersion: "1", payload: payload
+        )
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Route-Ack"), "1")
+        let url = try XCTUnwrap(request.url)
+        func check(_ body: String, status: Int = 200) throws {
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: url, statusCode: status, httpVersion: nil, headerFields: nil
+            ))
+            try APIClient.checkWorkoutRouteResponse(
+                response, data: Data(body.utf8), payload: payload
+            )
+        }
+        let id = payload.exportID.uuidString
+        let valid = #"{"route_ack":1,"export_id":"\#(id)","part":1,"#
+            + #""retained":true,"outcome":"partial"}"#
+        for outcome in ["partial", "complete", "duplicate"] {
+            try check(valid.replacingOccurrences(of: "partial", with: outcome))
+        }
+        try check("")
+        let legacy = #"{"ok":true,"received":1,"export_id":"\#(id)"}"#
+        try check(legacy)
+        XCTAssertThrowsError(try check(legacy.replacingOccurrences(of: id, with: "wrong")))
+        try check(#"{"ok":true,"completed":0,"duplicates":0,"deleted":0}"#, status: 202)
+        for body in [
+            #"{"ok":true,"ignored":1}"#, #"{"ok":false}"#, #"{"route_ack":1}"#,
+            #"{"retained":true}"#, #"{"route_ack":"#,
+            valid.replacingOccurrences(of: id, with: UUID().uuidString),
+            valid.replacingOccurrences(of: "partial", with: "withdrawn"),
+            valid.replacingOccurrences(of: "true", with: "false"),
+            valid.replacingOccurrences(of: "true", with: "1"),
+            valid.replacingOccurrences(of: #""part":1"#, with: #""part":2"#),
+            valid.replacingOccurrences(of: #""part":1"#, with: #""part":1,"part":2"#),
+            valid.replacingOccurrences(of: #""route_ack":1"#, with: #""route_ack":2"#)
+        ] {
+            XCTAssertThrowsError(try check(body)) { XCTAssertTrue($0 is RouteAcknowledgementError) }
+        }
+        XCTAssertThrowsError(try check(valid, status: 201))
+        let pending = valid.replacingOccurrences(of: "partial", with: "pending_parent")
+            .replacingOccurrences(of: "true", with: "false")
+        XCTAssertThrowsError(try check(pending, status: 503)) {
+            XCTAssertEqual($0 as? RouteAcknowledgementError, .pending)
+        }
+        let removed = pending.replacingOccurrences(of: "pending_parent", with: "withdrawn")
+        XCTAssertThrowsError(try check(removed)) {
+            XCTAssertEqual($0 as? RouteAcknowledgementError, .withdrawn)
+        }
+        XCTAssertThrowsError(try check(#"{"ok":true,"ignored":1}"#)) {
+            XCTAssertEqual($0 as? RouteAcknowledgementError, .ignored)
+        }
+        XCTAssertThrowsError(try check("", status: 404)) {
+            XCTAssertEqual($0 as? APIClientError, .routeEndpointUnsupported)
+        }
+    }
+
+    func testDeletionDoesNotRequireRetention() throws {
+        let deletion = try XCTUnwrap(WorkoutRouteUploadPayload.make(
+            routes: [], deletedRouteIDs: ["route"], deviceID: "device"
+        ).first)
+        let request = try APIClient.makeWorkoutRouteRequest(
+            baseURL: "https://example.com", token: "test", appVersion: "1", payload: deletion
+        )
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Route-Ack"))
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil
+        ))
+        try APIClient.checkWorkoutRouteResponse(response, data: Data(), payload: deletion)
+    }
+}
+
+extension UploadTransportRecoveryTests {
+    func testIgnoredRouteReplyNeverAcknowledgesAnUpload() async throws {
+        let session = session()
+        defer { session.invalidateAndCancel(); UploadTestURLProtocol.handler = nil }
+        UploadTestURLProtocol.handler = { _ in Data(#"{"ok":true,"ignored":1}"#.utf8) }
+        let config = UploadConfiguration(
+            baseURL: "https://example.com", token: "test", deviceID: "fixture", appVersion: "1"
+        )
+        let payload = WorkoutRouteUploadPayload(
+            deviceID: config.deviceID, exportID: UUID(), routeID: "route", workoutID: "workout",
+            startAt: nil, endAt: nil, sourceName: nil, part: 1, parts: 2,
+            points: [], deletedRouteIDs: []
+        )
+        let batch = WorkoutRouteBatch(payload: payload, destination: config.destination)
+        do {
+            try await APIClient(session: session).upload(routeBatch: batch, configuration: config)
+            XCTFail("Ignored part acknowledged")
+        } catch {
+            XCTAssertEqual(error as? RouteAcknowledgementError, .ignored)
+        }
+    }
+}

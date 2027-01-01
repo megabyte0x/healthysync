@@ -33,7 +33,7 @@ protocol WorkoutRouteBatchPersisting {
     ) async throws
     func pendingWorkoutRouteBatches(destination: String) async throws -> [WorkoutRouteBatch]
     func markWorkoutRouteBatchUploaded(id: UUID) async throws
-    func markWorkoutRouteBatchFailed(id: UUID, errorMessage: String) async throws
+    func markWorkoutRouteBatchFailed(id: UUID, errorMessage: String, deferRetry: Bool) async throws
     func clearWorkoutRouteBatches(destination: String?) async throws -> Int
     func shouldSyncWorkoutRoutes(destination: String, appVersion: String) async throws -> Bool
     func areWorkoutRoutesSuppressed(destination: String, appVersion: String) async throws -> Bool
@@ -561,12 +561,48 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
 
     // MARK: - Workout route queue
 
+    func stageRouteDelta(
+        _ payloads: [WorkoutRouteUploadPayload], anchor: String,
+        destination: String, appVersion: String
+    ) async throws {
+        try writeTransaction {
+            guard !destination.isEmpty, try loadSettings().shouldSyncWorkoutRoutes(
+                destination: destination, appVersion: appVersion
+            ) else { throw CancellationError() }
+            // Retire queued points only for explicit deletions from the same sender.
+            let deleted = Dictionary(
+                grouping: payloads.filter { !$0.deletedRouteIDs.isEmpty }, by: { $0.deviceID }
+            ).mapValues { Set($0.flatMap { $0.deletedRouteIDs }) }
+            if !deleted.isEmpty {
+                for batch in try readRouteQueue(destination: destination) {
+                    if let route = batch.payload.routeID,
+                       batch.payload.deletedRouteIDs.isEmpty,
+                       deleted[batch.payload.deviceID]?.contains(route) == true {
+                        try deleteRouteBatch(id: batch.id)
+                    }
+                }
+            }
+            for payload in payloads {
+                if let route = payload.routeID, deleted[payload.deviceID]?.contains(route) == true {
+                    throw SQLiteStoreError.encodingFailed
+                }
+                let batch = WorkoutRouteBatch(payload: payload, destination: destination)
+                try insertWorkoutRouteBatch(batch)
+                guard sqlite3_changes(db) == 1 else { throw SQLiteStoreError.encodingFailed }
+            }
+            try Task.checkCancellation()
+            try writeRouteAnchor(anchor, destination: destination, appVersion: appVersion)
+        }
+    }
+
     func enqueueWorkoutRouteUploads(
         _ payloads: [WorkoutRouteUploadPayload], destination: String, appVersion: String
     ) async throws {
-        try enqueueWorkoutRouteUploadsInCurrentTransaction(
-            payloads, destination: destination, appVersion: appVersion
-        )
+        try writeTransaction {
+            try enqueueWorkoutRouteUploadsInCurrentTransaction(
+                payloads, destination: destination, appVersion: appVersion
+            )
+        }
     }
 
     private func enqueueWorkoutRouteUploadsInCurrentTransaction(
@@ -582,6 +618,16 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             assert(batch.attemptCount == 0, "A new route batch has no attempts")
             assert(batch.lastError == nil, "A new route batch has no error")
             try insertWorkoutRouteBatch(batch)
+            guard sqlite3_changes(db) == 1 else { throw SQLiteStoreError.encodingFailed }
+        }
+        // A complete historical export also satisfies a deferred incremental read.
+        // Hand off to the queue without advancing the HealthKit discovery position.
+        guard !payloads.isEmpty,
+              let stored = try readRouteAnchor(destination: destination, appVersion: appVersion)
+        else { return }
+        let cursor = try RouteDiscoveryCursor.load(stored)
+        if let updated = try cursor.afterBackfill(payloads) {
+            try writeRouteAnchor(updated, destination: destination, appVersion: appVersion)
         }
     }
 
@@ -602,6 +648,10 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
     }
 
     func pendingWorkoutRouteBatches(destination: String) async throws -> [WorkoutRouteBatch] {
+        try readRouteQueue(destination: destination)
+    }
+
+    private func readRouteQueue(destination: String) throws -> [WorkoutRouteBatch] {
         let statement = try prepare(
             "SELECT batch_json FROM workout_route_batches WHERE destination = ?"
                 + " ORDER BY created_at, id"
@@ -626,6 +676,10 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
     }
 
     func markWorkoutRouteBatchUploaded(id: UUID) async throws {
+        try deleteRouteBatch(id: id)
+    }
+
+    private func deleteRouteBatch(id: UUID) throws {
         let statement = try prepare("DELETE FROM workout_route_batches WHERE id = ?")
         defer { Self.finalizeStatement(statement) }
         try bindText(id.uuidString, to: statement, at: 1)
@@ -633,9 +687,13 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
         assert(sqlite3_changes(db) <= 1, "A route batch ID is a primary key")
     }
 
-    func markWorkoutRouteBatchFailed(id: UUID, errorMessage: String) async throws {
+    func markWorkoutRouteBatchFailed(
+        id: UUID, errorMessage: String, deferRetry: Bool
+    ) async throws {
         guard var batch = try readWorkoutRouteBatch(id: id) else { return }
         batch.attemptCount += 1
+        batch.retryAfter = deferRetry
+            ? Date().addingTimeInterval(RouteDiscoveryCursor.delay(batch.attemptCount)) : nil
         batch.lastError = errorMessage
         let statement = try prepare(
             "UPDATE workout_route_batches SET batch_json = ?, attempt_count = ?, last_error = ?"
@@ -681,11 +739,17 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             try updateSettings {
                 $0.markWorkoutRoutesUnsupported(destination: destination, appVersion: appVersion)
             }
-            _ = try clearWorkoutRouteBatchesSync(destination: destination)
+            // Unsupported is a capability of this build, not a withdrawal of consent.
+            // Preserve the outbox for the next supported build. Selection and credential
+            // changes still remove it independently.
         }
     }
 
     func loadWorkoutRouteAnchor(destination: String, appVersion: String) async throws -> String? {
+        try readRouteAnchor(destination: destination, appVersion: appVersion)
+    }
+
+    private func readRouteAnchor(destination: String, appVersion: String) throws -> String? {
         let statement = try prepare(
             "SELECT value FROM workout_route_anchors WHERE destination = ? AND app_version = ?"
         )
@@ -703,6 +767,12 @@ actor SQLiteLocalStore: BatchPersisting, WorkoutRouteBatchPersisting {
             destination: destination,
             appVersion: appVersion
         ) else { return }
+        try writeRouteAnchor(anchor, destination: destination, appVersion: appVersion)
+    }
+
+    private func writeRouteAnchor(
+        _ anchor: String, destination: String, appVersion: String
+    ) throws {
         let statement = try prepare(
             "INSERT INTO workout_route_anchors (destination, app_version, value) VALUES (?, ?, ?)"
                 + " ON CONFLICT(destination, app_version) DO UPDATE SET value = excluded.value"

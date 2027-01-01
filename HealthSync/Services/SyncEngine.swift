@@ -174,7 +174,14 @@ actor SyncEngine {
                 destination: configuration.destination
             )
             // The store returns a finite array, so the loop is bounded by its count.
+            var deferred = Set<UUID>()
             batchLoop: for batch in batches {
+                let export = batch.payload.exportID
+                if deferred.contains(export) || (batch.retryAfter ?? .distantPast) > Date() {
+                    deferred.insert(export)
+                    failureCategory = .backend
+                    continue
+                }
                 guard batch.destination == configuration.destination else { continue }
                 try Task.checkCancellation()
                 let stillAllowed = try await uploadPendingWorkoutRoutesStillAllowed(
@@ -188,6 +195,9 @@ actor SyncEngine {
                 switch outcome {
                 case .uploaded:
                     uploaded += 1
+                case .deferred:
+                    deferred.insert(export)
+                    failureCategory = .backend
                 case .stopped:
                     break batchLoop
                 case let .failed(category):
@@ -211,8 +221,7 @@ actor SyncEngine {
         return WorkoutRouteUploadResult(uploadedCount: uploaded, failureCategory: failureCategory)
     }
 
-    /// Returns whether route sync is still allowed for this destination and app version. When it
-    /// is not, the queued route work and its anchor are cleared, because they can never upload.
+    /// Capability suppression pauses work. Revoked consent still clears it.
     private func uploadPendingWorkoutRoutesStillAllowed(
         routeStore: WorkoutRouteBatchPersisting, configuration: UploadConfiguration
     ) async throws -> Bool {
@@ -223,6 +232,10 @@ actor SyncEngine {
         if allowed {
             return true
         }
+        if try await routeStore.areWorkoutRoutesSuppressed(
+            destination: configuration.destination,
+            appVersion: configuration.workoutRouteCapabilityVersion
+        ) { return false }
         _ = try await routeStore.clearWorkoutRouteBatches(destination: configuration.destination)
         try await routeStore.clearWorkoutRouteAnchor(
             destination: configuration.destination,
@@ -251,6 +264,14 @@ actor SyncEngine {
             // success time is best effort: a failed write must not send the batch again.
             try? await store.recordSyncSuccess(at: Date())
             return .uploaded
+        } catch let error as RouteAcknowledgementError {
+            try Task.checkCancellation()
+            let message = error.localizedDescription
+            try await routeStore.markWorkoutRouteBatchFailed(
+                id: batch.id, errorMessage: message, deferRetry: true
+            )
+            try? await store.appendLog(SyncLogEntry(level: .warning, message: message))
+            return .deferred
         } catch APIClientError.routeEndpointUnsupported {
             try await routeStore.suppressWorkoutRoutes(
                 destination: configuration.destination,
@@ -267,7 +288,9 @@ actor SyncEngine {
             try Task.checkCancellation()
             let message = safeMessage(from: error, token: configuration.token)
             // Both writes are best effort: the batch stays queued for retry either way.
-            try? await routeStore.markWorkoutRouteBatchFailed(id: batch.id, errorMessage: message)
+            try? await routeStore.markWorkoutRouteBatchFailed(
+                id: batch.id, errorMessage: message, deferRetry: false
+            )
             try? await store.appendLog(SyncLogEntry(
                 level: .error, message: Self.workoutRouteRetryMessagePrefix + message
             ))
@@ -446,6 +469,7 @@ actor SyncEngine {
 private enum WorkoutRouteBatchOutcome {
     case uploaded
     case stopped
+    case deferred
     case failed(SyncDiagnosticFailureCategory)
 }
 
@@ -732,18 +756,21 @@ actor IncrementalSyncRunner {
         if routesEnabled {
             canPersistRoutes = try await routeSyncEnabled(configuration: configuration)
         }
-        if canPersistRoutes {
+        if canPersistRoutes, let anchor = result.routeAnchor {
+            let payloads = WorkoutRouteUploadPayload.make(
+                routes: result.fetchResult.workoutRoutes,
+                deletedRouteIDs: result.deletedRouteIDs, deviceID: configuration.deviceID
+            )
+            try Task.checkCancellation()
+            try await store.stageRouteDelta(
+                payloads, anchor: anchor, destination: configuration.destination,
+                appVersion: configuration.workoutRouteCapabilityVersion
+            )
+        } else if canPersistRoutes {
             try await engine.queueWorkoutRoutes(
                 result.fetchResult.workoutRoutes, deletedRouteIDs: result.deletedRouteIDs,
                 configuration: configuration
             )
-            if let routeAnchor = result.routeAnchor {
-                try Task.checkCancellation()
-                try await store.saveWorkoutRouteAnchor(
-                    routeAnchor, destination: configuration.destination,
-                    appVersion: configuration.workoutRouteCapabilityVersion
-                )
-            }
         }
         let routesUnchanged = result.fetchResult.workoutRoutes.isEmpty
             && result.deletedRouteIDs.isEmpty
