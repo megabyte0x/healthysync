@@ -10,6 +10,7 @@ const pagePaths = [
   "/apple-health-app-sync",
   "/apple-health-sync-alternatives",
   "/privacy",
+  "/terms",
   "/support",
   "/billing",
   "/docs"

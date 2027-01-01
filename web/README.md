@@ -8,6 +8,7 @@ Public URLs:
 - Website: https://healthysync.app
 - App Store: https://apps.apple.com/app/id6776575569
 - Privacy policy: https://healthysync.app/privacy
+- Terms of use: https://healthysync.app/terms
 - Support: https://healthysync.app/support
 - Documentation: https://healthysync.app/docs
 - Agent documentation index: https://healthysync.app/llms.txt

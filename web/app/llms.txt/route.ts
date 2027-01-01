@@ -37,6 +37,8 @@ const lines = [
     "A sourced comparison of private-API, webhook, and export options.",
   `- [Privacy policy](${absoluteUrl("/privacy")}): What HealthSync may process and how users ` +
     "control Health permissions.",
+  `- [Terms of use](${absoluteUrl("/terms")}): What HealthSync Plus covers, how it renews, ` +
+    "cancelling, refunds, and what happens to stored data when a plan ends.",
   `- [Support](${absoluteUrl("/support")}): Setup and troubleshooting guidance for HealthKit ` +
     "permissions and backend sync.",
   `- [App Store listing](${APP_STORE_URL}): Download HealthSync for iPhone.`,

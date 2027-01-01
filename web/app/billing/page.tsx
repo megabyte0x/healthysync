@@ -48,6 +48,12 @@ export default function BillingPage() {
         </div>
       </section>
       <div className="lp-shell">
+        <p className="resource-meta" style={{ maxWidth: 760, margin: "2rem auto 0" }}>
+          HealthSync Plus renews until you cancel. By subscribing you agree to the{" "}
+          <a className="resource-text-link" href="/terms">terms of use</a>, which cover cancelling
+          and refunds. See also the{" "}
+          <a className="resource-text-link" href="/privacy">privacy policy</a>.
+        </p>
         <WebBillingClient />
       </div>
       <SiteFooter />
